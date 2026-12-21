@@ -49,6 +49,9 @@ function switchView(viewName) {
   if (viewName === "cut" && activeProjectId) {
     selectProject(activeProjectId).catch(console.error);
   }
+  if (viewName === "drama" && typeof refreshDramaSeries === "function") {
+    refreshDramaSeries().catch(console.error);
+  }
 }
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -2152,6 +2155,7 @@ function initCharacterSwap() {
 document.addEventListener("DOMContentLoaded", () => {
   initCharacterSwap();
   initPipelineUI();
+  initShortDrama();
 });
 
 // --- Unified Model Pipeline & Component Stacks ---
@@ -2291,4 +2295,324 @@ function initPipelineUI() {
     };
   }
   refreshPipeline();
+}
+
+// --- Standalone Short Drama Studio (9:16) ---
+let activeDramaSeriesId = null;
+let activeDramaEpisodeId = null;
+let dramaPollTimer = null;
+let dramaSampleScript = "";
+
+function showDramaPhoneVideo(url) {
+  const empty = document.getElementById("drama-phone-empty");
+  const vid = document.getElementById("drama-phone-video");
+  if (!empty || !vid) return;
+  if (!url) {
+    vid.classList.add("hidden");
+    empty.classList.remove("hidden");
+    return;
+  }
+  empty.classList.add("hidden");
+  vid.classList.remove("hidden");
+  if (vid.getAttribute("src") !== url) {
+    vid.src = url;
+    vid.load();
+  }
+}
+
+async function refreshDramaSeries() {
+  const sel = document.getElementById("drama-series-select");
+  if (!sel) return;
+  const { series } = await api("/api/drama/series");
+  sel.innerHTML =
+    `<option value="">Select series…</option>` +
+    (series || []).map((s) => `<option value="${s.id}">${s.title} (${s.episode_count || 0} ep)</option>`).join("");
+  if (activeDramaSeriesId && (series || []).some((s) => s.id === activeDramaSeriesId)) {
+    sel.value = activeDramaSeriesId;
+    await loadDramaSeries(activeDramaSeriesId);
+  } else if ((series || []).length) {
+    activeDramaSeriesId = series[0].id;
+    sel.value = activeDramaSeriesId;
+    await loadDramaSeries(activeDramaSeriesId);
+  }
+}
+
+async function loadDramaSeries(seriesId) {
+  activeDramaSeriesId = seriesId;
+  const ser = await api(`/api/drama/series/${seriesId}`);
+  const castBox = document.getElementById("drama-cast-list");
+  if (castBox) {
+    const cast = ser.cast || [];
+    castBox.innerHTML = cast.length
+      ? cast.map((c) => `<span class="cast-pill"><strong>${c.name}</strong> · ${c.voice_profile}</span>`).join("")
+      : `<span class="muted tiny">No cast locked yet. Add characters above so their look &amp; voice carry across episodes.</span>`;
+  }
+  const epSel = document.getElementById("drama-episode-select");
+  const eps = ser.episodes || [];
+  if (epSel) {
+    epSel.innerHTML =
+      `<option value="">Select episode…</option>` +
+      eps.map((e) => `<option value="${e.id}">Ep ${e.episode_number}: ${e.title}</option>`).join("");
+    if (activeDramaEpisodeId && eps.some((e) => e.id === activeDramaEpisodeId)) {
+      epSel.value = activeDramaEpisodeId;
+      await loadDramaEpisode(activeDramaEpisodeId);
+    } else if (eps.length) {
+      activeDramaEpisodeId = eps[eps.length - 1].id;
+      epSel.value = activeDramaEpisodeId;
+      await loadDramaEpisode(activeDramaEpisodeId);
+    } else {
+      document.getElementById("drama-beats-list").innerHTML = `<div class="muted tiny">No episodes yet. Write or load a script above and click Plan 9:16 Beats.</div>`;
+    }
+  }
+}
+
+async function loadDramaEpisode(epId) {
+  activeDramaEpisodeId = epId;
+  const ep = await api(`/api/drama/episodes/${epId}`);
+  const beats = ep.beats || [];
+  const renderedCount = beats.filter((b) => b.rendered).length;
+  const statusEl = document.getElementById("drama-render-status");
+  if (statusEl) {
+    statusEl.textContent = `Ep ${ep.episode_number}: ${ep.title} · ${renderedCount}/${beats.length} beats rendered (${ep.status})`;
+  }
+
+  const list = document.getElementById("drama-beats-list");
+  if (list) {
+    list.innerHTML = "";
+    for (const b of beats) {
+      const card = document.createElement("div");
+      card.className = "beat-card";
+      const typeCls = b.beat_type === "hook" ? "beat-type-hook" : b.beat_type === "cliffhanger" ? "beat-type-cliffhanger" : "";
+      card.innerHTML =
+        `<div class="row-between">` +
+        `<div class="stack-meta"><span class="badge-status ${typeCls}">${b.beat_type.toUpperCase()}</span><strong class="tiny">${b.speaker || "Narrator"}</strong><span class="muted tiny">${b.duration_sec}s</span></div>` +
+        `<span class="badge-status ${b.rendered ? "status-done" : "status-pending_review"}">${b.rendered ? "ready" : "pending"}</span>` +
+        `</div>` +
+        `<div class="tiny">${b.dialogue || b.camera}</div>`;
+      if (b.media_url) {
+        card.onclick = () => showDramaPhoneVideo(b.media_url);
+      }
+      list.appendChild(card);
+    }
+  }
+
+  if (ep.output_mp4_url) {
+    showDramaPhoneVideo(ep.output_mp4_url);
+    const links = document.getElementById("drama-export-links");
+    if (links) {
+      links.classList.remove("hidden");
+      links.innerHTML =
+        `<a href="${ep.output_mp4_url}" download>Download MP4</a>` +
+        (ep.output_srt_url ? `<a href="${ep.output_srt_url}" download>Download .srt</a>` : "") +
+        (ep.output_fcpxml_url ? `<a href="${ep.output_fcpxml_url}" download>Download FCPXML</a>` : "");
+    }
+  } else {
+    const firstMedia = beats.find((b) => b.media_url);
+    if (firstMedia) showDramaPhoneVideo(firstMedia.media_url);
+  }
+  return ep;
+}
+
+function pollDramaEpisode(epId) {
+  if (dramaPollTimer) clearInterval(dramaPollTimer);
+  let tries = 0;
+  dramaPollTimer = setInterval(async () => {
+    tries += 1;
+    try {
+      const ep = await loadDramaEpisode(epId);
+      const { jobs } = await api("/api/jobs");
+      const active = jobs.some((j) => j.state === "queued" || j.state === "running");
+      if (!active || tries > 80) {
+        clearInterval(dramaPollTimer);
+        dramaPollTimer = null;
+        if (!active) showToast(`All ${ep.beats.length} drama beats ready`, "ok");
+      }
+    } catch {
+      clearInterval(dramaPollTimer);
+      dramaPollTimer = null;
+    }
+  }, 500);
+}
+
+async function initShortDrama() {
+  const safeToggle = document.getElementById("drama-safezone-toggle");
+  const overlay = document.getElementById("drama-safezone-overlay");
+  if (safeToggle && overlay) {
+    safeToggle.onchange = () => overlay.classList.toggle("hidden", !safeToggle.checked);
+  }
+
+  try {
+    const meta = await api("/api/drama/meta");
+    dramaSampleScript = meta.sample_script || "";
+    const voiceSel = document.getElementById("drama-cast-voice");
+    if (voiceSel) {
+      voiceSel.innerHTML = (meta.voice_profiles || [])
+        .map((v) => `<option value="${v.id}">${v.label}</option>`)
+        .join("");
+    }
+  } catch {
+    // ignore
+  }
+
+  const seriesSel = document.getElementById("drama-series-select");
+  if (seriesSel) {
+    seriesSel.onchange = () => {
+      if (seriesSel.value) loadDramaSeries(seriesSel.value).catch(console.error);
+    };
+  }
+  const epSel = document.getElementById("drama-episode-select");
+  if (epSel) {
+    epSel.onchange = () => {
+      if (epSel.value) loadDramaEpisode(epSel.value).catch(console.error);
+    };
+  }
+
+  const createSeriesBtn = document.getElementById("drama-create-series-btn");
+  if (createSeriesBtn) {
+    createSeriesBtn.onclick = async () => {
+      const title = document.getElementById("drama-series-title").value.trim();
+      if (!title) {
+        showToast("Enter a series title", "error");
+        return;
+      }
+      const ser = await api("/api/drama/series", {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          genre: document.getElementById("drama-series-genre").value,
+        }),
+      });
+      activeDramaSeriesId = ser.id;
+      activeDramaEpisodeId = null;
+      document.getElementById("drama-series-title").value = "";
+      await refreshDramaSeries();
+      showToast(`Created series "${ser.title}"`, "ok");
+    };
+  }
+
+  const addCastBtn = document.getElementById("drama-add-cast-btn");
+  if (addCastBtn) {
+    addCastBtn.onclick = async () => {
+      if (!activeDramaSeriesId) {
+        showToast("Create or select a series first", "error");
+        return;
+      }
+      const name = document.getElementById("drama-cast-name").value.trim();
+      if (!name) {
+        showToast("Enter a character name", "error");
+        return;
+      }
+      await api(`/api/drama/series/${activeDramaSeriesId}/cast`, {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          voice_profile: document.getElementById("drama-cast-voice").value,
+          visual_traits: document.getElementById("drama-cast-traits").value.trim(),
+        }),
+      });
+      document.getElementById("drama-cast-name").value = "";
+      document.getElementById("drama-cast-traits").value = "";
+      await loadDramaSeries(activeDramaSeriesId);
+      showToast(`Locked cast member ${name}`, "ok");
+    };
+  }
+
+  const sampleBtn = document.getElementById("drama-sample-btn");
+  if (sampleBtn) {
+    sampleBtn.onclick = () => {
+      document.getElementById("drama-script-input").value = dramaSampleScript;
+      if (!document.getElementById("drama-ep-title").value.trim()) {
+        document.getElementById("drama-ep-title").value = "The Ledger";
+      }
+      if (!document.getElementById("drama-ep-location").value.trim()) {
+        document.getElementById("drama-ep-location").value = "rain-slicked neon rooftop at midnight";
+      }
+      showToast("Sample thriller script loaded", "info");
+    };
+  }
+
+  const planBtn = document.getElementById("drama-plan-btn");
+  if (planBtn) {
+    planBtn.onclick = async () => {
+      const script = document.getElementById("drama-script-input").value.trim();
+      if (!script) {
+        showToast("Write a dialogue script or click Load Sample Thriller", "error");
+        return;
+      }
+      if (!activeDramaSeriesId) {
+        const ser = await api("/api/drama/series", {
+          method: "POST",
+          body: JSON.stringify({ title: "Vertical Drama Series", genre: "Thriller" }),
+        });
+        activeDramaSeriesId = ser.id;
+      }
+      try {
+        const ep = await api(`/api/drama/series/${activeDramaSeriesId}/episodes`, {
+          method: "POST",
+          body: JSON.stringify({
+            episode_number: Number(document.getElementById("drama-ep-num").value || 1),
+            title: document.getElementById("drama-ep-title").value.trim() || "Episode 1",
+            location: document.getElementById("drama-ep-location").value.trim(),
+            script,
+            resolution: "480p",
+          }),
+        });
+        activeDramaEpisodeId = ep.id;
+        await refreshDramaSeries();
+        showToast(`Planned ${ep.beats.length} 9:16 beats`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  }
+
+  const renderAllBtn = document.getElementById("drama-render-all-btn");
+  if (renderAllBtn) {
+    renderAllBtn.onclick = async () => {
+      if (!activeDramaEpisodeId) {
+        showToast("Plan or select an episode first", "error");
+        return;
+      }
+      try {
+        const res = await api(`/api/drama/episodes/${activeDramaEpisodeId}/render-all`, {
+          method: "POST",
+          body: "{}",
+        });
+        showToast(`Queued ${res.queued_count} vertical beats`, "info");
+        pollDramaEpisode(activeDramaEpisodeId);
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  }
+
+  const exportBtn = document.getElementById("drama-export-btn");
+  if (exportBtn) {
+    exportBtn.onclick = async () => {
+      if (!activeDramaEpisodeId) {
+        showToast("Select and render an episode first", "error");
+        return;
+      }
+      exportBtn.disabled = true;
+      try {
+        const res = await api(`/api/drama/episodes/${activeDramaEpisodeId}/export`, {
+          method: "POST",
+          body: JSON.stringify({
+            look: document.getElementById("drama-look").value,
+            burn_captions: Boolean(document.getElementById("drama-burn-captions").checked),
+            normalize_lufs: Boolean(document.getElementById("drama-lufs").checked),
+          }),
+        });
+        await loadDramaEpisode(activeDramaEpisodeId);
+        const cap = res.export.captions_burned ? "captions burned" : ".srt exported";
+        showToast(`9:16 episode ready (${cap})`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        exportBtn.disabled = false;
+      }
+    };
+  }
+
+  refreshDramaSeries().catch(() => {});
 }

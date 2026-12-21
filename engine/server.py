@@ -53,6 +53,12 @@ from engine.datasets import (
     list_dataset_packs,
 )
 from engine.downloader import ModelDownloader
+from engine.drama import (
+    SAMPLE_THRILLER_SCRIPT,
+    VOICE_PROFILES,
+    export_drama_episode,
+    plan_drama_beats,
+)
 from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import render_project_cut
@@ -162,6 +168,176 @@ class MythicStudio:
         out["cut_url"] = self._media_url(cut.get("cut_path"))
         out["fcpxml_url"] = self._media_url(cut.get("fcpxml_path"))
         return out
+
+    def _decorate_episode(self, ep: dict) -> dict:
+        out = dict(ep)
+        out["output_mp4_url"] = self._media_url(ep.get("output_mp4"))
+        out["output_srt_url"] = self._media_url(ep.get("output_srt"))
+        out["output_fcpxml_url"] = self._media_url(ep.get("output_fcpxml"))
+        proj = self.db.get_project(ep["project_id"])
+        latest_by_shot: dict[str, dict] = {}
+        if proj:
+            for t in proj.get("takes", []):
+                sid = t.get("shot_id")
+                if sid:
+                    latest_by_shot[sid] = t
+        beats_out = []
+        for b in ep.get("beats", []):
+            bo = dict(b)
+            t = latest_by_shot.get(b.get("shot_id") or "")
+            if t:
+                bo["take_id"] = t["id"]
+                bo["media_url"] = self._media_url(t.get("media_path"))
+                bo["media_path"] = t.get("media_path")
+                bo["take_status"] = t.get("status")
+                bo["rendered"] = True
+            else:
+                bo["take_id"] = None
+                bo["media_url"] = None
+                bo["media_path"] = None
+                bo["take_status"] = None
+                bo["rendered"] = False
+            beats_out.append(bo)
+        out["beats"] = beats_out
+        return out
+
+    def create_drama_episode_from_script(
+        self,
+        series_id: str,
+        *,
+        episode_number: int = 1,
+        title: str = "Episode 1",
+        script: str = "",
+        location: str = "",
+        resolution: str = "480p",
+        model_name: str | None = None,
+    ) -> dict[str, Any]:
+        series = self.db.get_drama_series(series_id)
+        if not series:
+            raise KeyError(f"Drama series not found: {series_id}")
+        proj = self.db.create_project(
+            f"{series['title']} · Ep {episode_number}",
+            f"9:16 vertical short drama — {title}",
+        )
+        for member in series.get("cast", []):
+            self.db.add_bible_entry(
+                proj["id"],
+                "character",
+                member["name"],
+                member.get("visual_traits", ""),
+                ref_media=member.get("ref_media"),
+            )
+        if location.strip():
+            self.db.add_bible_entry(proj["id"], "location", location.strip(), location.strip())
+
+        planned = plan_drama_beats(
+            script,
+            cast=series.get("cast", []),
+            location=location,
+            style=series.get("style", "Cinematic Vertical Drama"),
+        )
+        ep = self.db.create_drama_episode(
+            series_id,
+            proj["id"],
+            int(episode_number),
+            title,
+            location,
+            script,
+            resolution=resolution,
+        )
+        w, h = _resolve_dimensions("9:16", resolution, None, None)
+        for b in planned:
+            shot_title = f"Ep{episode_number} B{b['index'] + 1} {b['beat_type'].upper()}" + (
+                f" · {b['speaker']}" if b["speaker"] else ""
+            )
+            shot = self.db.add_shot(
+                proj["id"],
+                shot_title,
+                b["prompt"],
+                task="t2v",
+                duration_sec=b["duration_sec"],
+                width=w,
+                height=h,
+                seed=100 + int(episode_number) * 31 + b["index"] * 17,
+                model_name=model_name,
+            )
+            self.db.add_drama_beat(
+                ep["id"],
+                shot["id"],
+                b["index"],
+                b["beat_type"],
+                b["speaker"],
+                b["emotion"],
+                b["dialogue"],
+                b["camera"],
+                b["duration_sec"],
+                b["prompt"],
+            )
+        full = self.db.get_drama_episode(ep["id"]) or ep
+        return self._decorate_episode(full)
+
+    def render_drama_episode(self, episode_id: str, backend: str = "auto") -> dict[str, Any]:
+        ep = self.db.get_drama_episode(episode_id)
+        if not ep:
+            raise KeyError(f"Drama episode not found: {episode_id}")
+        jobs = []
+        for b in ep.get("beats", []):
+            if b.get("shot_id"):
+                jobs.append(self.enqueue_shot(b["shot_id"], backend))
+        updated = self.db.update_drama_episode(episode_id, status="rendering") or ep
+        return {"episode": self._decorate_episode(updated), "queued_count": len(jobs), "jobs": jobs}
+
+    def export_drama_episode_cut(
+        self,
+        episode_id: str,
+        *,
+        look: str = "cinematic",
+        normalize_lufs: bool = True,
+        burn_captions: bool = True,
+        music_path: str | None = None,
+        music_volume: float = 0.18,
+    ) -> dict[str, Any]:
+        ep = self.db.get_drama_episode(episode_id)
+        if not ep:
+            raise KeyError(f"Drama episode not found: {episode_id}")
+        dec = self._decorate_episode(ep)
+        beat_clips: list[dict[str, Any]] = []
+        for b in dec.get("beats", []):
+            if b.get("media_path"):
+                beat_clips.append(
+                    {
+                        "media_path": b["media_path"],
+                        "duration_sec": b["duration_sec"],
+                        "shot_title": f"{b['beat_type'].upper()} · {b['speaker']}" if b["speaker"] else b["beat_type"].upper(),
+                        "speaker": b["speaker"],
+                        "dialogue": b["dialogue"],
+                    }
+                )
+        if not beat_clips:
+            raise ValueError("No rendered beats found. Click Render All Beats first.")
+
+        out_dir = self.config.media_dir / "drama" / episode_id
+        res = export_drama_episode(
+            f"{ep['title']}_ep{ep['episode_number']}",
+            beat_clips,
+            out_dir,
+            look=look,
+            normalize_lufs=normalize_lufs,
+            burn_captions=burn_captions,
+            music_path=music_path,
+            music_volume=music_volume,
+        )
+        updated = self.db.update_drama_episode(
+            episode_id,
+            status="done",
+            output_mp4=res["mp4_path"],
+            output_srt=res["srt_path"],
+            output_fcpxml=res["fcpxml_path"],
+        ) or ep
+        return {
+            "episode": self._decorate_episode(updated),
+            "export": res,
+        }
 
     def _decorate_swap(self, swap: dict) -> dict:
         out = dict(swap)
@@ -1012,6 +1188,31 @@ class MythicStudio:
             return self.get_pipeline_overview()
         if name == "switch_model_stack":
             return self.switch_model_stack(str(args["model_ref"]))
+        if name == "create_drama_episode":
+            ep = self.create_drama_episode_from_script(
+                str(args["series_id"]),
+                episode_number=int(args.get("episode_number", 1)),
+                title=str(args.get("title", "Episode 1")),
+                script=str(args.get("script", "")),
+                location=str(args.get("location", "")),
+                resolution=str(args.get("resolution", "480p")),
+            )
+            return {"episode_id": ep["id"], "project_id": ep["project_id"], "beat_count": len(ep.get("beats", []))}
+        if name == "export_drama_episode":
+            res = self.export_drama_episode_cut(
+                str(args["episode_id"]),
+                look=str(args.get("look", "cinematic")),
+                normalize_lufs=bool(args.get("normalize_lufs", True)),
+                burn_captions=bool(args.get("burn_captions", True)),
+            )
+            ep = res["episode"]
+            return {
+                "episode_id": ep["id"],
+                "output_mp4_url": ep["output_mp4_url"],
+                "output_srt_url": ep["output_srt_url"],
+                "output_fcpxml_url": ep["output_fcpxml_url"],
+                "captions_burned": res["export"]["captions_burned"],
+            }
         raise ValueError(f"Unknown MCP tool: {name}")
 
 
@@ -1085,6 +1286,28 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 return
             if p == "/api/pipeline/status":
                 self._send_json(200, studio.get_pipeline_overview())
+                return
+            if p == "/api/drama/meta":
+                self._send_json(200, {"voice_profiles": VOICE_PROFILES, "sample_script": SAMPLE_THRILLER_SCRIPT})
+                return
+            if p == "/api/drama/series":
+                self._send_json(200, {"series": studio.db.list_drama_series()})
+                return
+            if p.startswith("/api/drama/series/"):
+                sid = p.split("/")[4]
+                ser = studio.db.get_drama_series(sid)
+                if not ser:
+                    self._send_json(404, {"error": "Drama series not found"})
+                    return
+                self._send_json(200, ser)
+                return
+            if p.startswith("/api/drama/episodes/"):
+                eid = p.split("/")[4]
+                ep = studio.db.get_drama_episode(eid)
+                if not ep:
+                    self._send_json(404, {"error": "Drama episode not found"})
+                    return
+                self._send_json(200, studio._decorate_episode(ep))
                 return
             if p == "/api/swaps":
                 self._send_json(200, {"swaps": [studio._decorate_swap(s) for s in studio.db.list_swap_jobs()]})
@@ -1307,6 +1530,63 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     )
                     self._send_json(200, res)
                     return
+
+                if p == "/api/drama/series":
+                    ser = studio.db.create_drama_series(
+                        str(body.get("title", "Untitled Series")),
+                        genre=str(body.get("genre", "Thriller")),
+                        style=str(body.get("style", "Cinematic Vertical Drama")),
+                        description=str(body.get("description", "")),
+                    )
+                    self._send_json(201, ser)
+                    return
+
+                if p.startswith("/api/drama/series/"):
+                    parts = p.split("/")
+                    sid = parts[4]
+                    action = parts[5] if len(parts) > 5 else ""
+                    if action == "cast":
+                        member = studio.db.add_drama_cast(
+                            sid,
+                            str(body.get("name", "")),
+                            visual_traits=str(body.get("visual_traits", "")),
+                            voice_profile=str(body.get("voice_profile", "female-warm")),
+                            persona_id=body.get("persona_id") or None,
+                            ref_media=body.get("ref_media") or None,
+                        )
+                        self._send_json(201, member)
+                        return
+                    if action == "episodes":
+                        ep = studio.create_drama_episode_from_script(
+                            sid,
+                            episode_number=int(body.get("episode_number", 1)),
+                            title=str(body.get("title", "Episode 1")),
+                            script=str(body.get("script", "")),
+                            location=str(body.get("location", "")),
+                            resolution=str(body.get("resolution", "480p")),
+                            model_name=body.get("model_name") or None,
+                        )
+                        self._send_json(201, ep)
+                        return
+
+                if p.startswith("/api/drama/episodes/"):
+                    parts = p.split("/")
+                    eid = parts[4]
+                    action = parts[5] if len(parts) > 5 else ""
+                    if action == "render-all":
+                        self._send_json(202, studio.render_drama_episode(eid, str(body.get("backend", "auto"))))
+                        return
+                    if action == "export":
+                        res = studio.export_drama_episode_cut(
+                            eid,
+                            look=str(body.get("look", "cinematic")),
+                            normalize_lufs=bool(body.get("normalize_lufs", True)),
+                            burn_captions=bool(body.get("burn_captions", True)),
+                            music_path=body.get("music_path") or None,
+                            music_volume=float(body.get("music_volume", 0.18)),
+                        )
+                        self._send_json(200, res)
+                        return
 
                 if p == "/api/swaps/upload":
                     res = studio.upload_swap_media(

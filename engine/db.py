@@ -241,6 +241,58 @@ class StudioDB:
                     lora_paths_json TEXT NOT NULL DEFAULT '[]',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS drama_series (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    genre TEXT NOT NULL DEFAULT 'Thriller',
+                    style TEXT NOT NULL DEFAULT 'Cinematic Vertical Drama',
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS drama_cast (
+                    id TEXT PRIMARY KEY,
+                    series_id TEXT NOT NULL REFERENCES drama_series(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    visual_traits TEXT NOT NULL DEFAULT '',
+                    voice_profile TEXT NOT NULL DEFAULT 'female-warm',
+                    persona_id TEXT,
+                    ref_media TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS drama_episodes (
+                    id TEXT PRIMARY KEY,
+                    series_id TEXT NOT NULL REFERENCES drama_series(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL,
+                    episode_number INTEGER NOT NULL DEFAULT 1,
+                    title TEXT NOT NULL,
+                    location TEXT NOT NULL DEFAULT '',
+                    script TEXT NOT NULL DEFAULT '',
+                    aspect TEXT NOT NULL DEFAULT '9:16',
+                    resolution TEXT NOT NULL DEFAULT '480p',
+                    status TEXT NOT NULL DEFAULT 'planned',
+                    output_mp4 TEXT,
+                    output_srt TEXT,
+                    output_fcpxml TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS drama_beats (
+                    id TEXT PRIMARY KEY,
+                    episode_id TEXT NOT NULL REFERENCES drama_episodes(id) ON DELETE CASCADE,
+                    shot_id TEXT,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    beat_type TEXT NOT NULL DEFAULT 'dialogue',
+                    speaker TEXT NOT NULL DEFAULT '',
+                    emotion TEXT NOT NULL DEFAULT 'neutral',
+                    dialogue TEXT NOT NULL DEFAULT '',
+                    camera TEXT NOT NULL DEFAULT '',
+                    duration_sec REAL NOT NULL DEFAULT 3.0,
+                    prompt TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -1075,3 +1127,171 @@ class StudioDB:
                 "updated_at": r["updated_at"],
             }
         return out
+
+    # --- Short Drama Studio ---
+
+    def create_drama_series(
+        self,
+        title: str,
+        *,
+        genre: str = "Thriller",
+        style: str = "Cinematic Vertical Drama",
+        description: str = "",
+    ) -> dict:
+        sid = _new_id("drs")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO drama_series (id, title, genre, style, description, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (sid, title.strip() or "Untitled Series", genre.strip(), style.strip(), description.strip(), ts),
+            )
+            row = self._conn.execute("SELECT * FROM drama_series WHERE id = ?", (sid,)).fetchone()
+        return dict(row)
+
+    def list_drama_series(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT s.*,
+                    (SELECT COUNT(*) FROM drama_cast c WHERE c.series_id = s.id) AS cast_count,
+                    (SELECT COUNT(*) FROM drama_episodes e WHERE e.series_id = s.id) AS episode_count
+                FROM drama_series s
+                ORDER BY s.created_at DESC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_drama_series(self, series_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM drama_series WHERE id = ?", (series_id,)).fetchone()
+            if not row:
+                return None
+            cast = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM drama_cast WHERE series_id = ? ORDER BY created_at ASC",
+                    (series_id,),
+                ).fetchall()
+            ]
+            episodes = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM drama_episodes WHERE series_id = ? ORDER BY episode_number ASC, created_at ASC",
+                    (series_id,),
+                ).fetchall()
+            ]
+        out = dict(row)
+        out["cast"] = cast
+        out["episodes"] = episodes
+        return out
+
+    def add_drama_cast(
+        self,
+        series_id: str,
+        name: str,
+        *,
+        visual_traits: str = "",
+        voice_profile: str = "female-warm",
+        persona_id: str | None = None,
+        ref_media: str | None = None,
+    ) -> dict:
+        cid = _new_id("drc")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO drama_cast (id, series_id, name, visual_traits, voice_profile, persona_id, ref_media, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (cid, series_id, name.strip(), visual_traits.strip(), voice_profile.strip(), persona_id, ref_media, ts),
+            )
+            row = self._conn.execute("SELECT * FROM drama_cast WHERE id = ?", (cid,)).fetchone()
+        return dict(row)
+
+    def create_drama_episode(
+        self,
+        series_id: str,
+        project_id: str,
+        episode_number: int,
+        title: str,
+        location: str,
+        script: str,
+        *,
+        resolution: str = "480p",
+    ) -> dict:
+        eid = _new_id("dre")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO drama_episodes (
+                    id, series_id, project_id, episode_number, title, location, script, aspect, resolution, status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, '9:16', ?, 'planned', ?)
+                """,
+                (eid, series_id, project_id, int(episode_number), title.strip() or f"Episode {episode_number}", location.strip(), script, resolution, ts),
+            )
+            row = self._conn.execute("SELECT * FROM drama_episodes WHERE id = ?", (eid,)).fetchone()
+        return dict(row)
+
+    def add_drama_beat(
+        self,
+        episode_id: str,
+        shot_id: str | None,
+        sort_order: int,
+        beat_type: str,
+        speaker: str,
+        emotion: str,
+        dialogue: str,
+        camera: str,
+        duration_sec: float,
+        prompt: str,
+    ) -> dict:
+        bid = _new_id("drb")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO drama_beats (
+                    id, episode_id, shot_id, sort_order, beat_type, speaker, emotion, dialogue, camera, duration_sec, prompt, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (bid, episode_id, shot_id, int(sort_order), beat_type, speaker, emotion, dialogue, camera, float(duration_sec), prompt, ts),
+            )
+            row = self._conn.execute("SELECT * FROM drama_beats WHERE id = ?", (bid,)).fetchone()
+        return dict(row)
+
+    def get_drama_episode(self, episode_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM drama_episodes WHERE id = ?", (episode_id,)).fetchone()
+            if not row:
+                return None
+            beats = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM drama_beats WHERE episode_id = ? ORDER BY sort_order ASC",
+                    (episode_id,),
+                ).fetchall()
+            ]
+        out = dict(row)
+        out["beats"] = beats
+        return out
+
+    def update_drama_episode(self, episode_id: str, **fields: object) -> dict | None:
+        allowed = {"status", "output_mp4", "output_srt", "output_fcpxml"}
+        updates: list[str] = []
+        values: list[object] = []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            updates.append(f"{k} = ?")
+            values.append(v)
+        if updates:
+            values.append(episode_id)
+            with self._lock, self._conn:
+                self._conn.execute(f"UPDATE drama_episodes SET {', '.join(updates)} WHERE id = ?", values)
+        return self.get_drama_episode(episode_id)

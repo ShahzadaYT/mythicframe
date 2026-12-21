@@ -129,7 +129,7 @@ class TestUnifiedModelPipeline(unittest.TestCase):
         self.assertIn("--lora-model-dir", cmd)
 
     def test_rest_and_mcp_pipeline_endpoints(self) -> None:
-        self.assertEqual(len(TOOLS), 34)
+        self.assertEqual(len(TOOLS), 36)
         names = {t["name"] for t in TOOLS}
         self.assertIn("pipeline_status", names)
         self.assertIn("switch_model_stack", names)

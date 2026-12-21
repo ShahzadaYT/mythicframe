@@ -30,7 +30,7 @@
         <span id="gate-label">gate: …</span>
       </button>
       <span class="status-pill" id="vram-pill">gpu lock: free</span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 34 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 36 tools</button>
     </div>
 
     <div id="global-progress" class="global-progress hidden" aria-hidden="true">
@@ -55,6 +55,10 @@
         <button class="nav-btn" data-view="assets" type="button">
           <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/></svg>
           <span>Asset Builder</span>
+        </button>
+        <button class="nav-btn" data-view="drama" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="10" y1="18" x2="14" y2="18"/><polygon points="10 8 15 11 10 14 10 8" fill="currentColor" stroke="none"/></svg>
+          <span>Short Drama</span>
         </button>
         <button class="nav-btn" data-view="drop" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -818,6 +822,129 @@
         </div>
       </section>
 
+      <!-- View 0d: Standalone Short Drama Studio (9:16 Vertical Micro-Drama) -->
+      <section class="view hidden" id="view-drama">
+        <div class="page-head">
+          <div>
+            <h1>Short Drama Studio</h1>
+            <p class="subtitle">Serialized 9:16 vertical micro-dramas with cast/voice locks, Shot/Reverse-Shot beats, safe-zone captions, and 1-click export.</p>
+          </div>
+          <label class="switch-row" style="margin-top:0">
+            <input id="drama-safezone-toggle" type="checkbox" checked />
+            <span>Safe-Zone Guides</span>
+          </label>
+        </div>
+
+        <div class="drama-grid">
+          <!-- Left: 9:16 Phone Monitor & Export -->
+          <div class="drama-monitor-col">
+            <div class="phone-stage" id="drama-phone-stage">
+              <div id="drama-phone-empty" class="phone-empty">
+                <svg viewBox="0 0 48 48" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <rect x="12" y="4" width="24" height="40" rx="4"/>
+                  <polygon points="21,19 30,24 21,29" fill="currentColor" stroke="none" opacity="0.85"/>
+                </svg>
+                <div class="tiny" style="font-weight:600">9:16 Vertical Monitor</div>
+                <div class="muted tiny">Plan beats or select a rendered beat to preview here.</div>
+              </div>
+              <video id="drama-phone-video" class="hidden" controls playsinline loop></video>
+              <div id="drama-safezone-overlay" class="phone-safezone">
+                <div class="sz-right">
+                  <span class="sz-dot">♥</span>
+                  <span class="sz-dot">💬</span>
+                  <span class="sz-dot">↗</span>
+                </div>
+                <div class="sz-caption-band">Safe Caption Zone</div>
+                <div class="sz-bottom">Platform UI Area</div>
+              </div>
+            </div>
+
+            <div class="card drama-export-card">
+              <h3>Export 9:16 Episode</h3>
+              <div class="dock-group">
+                <label for="drama-look" class="dock-label">Color Look</label>
+                <select id="drama-look">
+                  <option value="cinematic" selected>Cinematic</option>
+                  <option value="noir">Noir</option>
+                  <option value="vivid">Vivid</option>
+                  <option value="warm_film">Warm Film</option>
+                  <option value="none">None</option>
+                </select>
+              </div>
+              <label class="switch-row">
+                <input id="drama-burn-captions" type="checkbox" checked />
+                <span>Burn safe-zone captions (.srt)</span>
+              </label>
+              <label class="switch-row">
+                <input id="drama-lufs" type="checkbox" checked />
+                <span>Normalize audio to -14 LUFS</span>
+              </label>
+              <button id="drama-export-btn" type="button" class="btn-primary lg full" style="margin-top:10px">Export 9:16 Episode</button>
+              <div id="drama-export-links" class="drama-links hidden"></div>
+            </div>
+          </div>
+
+          <!-- Right: Series/Cast, Episode Script, Beat List -->
+          <div class="drama-work-col">
+            <div class="card">
+              <div class="row-between" style="margin-bottom:8px">
+                <h3>1. Series &amp; Cast Lock</h3>
+                <select id="drama-series-select" style="width:210px"><option value="">Select series…</option></select>
+              </div>
+              <div class="drama-inline-3">
+                <input id="drama-series-title" type="text" placeholder="New series title (e.g. Rooftop Debt)" />
+                <select id="drama-series-genre">
+                  <option value="Thriller">Thriller</option>
+                  <option value="Romance">Romance</option>
+                  <option value="Revenge">Revenge</option>
+                  <option value="Mystery">Mystery</option>
+                  <option value="Sci-Fi">Sci-Fi</option>
+                </select>
+                <button id="drama-create-series-btn" type="button" class="btn-secondary btn-sm">Create Series</button>
+              </div>
+              <div class="drama-inline-4" style="margin-top:10px">
+                <input id="drama-cast-name" type="text" placeholder="Character (e.g. Maya)" />
+                <select id="drama-cast-voice"></select>
+                <input id="drama-cast-traits" type="text" placeholder="Visual traits (leather coat, sharp bob…)" />
+                <button id="drama-add-cast-btn" type="button" class="btn-secondary btn-sm">Lock Cast</button>
+              </div>
+              <div id="drama-cast-list" class="cast-pills" style="margin-top:10px"></div>
+            </div>
+
+            <div class="card">
+              <div class="row-between" style="margin-bottom:8px">
+                <h3>2. Episode Script (9:16 Shot / Reverse-Shot)</h3>
+                <div class="row-gap">
+                  <select id="drama-episode-select" style="width:180px"><option value="">Select episode…</option></select>
+                  <button id="drama-sample-btn" type="button" class="btn-secondary btn-sm">Load Sample Thriller</button>
+                </div>
+              </div>
+              <div class="drama-inline-3" style="margin-bottom:8px">
+                <input id="drama-ep-num" type="number" min="1" value="1" placeholder="Ep #" />
+                <input id="drama-ep-title" type="text" placeholder="Episode title (e.g. The Ledger)" />
+                <input id="drama-ep-location" type="text" placeholder="Location (e.g. rain-slicked rooftop)" />
+              </div>
+              <textarea id="drama-script-input" rows="5" placeholder="Maya [whisper]: Don't turn around.&#10;Kai [tense]: Only two people had the code."></textarea>
+              <div class="row-between" style="margin-top:8px">
+                <span class="muted tiny">Format: <code>Name [emotion]: dialogue</code> — 1 speaker per shot prevents merging.</span>
+                <button id="drama-plan-btn" type="button" class="btn-primary btn-sm">Plan 9:16 Beats</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="row-between" style="margin-bottom:8px">
+                <div>
+                  <h3>3. Episode Beats</h3>
+                  <span class="muted tiny mono" id="drama-render-status">No episode selected</span>
+                </div>
+                <button id="drama-render-all-btn" type="button" class="btn-primary btn-sm">Render All Beats</button>
+              </div>
+              <div id="drama-beats-list" class="list-compact"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- View 1: Drop & Models -->
       <section class="view hidden" id="view-drop">
         <div class="page-head">
@@ -1065,7 +1192,7 @@
         <div class="page-head">
           <div>
             <h1>Agents &amp; MCP</h1>
-            <p class="subtitle">Connect cloud or local AI agents to the exact same 34 token-lean tools with automatic GPU lock handoff.</p>
+            <p class="subtitle">Connect cloud or local AI agents to the exact same 36 token-lean tools with automatic GPU lock handoff.</p>
           </div>
         </div>
 

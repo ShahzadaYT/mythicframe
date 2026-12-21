@@ -375,6 +375,36 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["model_ref"],
         },
     },
+    {
+        "name": "create_drama_episode",
+        "description": "Plan a 9:16 vertical Short Drama episode with Shot/Reverse-Shot beats from a script.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "series_id": {"type": "string"},
+                "episode_number": {"type": "integer"},
+                "title": {"type": "string"},
+                "script": {"type": "string"},
+                "location": {"type": "string"},
+                "resolution": {"type": "string"},
+            },
+            "required": ["series_id", "script"],
+        },
+    },
+    {
+        "name": "export_drama_episode",
+        "description": "Export a rendered Short Drama episode as 9:16 MP4 + .srt captions + FCPXML 1.9.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "episode_id": {"type": "string"},
+                "look": {"type": "string"},
+                "normalize_lufs": {"type": "boolean"},
+                "burn_captions": {"type": "boolean"},
+            },
+            "required": ["episode_id"],
+        },
+    },
 ]
 
 
