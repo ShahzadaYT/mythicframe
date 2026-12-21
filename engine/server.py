@@ -33,6 +33,7 @@ from engine.safety import (
     safe_resolve_path,
 )
 from engine.story import compile_shot_prompt, plan_film_from_script
+from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import render_project_cut
 
@@ -577,6 +578,32 @@ class MythicStudio:
             return {"project_id": res["project_id"], "shot_id": res["shot"]["id"], "job_id": res["job"]["id"], "task": res["task"]}
         if name == "delete_shot":
             return {"deleted": self.db.delete_shot(str(args["shot_id"])), "shot_id": str(args["shot_id"])}
+        if name == "generate_asset_sheet":
+            compiled = compile_asset_sheet(
+                str(args["kind"]),
+                str(args["subject"]),
+                args.get("views"),
+                camera=str(args.get("camera", "medium")),
+                lighting=str(args.get("lighting", "Golden Hour")),
+            )
+            res = self.quick_create(
+                compiled["prompt"],
+                task="t2i",
+                resolution="custom",
+                width=compiled["width"],
+                height=compiled["height"],
+                steps=int(args.get("steps", 12)),
+                model_name=args.get("model_name"),
+                project_name="Asset Sheets",
+            )
+            return {
+                "project_id": res["project_id"],
+                "job_id": res["job"]["id"],
+                "kind": compiled["kind"],
+                "width": compiled["width"],
+                "height": compiled["height"],
+                "megapixels": compiled["megapixels"],
+            }
         if name == "scan_models_folder":
             return self.scan_models_folder(str(args["path"]), recursive=bool(args.get("recursive", True)))
         if name == "list_recipes":
@@ -627,6 +654,9 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 return
             if p == "/api/templates":
                 self._send_json(200, {"templates": list_templates()})
+                return
+            if p == "/api/sheets/presets":
+                self._send_json(200, list_sheet_presets())
                 return
             if p == "/api/models":
                 self._send_json(200, {"models": studio.db.list_models()})
@@ -807,6 +837,57 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self._send_json(200, res)
                     return
 
+                if p == "/api/sheets/compile":
+                    compiled = compile_asset_sheet(
+                        str(body.get("kind", "character")),
+                        str(body.get("subject", "")),
+                        body.get("views"),
+                        panel_height=int(body.get("panel_height", 1120)),
+                        size_mode=str(body.get("size_mode", "auto")),
+                        manual_width=int(body["manual_width"]) if body.get("manual_width") not in (None, "") else None,
+                        manual_height=int(body["manual_height"]) if body.get("manual_height") not in (None, "") else None,
+                        part_prompts=body.get("part_prompts") if isinstance(body.get("part_prompts"), dict) else None,
+                        camera=str(body.get("camera", "medium")),
+                        lighting=str(body.get("lighting", "Golden Hour")),
+                        scene_mode=str(body.get("scene_mode", "single")),
+                        character_desc=str(body.get("character_desc", "")),
+                        location_desc=str(body.get("location_desc", "")),
+                    )
+                    self._send_json(200, compiled)
+                    return
+
+                if p == "/api/sheets/generate":
+                    compiled = compile_asset_sheet(
+                        str(body.get("kind", "character")),
+                        str(body.get("subject", "")),
+                        body.get("views"),
+                        panel_height=int(body.get("panel_height", 1120)),
+                        size_mode=str(body.get("size_mode", "auto")),
+                        manual_width=int(body["manual_width"]) if body.get("manual_width") not in (None, "") else None,
+                        manual_height=int(body["manual_height"]) if body.get("manual_height") not in (None, "") else None,
+                        part_prompts=body.get("part_prompts") if isinstance(body.get("part_prompts"), dict) else None,
+                        camera=str(body.get("camera", "medium")),
+                        lighting=str(body.get("lighting", "Golden Hour")),
+                        scene_mode=str(body.get("scene_mode", "single")),
+                        character_desc=str(body.get("character_desc", "")),
+                        location_desc=str(body.get("location_desc", "")),
+                    )
+                    res = studio.quick_create(
+                        compiled["prompt"],
+                        task="t2i",
+                        style="",
+                        resolution="custom",
+                        width=compiled["width"],
+                        height=compiled["height"],
+                        steps=int(body.get("steps", 12)),
+                        model_name=body.get("model_name") or None,
+                        accel_profile=str(body.get("accel_profile", "balanced")),
+                        project_name="Asset Sheets",
+                    )
+                    res["compiled"] = compiled
+                    self._send_json(202, res)
+                    return
+
                 if p == "/api/recipes":
                     rcp = studio.db.save_recipe(
                         str(body.get("name", "Untitled Preset")),
@@ -861,6 +942,7 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                             str(body.get("kind", "style")),
                             str(body.get("name", "")),
                             str(body.get("description", "")),
+                            ref_media=body.get("ref_media") or None,
                         )
                         self._send_json(201, entry)
                         return

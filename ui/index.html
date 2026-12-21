@@ -30,7 +30,7 @@
         <span id="gate-label">gate: …</span>
       </button>
       <span class="status-pill" id="vram-pill">gpu lock: free</span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 26 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 27 tools</button>
     </div>
 
     <div id="global-progress" class="global-progress hidden" aria-hidden="true">
@@ -51,6 +51,10 @@
         <button class="nav-btn" data-view="photo" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
           <span>Photo Studio</span>
+        </button>
+        <button class="nav-btn" data-view="assets" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/></svg>
+          <span>Asset Builder</span>
         </button>
         <button class="nav-btn" data-view="drop" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -490,6 +494,186 @@
         </div>
       </section>
 
+      <!-- View 0c: Asset Builder (Character / Location / Scene) -->
+      <section class="view hidden" id="view-assets">
+        <div class="page-head">
+          <div>
+            <h1>Asset Builder</h1>
+            <p class="subtitle">Design multi-view Character Sheets, Location Sets, and Scene Keyframes — then lock them into your Story Bible.</p>
+          </div>
+          <div class="segmented" id="asset-kind-pills">
+            <button type="button" class="seg active" data-kind="character">Character Sheet</button>
+            <button type="button" class="seg" data-kind="location">Location Sheet</button>
+            <button type="button" class="seg" data-kind="scene">Scene Builder</button>
+          </div>
+        </div>
+
+        <div class="asset-grid">
+          <div class="card dock-panel">
+            <div class="dock-group">
+              <div class="dock-label-row">
+                <label for="asset-subject" class="dock-label" id="asset-subject-label">Character Description</label>
+                <span class="muted tiny mono" id="asset-selected-count">7/8 selected</span>
+              </div>
+              <textarea id="asset-subject" rows="2" placeholder="e.g. Cyberpunk courier in teal cropped jacket, silver bob hair, combat boots…"></textarea>
+            </div>
+
+            <div id="sheet-designer-controls" class="dock-panel" style="gap:12px">
+              <div class="dock-group">
+                <div class="dock-label">Choose Views</div>
+                <div class="view-tiles" id="view-tiles-grid"></div>
+              </div>
+
+              <div class="dock-row-2">
+                <div class="dock-group">
+                  <label for="sheet-preset-select" class="dock-label">Preset</label>
+                  <select id="sheet-preset-select"></select>
+                </div>
+                <div class="dock-group">
+                  <div class="dock-label">Output Size</div>
+                  <div class="segmented full" id="sheet-size-mode">
+                    <button type="button" class="seg active" data-size="auto">Auto</button>
+                    <button type="button" class="seg" data-size="manual">Manual</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="dock-row-2" id="sheet-auto-row">
+                <div class="dock-group">
+                  <label for="sheet-panel-height" class="dock-label">Panel Height</label>
+                  <select id="sheet-panel-height">
+                    <option value="768">768 px</option>
+                    <option value="1024">1024 px</option>
+                    <option value="1120" selected>1120 px</option>
+                  </select>
+                </div>
+                <div class="dock-group">
+                  <div class="dock-label">Sheet Resolution</div>
+                  <div class="res-readout-pill mono" id="sheet-res-readout">2240 × 1288 · 2.89 MP</div>
+                </div>
+              </div>
+
+              <div class="dock-row-2 hidden" id="sheet-manual-row">
+                <div class="dock-group">
+                  <label for="sheet-manual-w" class="dock-label">Width (px)</label>
+                  <input id="sheet-manual-w" type="number" min="256" max="4096" step="2" value="2816" />
+                </div>
+                <div class="dock-group">
+                  <label for="sheet-manual-h" class="dock-label">Height (px)</label>
+                  <input id="sheet-manual-h" type="number" min="256" max="4096" step="2" value="1280" />
+                </div>
+              </div>
+
+              <div class="dock-group">
+                <div class="segmented" id="sheet-subtabs" style="align-self:flex-start">
+                  <button type="button" class="seg active" data-subtab="layout">Layout Blueprint</button>
+                  <button type="button" class="seg" data-subtab="prompts">Part Prompts</button>
+                </div>
+                <div id="sheet-layout-box" class="blueprint-box"></div>
+                <div id="sheet-prompts-box" class="hidden list-compact"></div>
+              </div>
+            </div>
+
+            <div id="scene-builder-controls" class="hidden dock-panel" style="gap:12px">
+              <div class="dock-row-2">
+                <div class="dock-group">
+                  <label for="scene-char-select" class="dock-label">Character (from Bible)</label>
+                  <select id="scene-char-select"><option value="">None</option></select>
+                </div>
+                <div class="dock-group">
+                  <label for="scene-loc-select" class="dock-label">Location (from Bible)</label>
+                  <select id="scene-loc-select"><option value="">None</option></select>
+                </div>
+              </div>
+              <div class="dock-row-2">
+                <div class="dock-group">
+                  <label for="scene-camera-select" class="dock-label">Camera Framing</label>
+                  <select id="scene-camera-select">
+                    <option value="wide">Establishing Wide</option>
+                    <option value="medium" selected>Medium</option>
+                    <option value="close_up">Close-Up</option>
+                    <option value="over_shoulder">Over the Shoulder</option>
+                    <option value="low_angle">Low Angle</option>
+                    <option value="dutch">Dutch Angle</option>
+                  </select>
+                </div>
+                <div class="dock-group">
+                  <label for="scene-lighting-select" class="dock-label">Lighting / Mood</label>
+                  <select id="scene-lighting-select">
+                    <option value="Golden Hour">Golden Hour</option>
+                    <option value="Blue Hour">Blue Hour</option>
+                    <option value="Moody Rim">Moody Rim</option>
+                    <option value="Clean Studio">Clean Studio</option>
+                    <option value="Neon Rain">Neon Rain</option>
+                  </select>
+                </div>
+              </div>
+              <div class="dock-group">
+                <div class="dock-label">Output Mode</div>
+                <div class="segmented full" id="scene-mode-pills">
+                  <button type="button" class="seg active" data-scenemode="single">Single Keyframe (1280×720)</button>
+                  <button type="button" class="seg" data-scenemode="board-4">4-Beat Board (1536×864)</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="dock-row-2">
+              <div class="dock-group">
+                <label for="asset-model" class="dock-label">Model</label>
+                <select id="asset-model">
+                  <option value="auto">Auto (Best Available)</option>
+                  <option value="qwen-image">Qwen-Image 2.1</option>
+                  <option value="minimax-h3-image">MiniMax H3 Image</option>
+                  <option value="z-image-turbo">Z-Image Turbo</option>
+                  <option value="flux-1-dev">FLUX.1 Dev</option>
+                </select>
+              </div>
+              <div class="dock-group">
+                <div class="dock-label-row">
+                  <label for="asset-steps" class="dock-label">Steps</label>
+                  <span class="muted tiny mono" id="asset-steps-val">12</span>
+                </div>
+                <input id="asset-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
+              </div>
+            </div>
+
+            <button id="asset-generate-btn" type="button" class="btn-primary lg full">
+              <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span id="asset-generate-label">Generate Character Sheet</span>
+            </button>
+          </div>
+
+          <div class="stage-column">
+            <div class="cinema-stage" id="asset-stage">
+              <div class="stage-glow"></div>
+              <div class="stage-empty" id="asset-empty">
+                <div class="stage-emblem">
+                  <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="4" y="10" width="12" height="28" rx="2"/>
+                    <rect x="18" y="10" width="12" height="28" rx="2"/>
+                    <rect x="32" y="10" width="12" height="28" rx="2"/>
+                  </svg>
+                </div>
+                <div class="stage-empty-title">Sheet Preview Stage</div>
+                <div class="stage-empty-sub">Select views, adjust panel size, and click Generate to build a consistent reference sheet or scene keyframe.</div>
+              </div>
+              <div id="asset-preview" class="stage-player hidden"></div>
+              <div id="asset-rendering" class="stage-rendering hidden">
+                <div class="shimmer-bar"></div>
+                <div class="rendering-pill">
+                  <span class="spinner"></span>
+                  <span id="asset-status">Building sheet…</span>
+                </div>
+              </div>
+            </div>
+            <div class="card hidden" id="asset-prompt-preview-card">
+              <h3>Compiled Multi-View Prompt</h3>
+              <div class="result-box tiny" id="asset-compiled-prompt"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <!-- View 1: Drop & Models -->
       <section class="view hidden" id="view-drop">
         <div class="page-head">
@@ -717,7 +901,7 @@
         <div class="page-head">
           <div>
             <h1>Agents &amp; MCP</h1>
-            <p class="subtitle">Connect cloud or local AI agents to the exact same 26 token-lean tools with automatic GPU lock handoff.</p>
+            <p class="subtitle">Connect cloud or local AI agents to the exact same 27 token-lean tools with automatic GPU lock handoff.</p>
           </div>
         </div>
 

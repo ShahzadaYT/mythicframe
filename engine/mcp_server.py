@@ -279,6 +279,23 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["name", "recipe"],
         },
     },
+    {
+        "name": "generate_asset_sheet",
+        "description": "Compile and queue a Character Sheet, Location Sheet, or Scene Builder keyframe.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "enum": ["character", "location", "scene"]},
+                "subject": {"type": "string"},
+                "views": {"type": "array", "items": {"type": "string"}},
+                "camera": {"type": "string"},
+                "lighting": {"type": "string"},
+                "steps": {"type": "integer"},
+                "model_name": {"type": "string"},
+            },
+            "required": ["kind", "subject"],
+        },
+    },
 ]
 
 

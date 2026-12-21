@@ -221,7 +221,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 self.assertTrue(_http_json(f"{base}/api/recipes/{saved_rcp['id']}", "DELETE")["deleted"])
 
                 tools_reply = _http_json(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-                self.assertEqual(len(tools_reply["result"]["tools"]), 26)
+                self.assertEqual(len(tools_reply["result"]["tools"]), 27)
                 call_reply = _http_json(
                     f"{base}/mcp",
                     "POST",

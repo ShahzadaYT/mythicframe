@@ -275,7 +275,7 @@ document.addEventListener("keydown", (e) => {
     document.getElementById("shortcuts-modal").classList.toggle("hidden");
     return;
   }
-  const views = ["quick", "photo", "drop", "bible", "shots", "takes", "cut"];
+  const views = ["quick", "photo", "assets", "drop", "bible", "shots", "takes", "cut"];
   const idx = Number(e.key) - 1;
   if (idx >= 0 && idx < views.length && e.key.length === 1) {
     switchView(views[idx]);
@@ -370,6 +370,17 @@ async function refreshModels() {
   const { models } = await api("/api/models");
   syncModelDropdown("video-model", BUILTIN_VIDEO_MODELS, models);
   syncModelDropdown("photo-model", BUILTIN_PHOTO_MODELS, models);
+  syncModelDropdown(
+    "asset-model",
+    [
+      ["auto", "Auto (Best Available)"],
+      ["qwen-image", "Qwen-Image 2.1"],
+      ["minimax-h3-image", "MiniMax H3 Image"],
+      ["z-image-turbo", "Z-Image Turbo"],
+      ["flux-1-dev", "FLUX.1 Dev"],
+    ],
+    models
+  );
   const el = document.getElementById("models-list");
   if (!models.length) {
     el.innerHTML = `<div class="muted tiny">No local models scanned yet. Drop a workflow or scan a models folder above.</div>`;
@@ -633,6 +644,7 @@ async function selectProject(id) {
   renderFilmstrip(proj.takes);
 
   // Story Bible
+  syncSceneBibleDropdowns(proj.bible || []);
   const bibleEl = document.getElementById("bible-list");
   bibleEl.innerHTML = "";
   if (!(proj.bible || []).length) {
@@ -1327,4 +1339,306 @@ dropZone.addEventListener("drop", async (e) => {
 
 updateVideoResUI();
 updatePhotoResUI();
+initAssetBuilder();
 Promise.all([refreshHealth(), refreshModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
+
+// --- Asset & Sheet Builder (Character / Location / Scene) ---
+let assetPresetsData = null;
+let assetKind = "character";
+let assetSelectedViews = ["portrait", "left_portrait", "front", "left_side", "back", "hands", "footwear"];
+let assetPartOverrides = {};
+let assetSizeMode = "auto";
+let assetSceneMode = "single";
+let lastAssetMediaUrl = null;
+let lastAssetCompiled = null;
+
+function syncSceneBibleDropdowns(bibleEntries) {
+  const cSel = document.getElementById("scene-char-select");
+  const lSel = document.getElementById("scene-loc-select");
+  if (!cSel || !lSel) return;
+  const chars = bibleEntries.filter((e) => e.kind === "character");
+  const locs = bibleEntries.filter((e) => e.kind === "location");
+  cSel.innerHTML =
+    `<option value="">None</option>` +
+    chars.map((e) => `<option value="${String(e.name + ": " + e.description).replace(/"/g, "&quot;")}">${e.name}</option>`).join("");
+  lSel.innerHTML =
+    `<option value="">None</option>` +
+    locs.map((e) => `<option value="${String(e.name + ": " + e.description).replace(/"/g, "&quot;")}">${e.name}</option>`).join("");
+}
+
+function renderAssetViewTiles() {
+  if (!assetPresetsData) return;
+  const isChar = assetKind === "character";
+  const allViews = isChar ? assetPresetsData.character_views : assetPresetsData.location_views;
+  const grid = document.getElementById("view-tiles-grid");
+  grid.innerHTML = "";
+  for (const v of allViews) {
+    const active = assetSelectedViews.includes(v.id);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `view-tile ${active ? "active" : ""}`;
+    const iconSvg = isChar
+      ? '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="7" r="3"/><path d="M7 20v-2a5 5 0 0 1 10 0v2"/></svg>'
+      : '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15l5-5 4 4 4-4 5 5"/></svg>';
+    btn.innerHTML = `<span class="tile-check">✓</span>${iconSvg}<span>${v.label}</span>`;
+    btn.onclick = () => {
+      if (assetSelectedViews.includes(v.id)) {
+        if (assetSelectedViews.length <= 1) return;
+        assetSelectedViews = assetSelectedViews.filter((x) => x !== v.id);
+      } else {
+        assetSelectedViews = [...assetSelectedViews, v.id];
+      }
+      renderAssetViewTiles();
+      updateAssetBlueprint();
+    };
+    grid.appendChild(btn);
+  }
+  document.getElementById("asset-selected-count").textContent = `${assetSelectedViews.length}/${allViews.length} selected`;
+}
+
+function renderAssetPresetSelect() {
+  if (!assetPresetsData) return;
+  const presets = assetKind === "character" ? assetPresetsData.character_presets : assetPresetsData.location_presets;
+  const sel = document.getElementById("sheet-preset-select");
+  sel.innerHTML = Object.entries(presets)
+    .map(([id, p]) => `<option value="${id}">${p.label}</option>`)
+    .join("");
+  sel.onchange = () => {
+    const chosen = presets[sel.value];
+    if (chosen) {
+      assetSelectedViews = [...chosen.views];
+      renderAssetViewTiles();
+      updateAssetBlueprint();
+    }
+  };
+}
+
+function updateAssetBlueprint() {
+  if (!assetPresetsData) return;
+  if (assetKind === "scene") {
+    document.getElementById("asset-selected-count").textContent = assetSceneMode === "board-4" ? "4 beats" : "1 frame";
+    return;
+  }
+  const count = Math.max(1, assetSelectedViews.length);
+  const cols = count <= 4 ? count : count <= 6 ? 3 : Math.ceil(count / 2);
+  const rows = count <= 4 ? 1 : 2;
+  let w, h;
+  if (assetSizeMode === "manual") {
+    w = Math.floor(Math.max(256, Math.min(4096, Number(document.getElementById("sheet-manual-w").value || 2816))) / 2) * 2;
+    h = Math.floor(Math.max(256, Math.min(4096, Number(document.getElementById("sheet-manual-h").value || 1280))) / 2) * 2;
+  } else {
+    const ph = Number(document.getElementById("sheet-panel-height").value || 1120);
+    const pw = Math.round(ph * (assetKind === "character" ? 0.56 : 1.15));
+    w = Math.floor(Math.max(512, Math.min(3840, cols * pw)) / 2) * 2;
+    h = Math.floor(Math.max(384, Math.min(2160, rows === 1 ? ph : Math.round(ph * 1.15))) / 2) * 2;
+  }
+  const mp = ((w * h) / 1_000_000).toFixed(2);
+  document.getElementById("sheet-res-readout").textContent = `${w} × ${h} · ${mp} MP`;
+
+  const allViews = assetKind === "character" ? assetPresetsData.character_views : assetPresetsData.location_views;
+  const byId = Object.fromEntries(allViews.map((v) => [v.id, v]));
+  const bp = document.getElementById("sheet-layout-box");
+  bp.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  bp.innerHTML = assetSelectedViews
+    .map((vid) => `<div class="bp-panel">${(byId[vid]?.label || vid)}</div>`)
+    .join("");
+
+  const pBox = document.getElementById("sheet-prompts-box");
+  pBox.innerHTML = "";
+  for (const vid of assetSelectedViews) {
+    const meta = byId[vid] || { label: vid, prompt: "" };
+    const row = document.createElement("div");
+    row.className = "dock-group";
+    const lbl = document.createElement("label");
+    lbl.className = "muted tiny";
+    lbl.textContent = meta.label;
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.value = assetPartOverrides[vid] || meta.prompt;
+    inp.oninput = (e) => {
+      assetPartOverrides[vid] = e.target.value;
+    };
+    row.append(lbl, inp);
+    pBox.appendChild(row);
+  }
+}
+
+async function initAssetBuilder() {
+  try {
+    assetPresetsData = await api("/api/sheets/presets");
+  } catch (err) {
+    console.error("Failed to load sheet presets:", err);
+    return;
+  }
+
+  document.querySelectorAll("#asset-kind-pills .seg").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#asset-kind-pills .seg").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      assetKind = btn.dataset.kind;
+      const isScene = assetKind === "scene";
+      document.getElementById("sheet-designer-controls").classList.toggle("hidden", isScene);
+      document.getElementById("scene-builder-controls").classList.toggle("hidden", !isScene);
+      document.getElementById("asset-subject-label").textContent =
+        assetKind === "character" ? "Character Description" : assetKind === "location" ? "Location Description" : "Scene Action";
+      document.getElementById("asset-generate-label").textContent =
+        assetKind === "character" ? "Generate Character Sheet" : assetKind === "location" ? "Generate Location Sheet" : "Generate Scene Keyframe";
+      if (!isScene) {
+        assetSelectedViews =
+          assetKind === "character"
+            ? [...assetPresetsData.character_presets["detail-7"].views]
+            : [...assetPresetsData.location_presets["set-3"].views];
+        renderAssetPresetSelect();
+        renderAssetViewTiles();
+      }
+      updateAssetBlueprint();
+    };
+  });
+
+  document.querySelectorAll("#sheet-size-mode .seg").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#sheet-size-mode .seg").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      assetSizeMode = btn.dataset.size;
+      document.getElementById("sheet-auto-row").classList.toggle("hidden", assetSizeMode !== "auto");
+      document.getElementById("sheet-manual-row").classList.toggle("hidden", assetSizeMode !== "manual");
+      updateAssetBlueprint();
+    };
+  });
+
+  document.querySelectorAll("#sheet-subtabs .seg").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#sheet-subtabs .seg").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      const showLayout = btn.dataset.subtab === "layout";
+      document.getElementById("sheet-layout-box").classList.toggle("hidden", !showLayout);
+      document.getElementById("sheet-prompts-box").classList.toggle("hidden", showLayout);
+    };
+  });
+
+  document.querySelectorAll("#scene-mode-pills .seg").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#scene-mode-pills .seg").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      assetSceneMode = btn.dataset.scenemode;
+      updateAssetBlueprint();
+    };
+  });
+
+  document.getElementById("sheet-panel-height").addEventListener("change", updateAssetBlueprint);
+  document.getElementById("sheet-manual-w").addEventListener("input", updateAssetBlueprint);
+  document.getElementById("sheet-manual-h").addEventListener("input", updateAssetBlueprint);
+  document.getElementById("asset-steps").addEventListener("input", (e) => {
+    document.getElementById("asset-steps-val").textContent = e.target.value;
+  });
+
+  renderAssetPresetSelect();
+  renderAssetViewTiles();
+  updateAssetBlueprint();
+
+  document.getElementById("asset-generate-btn").onclick = async () => {
+    const subject = document.getElementById("asset-subject").value.trim();
+    if (!subject) {
+      showToast("Describe your character, location, or scene first", "error");
+      return;
+    }
+    const renderingEl = document.getElementById("asset-rendering");
+    const emptyEl = document.getElementById("asset-empty");
+    const previewEl = document.getElementById("asset-preview");
+    renderingEl.classList.remove("hidden");
+    emptyEl.classList.add("hidden");
+
+    const payload = {
+      kind: assetKind,
+      subject,
+      views: assetSelectedViews,
+      panel_height: Number(document.getElementById("sheet-panel-height").value || 1120),
+      size_mode: assetSizeMode,
+      manual_width: assetSizeMode === "manual" ? Number(document.getElementById("sheet-manual-w").value || 2816) : null,
+      manual_height: assetSizeMode === "manual" ? Number(document.getElementById("sheet-manual-h").value || 1280) : null,
+      part_prompts: assetPartOverrides,
+      camera: document.getElementById("scene-camera-select").value,
+      lighting: document.getElementById("scene-lighting-select").value,
+      scene_mode: assetSceneMode,
+      character_desc: document.getElementById("scene-char-select").value,
+      location_desc: document.getElementById("scene-loc-select").value,
+      model_name: document.getElementById("asset-model").value || "auto",
+      steps: Number(document.getElementById("asset-steps").value || 12),
+    };
+
+    try {
+      const res = await api("/api/sheets/generate", { method: "POST", body: JSON.stringify(payload) });
+      lastAssetCompiled = res.compiled;
+      document.getElementById("asset-compiled-prompt").textContent = res.compiled.prompt;
+      document.getElementById("asset-prompt-preview-card").classList.remove("hidden");
+
+      const poll = setInterval(async () => {
+        const j = await api(`/api/jobs/${res.job.id}`);
+        if (j.state === "done") {
+          clearInterval(poll);
+          renderingEl.classList.add("hidden");
+          const proj = await api(`/api/projects/${res.project_id}`);
+          const take = proj.takes.find((t) => t.id === j.take_id);
+          if (take && take.media_url) {
+            lastAssetMediaUrl = take.media_url;
+            const saveLabel = assetKind === "scene" ? "Add as Shot" : "Save to Story Bible";
+            previewEl.innerHTML = `<img src="${take.media_url}" alt="Generated sheet"/><div class="stage-meta-bar"><span class="stage-meta-pill">${res.compiled.width}×${res.compiled.height} · ${res.compiled.megapixels} MP</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${take.media_url}" download>Download PNG</a><button type="button" class="btn-link" id="asset-save-bible-btn">${saveLabel}</button><button type="button" class="btn-link" id="asset-animate-btn">Animate in Video Studio →</button></span></div>`;
+            previewEl.querySelector("img").onclick = () => openLightbox(take.media_url);
+            previewEl.querySelector("#asset-animate-btn").onclick = (e) => {
+              e.stopPropagation();
+              setStartFrame(take.media_url, subject);
+              switchView("quick");
+              showToast("Asset sent to Video Studio", "ok");
+            };
+            previewEl.querySelector("#asset-save-bible-btn").onclick = async (e) => {
+              e.stopPropagation();
+              if (!activeProjectId) {
+                const p = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: "My Film" }) });
+                activeProjectId = p.id;
+              }
+              if (assetKind === "scene") {
+                await api(`/api/projects/${activeProjectId}/shots`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    title: subject.slice(0, 32),
+                    prompt: res.compiled.prompt,
+                    task: "i2v",
+                    duration_sec: 2.0,
+                    width: 640,
+                    height: 360,
+                  }),
+                });
+                showToast("Scene added to Shots & Queue", "ok");
+              } else {
+                await api(`/api/projects/${activeProjectId}/bible`, {
+                  method: "POST",
+                  body: JSON.stringify({
+                    kind: assetKind,
+                    name: subject.split(",")[0].slice(0, 32).trim(),
+                    description: subject,
+                    ref_media: lastAssetMediaUrl,
+                  }),
+                });
+                showToast(`Saved ${assetKind} to Story Bible`, "ok");
+              }
+              await refreshProjects();
+              await selectProject(activeProjectId);
+            };
+            previewEl.classList.remove("hidden");
+          }
+          await refreshProjects();
+          showToast("Sheet generated cleanly", "ok");
+        } else if (j.state === "failed" || j.state === "cancelled") {
+          clearInterval(poll);
+          renderingEl.classList.add("hidden");
+          emptyEl.classList.remove("hidden");
+          showToast(j.error || "Sheet render failed", "error");
+        }
+      }, 300);
+    } catch (err) {
+      renderingEl.classList.add("hidden");
+      emptyEl.classList.remove("hidden");
+      showToast(err.message, "error");
+    }
+  };
+}
