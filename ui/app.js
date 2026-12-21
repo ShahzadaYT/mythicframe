@@ -423,26 +423,27 @@ async function refreshStarterModels() {
     grid.innerHTML = "";
     for (const m of data.models || []) {
       const st = dls[m.id];
-      const card = document.createElement("div");
-      card.className = "model-card";
-      card.innerHTML = `
-        <div class="row-between">
-          <strong>${m.name}</strong>
-          <span class="kind-tag">${m.kind}</span>
-        </div>
-        <div class="muted tiny">${m.notes}</div>
-        <div class="muted tiny mono">~${m.vram_gb} GB VRAM · ${m.size_gb} GB · ${m.license}</div>
+      const tr = document.createElement("tr");
+      const kindCls = m.kind === "photo" ? "background:rgba(96,165,250,0.14);color:#93c5fd" : "";
+      tr.innerHTML = `
+        <td>
+          <div style="font-weight:600">${m.name}</div>
+          <div class="muted tiny" style="font-size:11px">${m.notes}</div>
+        </td>
+        <td><span class="kind-tag" style="${kindCls}">${m.kind}</span></td>
+        <td class="mono muted" style="font-size:11px">~${m.vram_gb}G / ${m.size_gb}G</td>
+        <td style="text-align:right" class="dl-cell"></td>
       `;
-      const row = document.createElement("div");
-      row.className = "row-between";
+      const cell = tr.querySelector(".dl-cell");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn-secondary btn-sm";
+      btn.style.whiteSpace = "nowrap";
       if (st?.state === "downloading") {
         btn.disabled = true;
-        btn.textContent = `Downloading ${Math.round((st.progress || 0) * 100)}%`;
+        btn.textContent = `${Math.round((st.progress || 0) * 100)}%`;
       } else if (st?.state === "done") {
-        btn.textContent = "Downloaded ✓";
+        btn.textContent = "Ready ✓";
         btn.disabled = true;
       } else {
         btn.textContent = "Download";
@@ -456,15 +457,14 @@ async function refreshStarterModels() {
           }
         };
       }
-      row.appendChild(btn);
+      cell.appendChild(btn);
       if (st?.state === "failed" && st.error) {
-        const errSpan = document.createElement("span");
-        errSpan.className = "tiny status-failed";
-        errSpan.textContent = st.error.slice(0, 60);
-        row.appendChild(errSpan);
+        const errDiv = document.createElement("div");
+        errDiv.className = "tiny status-failed";
+        errDiv.textContent = st.error.slice(0, 48);
+        cell.appendChild(errDiv);
       }
-      card.appendChild(row);
-      grid.appendChild(card);
+      grid.appendChild(tr);
     }
   } catch (err) {
     console.error("Failed to load starter catalog:", err);
@@ -2155,7 +2155,30 @@ function initCharacterSwap() {
   };
 }
 
+function setDropSubtab(tab) {
+  document.querySelectorAll("#drop-subtab-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.dtab === tab));
+  ["models", "workflows", "prompts"].forEach((t) => {
+    const el = document.getElementById(`drop-tab-${t}`);
+    if (el) el.classList.toggle("hidden", t !== tab);
+  });
+}
+
 document.addEventListener("DOMContentLoaded", () => {
+  document.querySelectorAll("#drop-subtab-pills .seg").forEach((b) => {
+    b.onclick = () => setDropSubtab(b.dataset.dtab);
+  });
+  const copyBtn = document.getElementById("models-compile-copy-btn");
+  if (copyBtn) {
+    copyBtn.onclick = () => {
+      const txt = document.getElementById("models-compile-output")?.textContent || "";
+      if (!txt) {
+        showToast("Compile a prompt first", "error");
+        return;
+      }
+      navigator.clipboard?.writeText(txt).catch(() => {});
+      showToast("Compiled prompt copied", "ok");
+    };
+  }
   initCharacterSwap();
   initPipelineUI();
   initShortDrama();
