@@ -1,0 +1,510 @@
+"""Embedded SQLite store (zero MongoDB) + Director task state machine."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import sqlite3
+import threading
+import uuid
+
+DIRECTOR_STATES = (
+    "queued",
+    "assigned",
+    "running",
+    "awaiting_approval",
+    "done",
+    "failed",
+    "cancelled",
+)
+MANDATORY_GATES = frozenset({"story-bible", "shot-plan", "final-cut"})
+ALLOWED_TRANSITIONS = {
+    "queued": frozenset({"assigned", "running", "cancelled"}),
+    "assigned": frozenset({"running", "queued", "cancelled"}),
+    "running": frozenset({"done", "awaiting_approval", "failed", "cancelled"}),
+    "awaiting_approval": frozenset({"done", "queued", "cancelled"}),
+    "failed": frozenset({"queued", "cancelled"}),
+    "done": frozenset(),
+    "cancelled": frozenset(),
+}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:10]}"
+
+
+class StudioDB:
+    """Thread-safe SQLite database for projects, shots, takes, models, jobs, and director tasks."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA foreign_keys = ON;")
+        # Try WAL for local SSD speed; fall back cleanly to DELETE on SMB shares that reject WAL shm.
+        try:
+            self._conn.execute("PRAGMA journal_mode = WAL;")
+        except sqlite3.OperationalError:
+            self._conn.execute("PRAGMA journal_mode = DELETE;")
+        self._conn.execute("PRAGMA busy_timeout = 5000;")
+        self.journal_mode = self._conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        self._init_schema()
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def _init_schema(self) -> None:
+        with self._lock, self._conn:
+            self._conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS story_bible (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    ref_media TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS shots (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    title TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    task TEXT NOT NULL DEFAULT 't2v',
+                    duration_sec REAL NOT NULL DEFAULT 2.0,
+                    width INTEGER NOT NULL DEFAULT 640,
+                    height INTEGER NOT NULL DEFAULT 360,
+                    fps INTEGER NOT NULL DEFAULT 24,
+                    seed INTEGER NOT NULL DEFAULT 42,
+                    model_name TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS takes (
+                    id TEXT PRIMARY KEY,
+                    shot_id TEXT NOT NULL REFERENCES shots(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    job_id TEXT,
+                    backend TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending_review',
+                    media_path TEXT NOT NULL,
+                    contact_sheet_path TEXT,
+                    duration_sec REAL NOT NULL DEFAULT 0,
+                    render_ms INTEGER NOT NULL DEFAULT 0,
+                    seed INTEGER NOT NULL DEFAULT 42,
+                    note TEXT NOT NULL DEFAULT '',
+                    provenance_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS models (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL UNIQUE,
+                    format TEXT NOT NULL,
+                    architecture TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    sha256_fingerprint TEXT NOT NULL,
+                    tensor_count INTEGER NOT NULL DEFAULT 0,
+                    license TEXT,
+                    license_tier TEXT NOT NULL DEFAULT 'unknown',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    shot_id TEXT NOT NULL REFERENCES shots(id) ON DELETE CASCADE,
+                    backend TEXT NOT NULL DEFAULT 'auto',
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    progress REAL NOT NULL DEFAULT 0.0,
+                    take_id TEXT,
+                    error TEXT,
+                    admission_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS director_tasks (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    capability TEXT NOT NULL,
+                    gate TEXT,
+                    state TEXT NOT NULL DEFAULT 'queued',
+                    requires_approval INTEGER NOT NULL DEFAULT 0,
+                    note TEXT NOT NULL DEFAULT '',
+                    updated_at TEXT NOT NULL
+                );
+                """
+            )
+
+    # --- Projects ---
+
+    def create_project(self, name: str, description: str = "") -> dict:
+        pid = _new_id("proj")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                "INSERT INTO projects (id, name, description, created_at) VALUES (?, ?, ?, ?)",
+                (pid, name.strip(), description.strip(), ts),
+            )
+        return {"id": pid, "name": name.strip(), "description": description.strip(), "created_at": ts}
+
+    def list_projects(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT p.*,
+                    (SELECT COUNT(*) FROM shots s WHERE s.project_id = p.id) AS shot_count,
+                    (SELECT COUNT(*) FROM takes t WHERE t.project_id = p.id AND t.status = 'approved') AS approved_takes
+                FROM projects p
+                ORDER BY p.created_at DESC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_project(self, project_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            if not row:
+                return None
+            shots = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM shots WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC",
+                    (project_id,),
+                ).fetchall()
+            ]
+            takes = [
+                self._decode_take(dict(r))
+                for r in self._conn.execute(
+                    "SELECT * FROM takes WHERE project_id = ? ORDER BY created_at DESC",
+                    (project_id,),
+                ).fetchall()
+            ]
+        proj = dict(row)
+        proj["shots"] = shots
+        proj["takes"] = takes
+        return proj
+
+    # --- Shots ---
+
+    def add_shot(
+        self,
+        project_id: str,
+        title: str,
+        prompt: str,
+        *,
+        task: str = "t2v",
+        duration_sec: float = 2.0,
+        width: int = 640,
+        height: int = 360,
+        fps: int = 24,
+        seed: int = 42,
+        model_name: str | None = None,
+    ) -> dict:
+        sid = _new_id("shot")
+        ts = _now()
+        with self._lock, self._conn:
+            max_ord = self._conn.execute(
+                "SELECT COALESCE(MAX(sort_order), -1) FROM shots WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()[0]
+            self._conn.execute(
+                """
+                INSERT INTO shots (id, project_id, sort_order, title, prompt, task, duration_sec, width, height, fps, seed, model_name, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sid,
+                    project_id,
+                    int(max_ord) + 1,
+                    title.strip(),
+                    prompt.strip(),
+                    task,
+                    float(duration_sec),
+                    int(width),
+                    int(height),
+                    int(fps),
+                    int(seed),
+                    model_name,
+                    ts,
+                ),
+            )
+        return self.get_shot(sid)  # type: ignore[return-value]
+
+    def get_shot(self, shot_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM shots WHERE id = ?", (shot_id,)).fetchone()
+        return dict(row) if row else None
+
+    # --- Models ---
+
+    def upsert_model(self, info: dict) -> dict:
+        mid = _new_id("mdl")
+        ts = _now()
+        with self._lock, self._conn:
+            existing = self._conn.execute("SELECT id FROM models WHERE path = ?", (info["path"],)).fetchone()
+            if existing:
+                mid = existing["id"]
+                self._conn.execute(
+                    """
+                    UPDATE models
+                    SET name=?, format=?, architecture=?, size_bytes=?, sha256_fingerprint=?,
+                        tensor_count=?, license=?, license_tier=?
+                    WHERE id=?
+                    """,
+                    (
+                        info["name"],
+                        info["format"],
+                        info["architecture"],
+                        info["size_bytes"],
+                        info["sha256_fingerprint"],
+                        info.get("tensor_count", 0),
+                        info.get("license"),
+                        info.get("license_tier", "unknown"),
+                        mid,
+                    ),
+                )
+            else:
+                self._conn.execute(
+                    """
+                    INSERT INTO models (id, name, path, format, architecture, size_bytes, sha256_fingerprint, tensor_count, license, license_tier, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        mid,
+                        info["name"],
+                        info["path"],
+                        info["format"],
+                        info["architecture"],
+                        info["size_bytes"],
+                        info["sha256_fingerprint"],
+                        info.get("tensor_count", 0),
+                        info.get("license"),
+                        info.get("license_tier", "unknown"),
+                        ts,
+                    ),
+                )
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM models WHERE id = ?", (mid,)).fetchone()
+        return dict(row)
+
+    def list_models(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM models ORDER BY created_at DESC").fetchall()
+        return [dict(r) for r in rows]
+
+    # --- Jobs ---
+
+    def create_job(self, project_id: str, shot_id: str, backend: str = "auto") -> dict:
+        jid = _new_id("job")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO jobs (id, project_id, shot_id, backend, state, progress, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'queued', 0.0, ?, ?)
+                """,
+                (jid, project_id, shot_id, backend, ts, ts),
+            )
+        return self.get_job(jid)  # type: ignore[return-value]
+
+    def update_job(
+        self,
+        job_id: str,
+        *,
+        state: str | None = None,
+        progress: float | None = None,
+        take_id: str | None = None,
+        error: str | None = None,
+        backend: str | None = None,
+        admission: dict | None = None,
+    ) -> dict | None:
+        fields: list[str] = ["updated_at = ?"]
+        values: list[object] = [_now()]
+        if state is not None:
+            fields.append("state = ?")
+            values.append(state)
+        if progress is not None:
+            fields.append("progress = ?")
+            values.append(float(progress))
+        if take_id is not None:
+            fields.append("take_id = ?")
+            values.append(take_id)
+        if error is not None:
+            fields.append("error = ?")
+            values.append(error)
+        if backend is not None:
+            fields.append("backend = ?")
+            values.append(backend)
+        if admission is not None:
+            fields.append("admission_json = ?")
+            values.append(json.dumps(admission))
+        values.append(job_id)
+        with self._lock, self._conn:
+            self._conn.execute(f"UPDATE jobs SET {', '.join(fields)} WHERE id = ?", values)
+        return self.get_job(job_id)
+
+    def get_job(self, job_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["admission"] = json.loads(d.pop("admission_json") or "{}")
+        return d
+
+    def list_jobs(self, limit: int = 50) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["admission"] = json.loads(d.pop("admission_json") or "{}")
+            out.append(d)
+        return out
+
+    # --- Takes ---
+
+    @staticmethod
+    def _decode_take(row: dict) -> dict:
+        row["provenance"] = json.loads(row.pop("provenance_json") or "{}")
+        return row
+
+    def create_take(
+        self,
+        *,
+        shot_id: str,
+        project_id: str,
+        job_id: str | None,
+        backend: str,
+        media_path: str,
+        contact_sheet_path: str | None,
+        duration_sec: float,
+        render_ms: int,
+        seed: int,
+        provenance: dict,
+    ) -> dict:
+        tid = _new_id("take")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO takes (id, shot_id, project_id, job_id, backend, status, media_path, contact_sheet_path, duration_sec, render_ms, seed, provenance_json, created_at)
+                VALUES (?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    tid,
+                    shot_id,
+                    project_id,
+                    job_id,
+                    backend,
+                    media_path,
+                    contact_sheet_path,
+                    float(duration_sec),
+                    int(render_ms),
+                    int(seed),
+                    json.dumps(provenance),
+                    ts,
+                ),
+            )
+        return self.get_take(tid)  # type: ignore[return-value]
+
+    def get_take(self, take_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM takes WHERE id = ?", (take_id,)).fetchone()
+        return self._decode_take(dict(row)) if row else None
+
+    def review_take(self, take_id: str, status: str, note: str = "") -> dict | None:
+        if status not in ("approved", "rejected", "pending_review"):
+            raise ValueError(f"Invalid review status: {status}")
+        with self._lock, self._conn:
+            self._conn.execute(
+                "UPDATE takes SET status = ?, note = ? WHERE id = ?",
+                (status, note.strip(), take_id),
+            )
+        return self.get_take(take_id)
+
+    def approved_takes_for_project(self, project_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT t.*, s.title AS shot_title, s.sort_order
+                FROM takes t
+                JOIN shots s ON s.id = t.shot_id
+                WHERE t.project_id = ? AND t.status = 'approved'
+                ORDER BY s.sort_order ASC, t.created_at DESC
+                """,
+                (project_id,),
+            ).fetchall()
+        # Keep the newest approved take per shot.
+        seen_shots: set[str] = set()
+        ordered: list[dict] = []
+        for r in rows:
+            d = self._decode_take(dict(r))
+            if d["shot_id"] in seen_shots:
+                continue
+            seen_shots.add(d["shot_id"])
+            ordered.append(d)
+        return ordered
+
+    # --- Director State Machine ---
+
+    def create_director_task(self, project_id: str, capability: str, gate: str | None = None) -> dict:
+        if gate is not None and gate not in MANDATORY_GATES:
+            raise ValueError(f"Unknown mandatory gate: {gate}")
+        tid = _new_id("task")
+        ts = _now()
+        requires_approval = 1 if gate in MANDATORY_GATES else 0
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO director_tasks (id, project_id, capability, gate, state, requires_approval, updated_at)
+                VALUES (?, ?, ?, ?, 'queued', ?, ?)
+                """,
+                (tid, project_id, capability, gate, requires_approval, ts),
+            )
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM director_tasks WHERE id = ?", (tid,)).fetchone()
+        return dict(row)
+
+    def transition_director_task(self, task_id: str, target_state: str, note: str = "") -> dict:
+        if target_state not in DIRECTOR_STATES:
+            raise ValueError(f"Invalid director state: {target_state}")
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT * FROM director_tasks WHERE id = ?", (task_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Director task not found: {task_id}")
+            current = row["state"]
+            if target_state not in ALLOWED_TRANSITIONS[current]:
+                raise ValueError(f"Invalid transition: {current} -> {target_state}")
+            if row["requires_approval"] and current == "running" and target_state == "done":
+                raise ValueError("Mandatory gate task must enter awaiting_approval before done")
+            ts = _now()
+            self._conn.execute(
+                "UPDATE director_tasks SET state = ?, note = ?, updated_at = ? WHERE id = ?",
+                (target_state, note.strip(), ts, task_id),
+            )
+            updated = self._conn.execute("SELECT * FROM director_tasks WHERE id = ?", (task_id,)).fetchone()
+        return dict(updated)

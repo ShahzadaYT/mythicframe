@@ -1,0 +1,36 @@
+# Runtime data & media
+.mythicframe/
+*.db
+*.db-wal
+*.db-shm
+
+# Model weights & generated media
+*.safetensors
+*.gguf
+*.ckpt
+*.pt
+*.pth
+*.onnx
+*.engine
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.png
+*.jpg
+*.jpeg
+*.fcpxml
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+dist/
+build/
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+*.log

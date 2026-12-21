@@ -1,0 +1,428 @@
+"""Unified single-process MythicFrame runtime: SQLite + Worker + REST + HTTP MCP + Web UI."""
+
+from __future__ import annotations
+
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import mimetypes
+from pathlib import Path
+import queue
+import threading
+from typing import Any
+from urllib.parse import urlparse
+
+from engine import __version__
+from engine.backends.base import GenerationRequest
+from engine.backends.registry import BackendRegistry
+from engine.compiler import compile_comfy_workflow
+from engine.config import EngineConfig, probe_hardware
+from engine.db import StudioDB
+from engine.mcp_server import McpDispatcher
+from engine.models import inspect_model_file
+from engine.safety import (
+    AdmissionPolicy,
+    LicenseGuard,
+    MemoryReading,
+    VramCoordinator,
+    evaluate_admission,
+    safe_resolve_path,
+)
+from engine.timeline import render_project_cut
+
+UI_DIR = Path(__file__).resolve().parent.parent / "ui"
+
+
+class MythicStudio:
+    """Core application service shared by REST API, MCP (HTTP/stdio), and background worker."""
+
+    def __init__(self, config: EngineConfig | None = None) -> None:
+        self.config = config or EngineConfig()
+        self.config.ensure_dirs()
+        self.db = StudioDB(self.config.db_path)
+        self.registry = BackendRegistry()
+        self.vram = VramCoordinator(
+            lock_file=self.config.lock_file,
+            handoff_url=self.config.llm_handoff_url,
+        )
+        self._jobs: queue.Queue[str | None] = queue.Queue()
+        self._worker = threading.Thread(target=self._run_worker, daemon=True, name="mf-worker")
+        self._worker.start()
+
+    def close(self) -> None:
+        self._jobs.put(None)
+        self._worker.join(timeout=2)
+        self.db.close()
+
+    def health(self) -> dict[str, Any]:
+        hw = probe_hardware()
+        return {
+            "app": "MythicFrame",
+            "version": __version__,
+            "gpu_class": hw["gpu_class"],
+            "journal_mode": self.db.journal_mode,
+            "backends": self.registry.list_status(),
+            "queue_depth": self._jobs.qsize(),
+            "vram": self.vram.status(),
+            "gate_mode": self.config.gate_mode,
+            "hardware": hw,
+        }
+
+    def _media_url(self, path: str | None) -> str | None:
+        if not path:
+            return None
+        try:
+            rel = Path(path).resolve().relative_to(self.config.media_dir.resolve())
+            return "/media/" + rel.as_posix()
+        except ValueError:
+            return None
+
+    def _decorate_take(self, take: dict) -> dict:
+        out = dict(take)
+        out["media_url"] = self._media_url(take.get("media_path"))
+        out["contact_sheet_url"] = self._media_url(take.get("contact_sheet_path"))
+        return out
+
+    def get_project(self, project_id: str) -> dict | None:
+        proj = self.db.get_project(project_id)
+        if not proj:
+            return None
+        proj["takes"] = [self._decorate_take(t) for t in proj["takes"]]
+        return proj
+
+    def import_model_path(self, raw_path: str) -> dict:
+        # Allow absolute path or path relative to configured models_dir.
+        candidate = Path(raw_path)
+        if not candidate.is_absolute():
+            candidate = safe_resolve_path(self.config.models_dir, raw_path)
+        info = inspect_model_file(candidate)
+        return self.db.upsert_model(info.to_dict())
+
+    def enqueue_shot(self, shot_id: str, backend: str = "auto") -> dict:
+        shot = self.db.get_shot(shot_id)
+        if not shot:
+            raise KeyError(f"Shot not found: {shot_id}")
+        job = self.db.create_job(shot["project_id"], shot_id, backend=backend)
+        self._jobs.put(job["id"])
+        return job
+
+    def render_cut(self, project_id: str) -> dict:
+        proj = self.db.get_project(project_id)
+        if not proj:
+            raise KeyError(f"Project not found: {project_id}")
+        approved = self.db.approved_takes_for_project(project_id)
+        out_mp4 = self.config.media_dir / "cuts" / f"{project_id}_cut.mp4"
+        res = render_project_cut(proj["name"], approved, out_mp4)
+        res["cut_url"] = self._media_url(res["cut_path"])
+        res["fcpxml_url"] = self._media_url(res["fcpxml_path"])
+        return res
+
+    def _run_worker(self) -> None:
+        while True:
+            job_id = self._jobs.get()
+            if job_id is None:
+                return
+            try:
+                self._execute_job(job_id)
+            except Exception as exc:
+                self.db.update_job(job_id, state="failed", error=str(exc))
+
+    def _execute_job(self, job_id: str) -> None:
+        job = self.db.get_job(job_id)
+        if not job:
+            return
+        shot = self.db.get_shot(job["shot_id"])
+        if not shot:
+            self.db.update_job(job_id, state="failed", error="Shot deleted before render")
+            return
+
+        backend = self.registry.resolve(job.get("backend") or self.config.preferred_backend)
+        ok_lic, lic_msg = LicenseGuard.check_engine_plugin(backend.name, backend.license)
+        if not ok_lic:
+            self.db.update_job(job_id, state="failed", error=lic_msg)
+            return
+
+        hw = probe_hardware()
+        nvidia = hw.get("nvidia")
+        reading = MemoryReading(
+            vram_free_mib=nvidia["vram_free_mib"] if nvidia else None,
+            vram_total_mib=nvidia["vram_total_mib"] if nvidia else None,
+        )
+        policy = AdmissionPolicy(
+            mode=self.config.gate_mode,
+            min_vram_mib=self.config.min_vram_mib,
+            min_commit_headroom_mib=self.config.min_commit_headroom_mib,
+        )
+        decision = evaluate_admission(reading, policy, requires_vram=backend.required_vram_mib > 0)
+        adm_dict = {"allowed": decision.allowed, "status": decision.status, "reasons": list(decision.reasons)}
+        if not decision.allowed:
+            self.db.update_job(
+                job_id,
+                state="failed",
+                backend=backend.name,
+                admission=adm_dict,
+                error="; ".join(decision.reasons),
+            )
+            return
+
+        if not self.vram.acquire_gpu(job_id, backend.required_vram_mib):
+            self.db.update_job(job_id, state="failed", error="GPU currently held by another job")
+            return
+
+        try:
+            self.db.update_job(job_id, state="running", progress=0.05, backend=backend.name, admission=adm_dict)
+            req = GenerationRequest(
+                job_id=job_id,
+                task=shot["task"],
+                prompt=shot["prompt"],
+                width=shot["width"],
+                height=shot["height"],
+                duration_sec=shot["duration_sec"],
+                fps=shot["fps"],
+                seed=shot["seed"],
+                model_path=shot.get("model_name"),
+                title=shot["title"],
+            )
+            out_dir = self.config.media_dir / "takes" / shot["project_id"]
+            res = backend.generate(
+                req,
+                out_dir,
+                progress_cb=lambda p: self.db.update_job(job_id, progress=p),
+            )
+            take = self.db.create_take(
+                shot_id=shot["id"],
+                project_id=shot["project_id"],
+                job_id=job_id,
+                backend=res.backend,
+                media_path=str(res.media_path),
+                contact_sheet_path=str(res.contact_sheet_path) if res.contact_sheet_path else None,
+                duration_sec=res.duration_sec,
+                render_ms=res.render_ms,
+                seed=shot["seed"],
+                provenance=res.provenance,
+            )
+            self.db.update_job(job_id, state="done", progress=1.0, take_id=take["id"])
+        finally:
+            self.vram.release_gpu(job_id)
+
+    # --- MCP Tool Dispatch ---
+
+    def dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
+        if name == "studio_health":
+            h = self.health()
+            return {
+                "app": h["app"],
+                "gpu_class": h["gpu_class"],
+                "backends": [{k: b[k] for k in ("name", "available", "kind")} for b in h["backends"]],
+                "queue_depth": h["queue_depth"],
+                "vram_busy": h["vram"]["busy"],
+            }
+        if name == "vram_status":
+            return self.vram.status()
+        if name == "list_models":
+            return self.db.list_models()
+        if name == "import_model":
+            return self.import_model_path(str(args["path"]))
+        if name == "compile_workflow":
+            return compile_comfy_workflow(args["workflow"]).to_dict()
+        if name == "create_project":
+            return self.db.create_project(str(args["name"]), str(args.get("description", "")))
+        if name == "list_projects":
+            return self.db.list_projects()
+        if name == "add_shot":
+            return self.db.add_shot(
+                str(args["project_id"]),
+                str(args["title"]),
+                str(args["prompt"]),
+                task=str(args.get("task", "t2v")),
+                duration_sec=float(args.get("duration_sec", 2.0)),
+                width=int(args.get("width", 640)),
+                height=int(args.get("height", 360)),
+                seed=int(args.get("seed", 42)),
+            )
+        if name == "generate_take":
+            job = self.enqueue_shot(str(args["shot_id"]), str(args.get("backend", "auto")))
+            return {"job_id": job["id"], "state": job["state"], "shot_id": job["shot_id"]}
+        if name == "get_job":
+            job = self.db.get_job(str(args["job_id"]))
+            if not job:
+                raise KeyError(f"Job not found: {args['job_id']}")
+            return {
+                "id": job["id"],
+                "state": job["state"],
+                "progress": job["progress"],
+                "backend": job["backend"],
+                "take_id": job["take_id"],
+                "error": job["error"],
+            }
+        if name == "review_take":
+            take = self.db.review_take(str(args["take_id"]), str(args["status"]), str(args.get("note", "")))
+            if not take:
+                raise KeyError(f"Take not found: {args['take_id']}")
+            return {"id": take["id"], "status": take["status"], "note": take["note"]}
+        if name == "render_cut":
+            return self.render_cut(str(args["project_id"]))
+        raise ValueError(f"Unknown MCP tool: {name}")
+
+
+def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int = 4200) -> ThreadingHTTPServer:
+    """Create the loopback-only HTTP server mounting Studio UI, REST API, and POST /mcp."""
+    mcp = McpDispatcher(studio.dispatch_tool)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return  # Keep stdout clean for MCP and tests.
+
+        def _send_json(self, code: int, payload: Any) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def _serve_file(self, path: Path) -> None:
+            if not path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
+                return
+            mime, _ = mimetypes.guess_type(str(path))
+            data = path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", mime or "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            p = parsed.path
+
+            if p == "/api/health":
+                self._send_json(200, studio.health())
+                return
+            if p == "/api/models":
+                self._send_json(200, {"models": studio.db.list_models()})
+                return
+            if p == "/api/projects":
+                self._send_json(200, {"projects": studio.db.list_projects()})
+                return
+            if p.startswith("/api/projects/"):
+                pid = p.split("/")[3]
+                proj = studio.get_project(pid)
+                if not proj:
+                    self._send_json(404, {"error": "Project not found"})
+                    return
+                self._send_json(200, proj)
+                return
+            if p == "/api/jobs":
+                self._send_json(200, {"jobs": studio.db.list_jobs()})
+                return
+            if p.startswith("/api/jobs/"):
+                jid = p.split("/")[3]
+                job = studio.db.get_job(jid)
+                if not job:
+                    self._send_json(404, {"error": "Job not found"})
+                    return
+                self._send_json(200, job)
+                return
+            if p.startswith("/media/"):
+                try:
+                    target = safe_resolve_path(studio.config.media_dir, p[len("/media/") :])
+                except ValueError:
+                    self._send_json(403, {"error": "Forbidden path"})
+                    return
+                self._serve_file(target)
+                return
+
+            # Static Studio UI
+            if p == "/" or p == "/index.html":
+                self._serve_file(UI_DIR / "index.html")
+                return
+            try:
+                target = safe_resolve_path(UI_DIR, p.lstrip("/"))
+            except ValueError:
+                self._send_json(403, {"error": "Forbidden path"})
+                return
+            self._serve_file(target)
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            p = parsed.path
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+                return
+
+            try:
+                if p == "/mcp":
+                    reply = mcp.handle(body)
+                    if reply is None:
+                        self.send_response(204)
+                        self.end_headers()
+                    else:
+                        self._send_json(200, reply)
+                    return
+
+                if p == "/api/models/import":
+                    model = studio.import_model_path(str(body.get("path", "")))
+                    self._send_json(201, model)
+                    return
+
+                if p == "/api/workflows/compile":
+                    recipe = compile_comfy_workflow(body.get("workflow", body))
+                    self._send_json(200, recipe.to_dict())
+                    return
+
+                if p == "/api/projects":
+                    proj = studio.db.create_project(str(body.get("name", "Untitled")), str(body.get("description", "")))
+                    self._send_json(201, proj)
+                    return
+
+                if p.startswith("/api/projects/") and p.endswith("/shots"):
+                    pid = p.split("/")[3]
+                    shot = studio.db.add_shot(
+                        pid,
+                        str(body.get("title", "Shot")),
+                        str(body.get("prompt", "")),
+                        task=str(body.get("task", "t2v")),
+                        duration_sec=float(body.get("duration_sec", 2.0)),
+                        width=int(body.get("width", 640)),
+                        height=int(body.get("height", 360)),
+                        seed=int(body.get("seed", 42)),
+                        model_name=body.get("model_name"),
+                    )
+                    self._send_json(201, shot)
+                    return
+
+                if p.startswith("/api/projects/") and p.endswith("/cut"):
+                    pid = p.split("/")[3]
+                    self._send_json(200, studio.render_cut(pid))
+                    return
+
+                if p == "/api/jobs":
+                    job = studio.enqueue_shot(str(body["shot_id"]), str(body.get("backend", "auto")))
+                    self._send_json(202, job)
+                    return
+
+                if p.startswith("/api/takes/") and p.endswith("/review"):
+                    tid = p.split("/")[3]
+                    take = studio.db.review_take(tid, str(body["status"]), str(body.get("note", "")))
+                    if not take:
+                        self._send_json(404, {"error": "Take not found"})
+                        return
+                    self._send_json(200, studio._decorate_take(take))
+                    return
+
+                self._send_json(404, {"error": f"Unknown endpoint: {p}"})
+            except (KeyError, ValueError, FileNotFoundError) as exc:
+                self._send_json(400, {"error": str(exc)})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+
+    return ThreadingHTTPServer((host, port), Handler)

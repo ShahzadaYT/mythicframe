@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MythicFrame Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <strong>MythicFrame</strong>
+      <span class="badge" id="gpu-badge">probing…</span>
+    </div>
+    <div class="status-row">
+      <span class="pill" id="backend-pill">backend: …</span>
+      <span class="pill" id="gate-pill">gate: …</span>
+      <span class="pill" id="vram-pill">gpu lock: free</span>
+      <span class="pill mono">/mcp ready</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card drop-card" id="drop-zone">
+      <h2>Drop Model or Workflow</h2>
+      <p class="muted">
+        Drop a ComfyUI API <code>.json</code> workflow to compile it into a native recipe,
+        or enter a local <code>.safetensors</code> / <code>.gguf</code> path to auto-detect architecture &amp; license.
+      </p>
+      <div class="inline-form">
+        <input id="model-path-input" type="text" placeholder="Path to .safetensors or .gguf" />
+        <button id="import-model-btn" type="button">Scan Model</button>
+      </div>
+      <div id="drop-result" class="result-box hidden"></div>
+      <div class="list-compact" id="models-list"></div>
+    </section>
+
+    <section class="card">
+      <div class="row-between">
+        <h2>Projects</h2>
+        <button id="render-cut-btn" type="button" class="accent" disabled>Render Cut</button>
+      </div>
+      <div class="inline-form">
+        <input id="project-name-input" type="text" placeholder="New project name" />
+        <button id="create-project-btn" type="button">Create</button>
+      </div>
+      <div id="projects-list" class="project-tabs"></div>
+
+      <div id="project-detail" class="hidden">
+        <h3>Add Shot</h3>
+        <div class="grid-form">
+          <input id="shot-title-input" type="text" placeholder="Shot title" />
+          <input id="shot-prompt-input" type="text" placeholder="Describe the shot…" />
+          <input id="shot-dur-input" type="number" step="0.5" min="0.5" max="15" value="2" />
+          <button id="add-shot-btn" type="button">Add Shot</button>
+        </div>
+
+        <h3>Shots</h3>
+        <div id="shots-list" class="list-compact"></div>
+
+        <h3>Takes &amp; Review</h3>
+        <div id="takes-list" class="takes-grid"></div>
+
+        <div id="cut-result" class="result-box hidden"></div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

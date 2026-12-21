@@ -1,0 +1,60 @@
+"""Backend interface shared across iGPU, Vulkan/GGUF, and native CUDA engines."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class GenerationRequest:
+    """Typed generation input passed to any backend."""
+
+    job_id: str
+    task: str  # "t2v", "i2v", "t2i"
+    prompt: str
+    negative_prompt: str = ""
+    width: int = 640
+    height: int = 360
+    duration_sec: float = 2.0
+    fps: int = 24
+    seed: int = 42
+    model_path: str | None = None
+    start_image: str | None = None
+    title: str = ""
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """Output artifact produced by a backend."""
+
+    backend: str
+    media_path: Path
+    contact_sheet_path: Path | None
+    duration_sec: float
+    render_ms: int
+    provenance: dict = field(default_factory=dict)
+
+
+class EngineBackend(ABC):
+    """Abstract base class for pluggable generation backends."""
+
+    name: str
+    kind: str  # "cpu", "vulkan", "cuda"
+    license: str
+    required_vram_mib: int = 0
+
+    @abstractmethod
+    def probe(self) -> dict:
+        """Report whether this backend is runnable on the current host."""
+
+    @abstractmethod
+    def generate(
+        self,
+        req: GenerationRequest,
+        output_dir: Path,
+        progress_cb: Callable[[float], None] | None = None,
+    ) -> GenerationResult:
+        """Execute a generation request and return the produced media path."""

@@ -1,0 +1,87 @@
+"""MIT-licensed stable-diffusion.cpp adapter (zero-Python GGUF / Vulkan / CUDA / CPU)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+import subprocess
+import time
+from typing import Callable
+
+from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult
+from engine.backends.ffmpeg_local import build_contact_sheet
+
+
+class SdCppBackend(EngineBackend):
+    """Wraps a local `sd-cli` / `sd` binary from leejet/stable-diffusion.cpp (MIT)."""
+
+    name = "sd_cpp"
+    kind = "vulkan"
+    license = "MIT"
+    required_vram_mib = 4096
+
+    def probe(self) -> dict:
+        exe = shutil.which("sd-cli") or shutil.which("sd")
+        return {
+            "name": self.name,
+            "kind": self.kind,
+            "license": self.license,
+            "available": bool(exe),
+            "reason": "sd-cli ready" if exe else "stable-diffusion.cpp binary (sd-cli) not installed on PATH",
+            "binary": exe,
+        }
+
+    def build_command(self, exe: str, req: GenerationRequest, output_path: Path) -> list[str]:
+        if not req.model_path:
+            raise ValueError("sd_cpp backend requires a model_path (.gguf or .safetensors)")
+        cmd = [
+            exe,
+            "-m",
+            req.model_path,
+            "-p",
+            req.prompt,
+            "-W",
+            str(req.width),
+            "-H",
+            str(req.height),
+            "--seed",
+            str(req.seed),
+            "-o",
+            str(output_path),
+        ]
+        if req.negative_prompt:
+            cmd.extend(["-n", req.negative_prompt])
+        return cmd
+
+    def generate(
+        self,
+        req: GenerationRequest,
+        output_dir: Path,
+        progress_cb: Callable[[float], None] | None = None,
+    ) -> GenerationResult:
+        exe = shutil.which("sd-cli") or shutil.which("sd")
+        if not exe:
+            raise RuntimeError("stable-diffusion.cpp (sd-cli) is not installed on PATH")
+        output_dir.mkdir(parents=True, exist_ok=True)
+        suffix = ".png" if req.task == "t2i" else ".mp4"
+        out_path = output_dir / f"{req.job_id}{suffix}"
+        cmd = self.build_command(exe, req, out_path)
+        t0 = time.perf_counter()
+        if progress_cb:
+            progress_cb(0.1)
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.returncode != 0 or not out_path.is_file():
+            raise RuntimeError(f"sd-cli failed: {res.stderr[-400:]}")
+        sheet = None
+        if suffix == ".mp4":
+            sheet = build_contact_sheet(out_path, output_dir / f"{req.job_id}_sheet.png", req.duration_sec)
+        if progress_cb:
+            progress_cb(1.0)
+        return GenerationResult(
+            backend=self.name,
+            media_path=out_path,
+            contact_sheet_path=sheet,
+            duration_sec=0.0 if req.task == "t2i" else req.duration_sec,
+            render_ms=int((time.perf_counter() - t0) * 1000),
+            provenance={"backend": self.name, "license": self.license, "seed": req.seed, "model_path": req.model_path},
+        )
