@@ -178,6 +178,19 @@ class StudioDB:
             )
         return {"id": pid, "name": name.strip(), "description": description.strip(), "created_at": ts}
 
+    def get_or_create_project(self, name: str, description: str = "") -> dict:
+        clean = name.strip()
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM projects WHERE name = ? ORDER BY created_at ASC LIMIT 1", (clean,)).fetchone()
+        if row:
+            return dict(row)
+        return self.create_project(clean, description)
+
+    def delete_project(self, project_id: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+        return cur.rowcount > 0
+
     def list_projects(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
@@ -307,6 +320,57 @@ class StudioDB:
         with self._lock:
             row = self._conn.execute("SELECT * FROM shots WHERE id = ?", (shot_id,)).fetchone()
         return dict(row) if row else None
+
+    def update_shot(self, shot_id: str, **fields: object) -> dict | None:
+        allowed = {"title", "prompt", "duration_sec", "width", "height", "seed", "sort_order"}
+        updates: list[str] = []
+        values: list[object] = []
+        for k, v in fields.items():
+            if k not in allowed or v is None:
+                continue
+            updates.append(f"{k} = ?")
+            values.append(v.strip() if isinstance(v, str) else v)
+        if not updates:
+            return self.get_shot(shot_id)
+        values.append(shot_id)
+        with self._lock, self._conn:
+            self._conn.execute(f"UPDATE shots SET {', '.join(updates)} WHERE id = ?", values)
+        return self.get_shot(shot_id)
+
+    def delete_shot(self, shot_id: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM shots WHERE id = ?", (shot_id,))
+        return cur.rowcount > 0
+
+    def reorder_shot(self, shot_id: str, direction: str) -> list[dict]:
+        if direction not in ("up", "down"):
+            raise ValueError("direction must be 'up' or 'down'")
+        shot = self.get_shot(shot_id)
+        if not shot:
+            raise KeyError(f"Shot not found: {shot_id}")
+        pid = shot["project_id"]
+        with self._lock, self._conn:
+            rows = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT id, sort_order FROM shots WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC",
+                    (pid,),
+                ).fetchall()
+            ]
+            idx = next((i for i, r in enumerate(rows) if r["id"] == shot_id), -1)
+            swap_idx = idx - 1 if direction == "up" else idx + 1
+            if 0 <= idx < len(rows) and 0 <= swap_idx < len(rows):
+                rows[idx], rows[swap_idx] = rows[swap_idx], rows[idx]
+            for new_order, r in enumerate(rows):
+                self._conn.execute("UPDATE shots SET sort_order = ? WHERE id = ?", (new_order, r["id"]))
+            updated = [
+                dict(r)
+                for r in self._conn.execute(
+                    "SELECT * FROM shots WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC",
+                    (pid,),
+                ).fetchall()
+            ]
+        return updated
 
     # --- Models ---
 

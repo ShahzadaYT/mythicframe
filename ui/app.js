@@ -3,6 +3,15 @@ let currentGateMode = "report";
 let lastCompiledRecipe = null;
 let activePollTimer = null;
 
+function showToast(msg, kind = "info") {
+  const c = document.getElementById("toast-container");
+  const el = document.createElement("div");
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  c.appendChild(el);
+  setTimeout(() => el.remove(), 3500);
+}
+
 async function api(url, opts = {}) {
   const res = await fetch(url, {
     headers: { "Content-Type": "application/json" },
@@ -31,6 +40,12 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.onclick = () => switchView(btn.dataset.view);
 });
 
+document.querySelectorAll(".chip").forEach((chip) => {
+  chip.onclick = () => {
+    document.getElementById("quick-prompt-input").value = chip.dataset.sample || "";
+  };
+});
+
 async function refreshHealth() {
   const h = await api("/api/health");
   currentGateMode = h.gate_mode;
@@ -50,9 +65,14 @@ async function refreshHealth() {
 }
 
 document.getElementById("gate-toggle-btn").onclick = async () => {
-  const next = currentGateMode === "report" ? "enforce" : "report";
-  await api("/api/settings/gate-mode", { method: "POST", body: JSON.stringify({ mode: next }) });
-  await refreshHealth();
+  try {
+    const next = currentGateMode === "report" ? "enforce" : "report";
+    await api("/api/settings/gate-mode", { method: "POST", body: JSON.stringify({ mode: next }) });
+    showToast(`Gate mode set to ${next}`, "ok");
+    await refreshHealth();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
 };
 
 async function refreshModels() {
@@ -77,11 +97,15 @@ async function refreshTemplates() {
     btn.textContent = `+ ${t.name} (${t.shots.length} shots)`;
     btn.title = t.description;
     btn.onclick = async () => {
-      if (!activeProjectId) return;
+      if (!activeProjectId) {
+        showToast("Create or select a project first", "error");
+        return;
+      }
       await api(`/api/projects/${activeProjectId}/apply-template`, {
         method: "POST",
         body: JSON.stringify({ template_id: t.id }),
       });
+      showToast(`Added ${t.name} template`, "ok");
       await selectProject(activeProjectId);
       await refreshProjects();
     };
@@ -94,20 +118,49 @@ async function refreshProjects() {
   const el = document.getElementById("projects-list");
   el.innerHTML = "";
   for (const p of projects) {
+    const row = document.createElement("div");
+    row.className = "proj-row";
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `proj-btn ${p.id === activeProjectId ? "active" : ""}`;
     btn.textContent = `${p.name} (${p.shot_count}·${p.approved_takes}✓)`;
     btn.onclick = () => selectProject(p.id);
-    el.appendChild(btn);
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "icon-btn bad";
+    del.textContent = "×";
+    del.title = `Delete ${p.name}`;
+    del.onclick = async () => {
+      await api(`/api/projects/${p.id}`, { method: "DELETE" });
+      if (activeProjectId === p.id) activeProjectId = null;
+      showToast(`Deleted ${p.name}`, "ok");
+      await refreshProjects();
+    };
+    row.append(btn, del);
+    el.appendChild(row);
   }
   if (!activeProjectId && projects.length) {
     await selectProject(projects[0].id);
   }
 }
 
+function updateGlobalProgress(jobs) {
+  const bar = document.getElementById("global-progress");
+  const fill = document.getElementById("global-progress-fill");
+  const active = jobs.filter((j) => j.state === "queued" || j.state === "running");
+  if (!active.length) {
+    bar.classList.add("hidden");
+    fill.style.width = "0%";
+    return;
+  }
+  bar.classList.remove("hidden");
+  const avg = active.reduce((s, j) => s + Number(j.progress || 0), 0) / active.length;
+  fill.style.width = `${Math.max(8, Math.round(avg * 100))}%`;
+}
+
 async function refreshJobs() {
   const { jobs } = await api("/api/jobs");
+  updateGlobalProgress(jobs);
   const el = document.getElementById("jobs-list");
   el.innerHTML = "";
   for (const j of jobs.slice(0, 20)) {
@@ -133,7 +186,7 @@ async function refreshJobs() {
       await refreshJobs();
       await refreshHealth();
       if (activeProjectId) await selectProject(activeProjectId);
-    }, 600);
+    }, 500);
   } else if (!hasActive && activePollTimer) {
     clearInterval(activePollTimer);
     activePollTimer = null;
@@ -153,7 +206,7 @@ async function selectProject(id) {
     row.className = "item-row";
     row.innerHTML = `<span><strong>[${e.kind}] ${e.name}</strong> — ${e.description}</span>`;
     const del = document.createElement("button");
-    del.className = "bad";
+    del.className = "bad icon-btn";
     del.textContent = "Remove";
     del.onclick = async () => {
       await api(`/api/bible/${e.id}`, { method: "DELETE" });
@@ -201,13 +254,39 @@ async function selectProject(id) {
     const row = document.createElement("div");
     row.className = "item-row";
     row.innerHTML = `<span><strong>${s.title}</strong> — ${s.prompt} (${s.duration_sec}s · ${s.width}×${s.height})</span>`;
+    const acts = document.createElement("div");
+    acts.className = "item-actions";
+    const up = document.createElement("button");
+    up.className = "icon-btn";
+    up.textContent = "↑";
+    up.onclick = async () => {
+      await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "up" }) });
+      await selectProject(id);
+    };
+    const dn = document.createElement("button");
+    dn.className = "icon-btn";
+    dn.textContent = "↓";
+    dn.onclick = async () => {
+      await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "down" }) });
+      await selectProject(id);
+    };
     const gen = document.createElement("button");
     gen.textContent = "Generate";
     gen.onclick = async () => {
       await api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: s.id }) });
+      showToast(`Queued ${s.title}`, "info");
       await refreshJobs();
     };
-    row.appendChild(gen);
+    const del = document.createElement("button");
+    del.className = "icon-btn bad";
+    del.textContent = "×";
+    del.onclick = async () => {
+      await api(`/api/shots/${s.id}`, { method: "DELETE" });
+      await selectProject(id);
+      await refreshProjects();
+    };
+    acts.append(up, dn, gen, del);
+    row.appendChild(acts);
     shotsEl.appendChild(row);
   }
 
@@ -258,14 +337,94 @@ async function transitionTask(taskId, state) {
     method: "POST",
     body: JSON.stringify({ state }),
   });
+  showToast(`Gate -> ${state}`, "ok");
   if (activeProjectId) await selectProject(activeProjectId);
 }
 
 async function reviewTake(takeId, status) {
   await api(`/api/takes/${takeId}/review`, { method: "POST", body: JSON.stringify({ status }) });
+  showToast(`Take marked ${status}`, status === "approved" ? "ok" : "info");
   await selectProject(activeProjectId);
   await refreshProjects();
 }
+
+// Quick Create
+document.getElementById("quick-create-btn").onclick = async () => {
+  const prompt = document.getElementById("quick-prompt-input").value.trim();
+  if (!prompt) {
+    showToast("Enter a prompt first", "error");
+    return;
+  }
+  const style = document.getElementById("quick-style").value;
+  const aspect = document.getElementById("quick-aspect").value;
+  const duration_sec = Number(document.getElementById("quick-duration").value || 2);
+  const statusEl = document.getElementById("quick-status");
+  const previewEl = document.getElementById("quick-preview");
+  statusEl.textContent = "Generating…";
+  statusEl.classList.remove("hidden");
+  previewEl.classList.add("hidden");
+
+  try {
+    const res = await api("/api/quick-create", {
+      method: "POST",
+      body: JSON.stringify({ prompt, style, aspect, duration_sec }),
+    });
+    activeProjectId = res.project_id;
+    await refreshProjects();
+    await refreshJobs();
+    const jobId = res.job.id;
+    const poll = setInterval(async () => {
+      const j = await api(`/api/jobs/${jobId}`);
+      if (j.state === "done") {
+        clearInterval(poll);
+        const proj = await api(`/api/projects/${res.project_id}`);
+        const take = proj.takes.find((t) => t.id === j.take_id);
+        statusEl.textContent = `Done in ${take ? take.render_ms : 0} ms (${j.backend})`;
+        if (take && take.media_url) {
+          previewEl.innerHTML = `<video controls src="${take.media_url}"></video><div class="muted"><a href="${take.media_url}" target="_blank">Open MP4</a> · 4×3 sheet in Takes & QC</div>`;
+          previewEl.classList.remove("hidden");
+        }
+        await selectProject(res.project_id);
+        await refreshJobs();
+        showToast("Quick Create video ready", "ok");
+      } else if (j.state === "failed" || j.state === "cancelled") {
+        clearInterval(poll);
+        statusEl.textContent = `Failed: ${j.error || j.state}`;
+        showToast(j.error || "Render failed", "error");
+      }
+    }, 350);
+  } catch (err) {
+    statusEl.textContent = `Error: ${err.message}`;
+    showToast(err.message, "error");
+  }
+};
+
+// Sample ComfyUI Workflow compiler button
+document.getElementById("sample-workflow-btn").onclick = async () => {
+  const sample = {
+    "1": { class_type: "UNETLoader", inputs: { unet_name: "ltx_25_distilled.safetensors" } },
+    "2": { class_type: "LoraLoaderModelOnly", inputs: { lora_name: "cinematic_turbo.safetensors", strength_model: 0.75 } },
+    "3": { class_type: "CLIPTextEncode", inputs: { text: "Calm aerial reveal over sunlit coastal cliffs" } },
+    "4": { class_type: "EmptyLTXVLatentVideo", inputs: { width: 960, height: 544, length: 121 } },
+    "5": { class_type: "KSampler", inputs: { steps: 8, cfg: 1.5, seed: 42, positive: ["3", 0] } },
+    "6": { class_type: "SaveVideo", inputs: {} },
+  };
+  try {
+    const recipe = await api("/api/workflows/compile", {
+      method: "POST",
+      body: JSON.stringify({ workflow: sample }),
+    });
+    lastCompiledRecipe = recipe;
+    showBox(
+      "drop-result",
+      `Compiled sample workflow -> ${recipe.task} (${recipe.width}x${recipe.height}, ${recipe.steps} steps)\nModel: ${recipe.model}\nNative: ${recipe.native_compatible}\nWarnings: ${recipe.warnings.join("; ") || "none"}`
+    );
+    document.getElementById("compiled-actions").classList.remove("hidden");
+    showToast("Sample workflow compiled", "ok");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
 
 document.getElementById("import-model-btn").onclick = async () => {
   const path = document.getElementById("model-path-input").value.trim();
@@ -275,13 +434,19 @@ document.getElementById("import-model-btn").onclick = async () => {
     showBox("drop-result", `Registered: ${m.name}\nArch: ${m.architecture} (${m.format})\nLicense: ${m.license_tier}`);
     document.getElementById("compiled-actions").classList.add("hidden");
     await refreshModels();
+    showToast(`Scanned ${m.name}`, "ok");
   } catch (err) {
     showBox("drop-result", `Error: ${err.message}`);
+    showToast(err.message, "error");
   }
 };
 
 document.getElementById("add-compiled-shot-btn").onclick = async () => {
-  if (!lastCompiledRecipe || !activeProjectId) return;
+  if (!lastCompiledRecipe) return;
+  if (!activeProjectId) {
+    const p = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: "Imported Workflows" }) });
+    activeProjectId = p.id;
+  }
   await api(`/api/projects/${activeProjectId}/shots`, {
     method: "POST",
     body: JSON.stringify({
@@ -294,8 +459,9 @@ document.getElementById("add-compiled-shot-btn").onclick = async () => {
       duration_sec: 2.0,
     }),
   });
-  await selectProject(activeProjectId);
   await refreshProjects();
+  await selectProject(activeProjectId);
+  showToast("Added compiled recipe as shot", "ok");
   switchView("shots");
 };
 
@@ -307,10 +473,14 @@ document.getElementById("create-project-btn").onclick = async () => {
   activeProjectId = p.id;
   await refreshProjects();
   await selectProject(p.id);
+  showToast(`Created ${p.name}`, "ok");
 };
 
 document.getElementById("plan-script-btn").onclick = async () => {
-  if (!activeProjectId) return;
+  if (!activeProjectId) {
+    showToast("Create or select a project first", "error");
+    return;
+  }
   const script = document.getElementById("script-input").value.trim();
   if (!script) return;
   const res = await api(`/api/projects/${activeProjectId}/plan-from-script`, {
@@ -320,6 +490,7 @@ document.getElementById("plan-script-btn").onclick = async () => {
   document.getElementById("plan-status").textContent = `Added ${res.bible_added} bible, ${res.shots_added} shots, ${res.gates_added} gates`;
   await selectProject(activeProjectId);
   await refreshProjects();
+  showToast("Film plan generated", "ok");
 };
 
 document.getElementById("add-bible-btn").onclick = async () => {
@@ -355,7 +526,8 @@ document.getElementById("add-shot-btn").onclick = async () => {
 
 document.getElementById("generate-all-btn").onclick = async () => {
   if (!activeProjectId) return;
-  await api(`/api/projects/${activeProjectId}/generate-all`, { method: "POST", body: "{}" });
+  const res = await api(`/api/projects/${activeProjectId}/generate-all`, { method: "POST", body: "{}" });
+  showToast(`Queued ${res.queued_count} shot(s)`, "info");
   await refreshJobs();
 };
 
@@ -372,6 +544,7 @@ document.getElementById("render-cut-btn").onclick = async () => {
   preview.innerHTML = `<video controls src="${res.cut_url}"></video><div class="muted">${res.clip_count} clips · ${res.total_duration_sec}s · <a href="${res.cut_url}" target="_blank">Download MP4</a> · <a href="${res.fcpxml_url}" target="_blank">Download FCPXML 1.9</a></div>`;
   preview.classList.remove("hidden");
   await selectProject(activeProjectId);
+  showToast("Master cut rendered", "ok");
 };
 
 const dropZone = document.getElementById("drop-zone");

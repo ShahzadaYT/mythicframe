@@ -220,6 +220,29 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["project_id"],
         },
     },
+    {
+        "name": "quick_create",
+        "description": "One-step prompt to queued video in the Quick Creates project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "style": {"type": "string"},
+                "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1"]},
+                "duration_sec": {"type": "number"},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "delete_shot",
+        "description": "Delete a shot from a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"shot_id": {"type": "string"}},
+            "required": ["shot_id"],
+        },
+    },
 ]
 
 

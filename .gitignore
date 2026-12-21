@@ -34,3 +34,6 @@ build/
 .DS_Store
 Thumbs.db
 *.log
+
+# Compiled desktop wrapper binary (rebuild with desktop/build_exe.ps1)
+*.exe

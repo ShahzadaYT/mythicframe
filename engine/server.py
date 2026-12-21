@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
 import json
 import mimetypes
 from pathlib import Path
@@ -178,6 +179,49 @@ class MythicStudio:
         job = self.db.create_job(shot["project_id"], shot_id, backend=backend)
         self._jobs.put(job["id"])
         return job
+
+    def quick_create(
+        self,
+        prompt: str,
+        *,
+        style: str = "Cinematic",
+        aspect: str = "16:9",
+        duration_sec: float = 2.0,
+        backend: str = "auto",
+    ) -> dict:
+        clean_prompt = prompt.strip()
+        if not clean_prompt:
+            raise ValueError("Prompt cannot be empty")
+        dims = {"16:9": (640, 360), "9:16": (360, 640), "1:1": (480, 480)}.get(aspect, (640, 360))
+        proj = self.db.get_or_create_project("Quick Creates", "One-step clips created from Quick Create.")
+        styled_prompt = f"{clean_prompt}. Style: {style}." if style.strip() else clean_prompt
+        title = clean_prompt[:32].strip() or "Quick Clip"
+        shot = self.db.add_shot(
+            proj["id"],
+            title,
+            styled_prompt,
+            task="t2v",
+            duration_sec=max(0.5, min(float(duration_sec), 15.0)),
+            width=dims[0],
+            height=dims[1],
+            seed=int(time.time()) % 100000,
+        )
+        job = self.enqueue_shot(shot["id"], backend=backend)
+        return {"project_id": proj["id"], "shot": shot, "job": job}
+
+    def save_reference_image(self, project_id: str, filename: str, data_base64: str) -> dict:
+        if not self.db.get_project(project_id):
+            raise KeyError(f"Project not found: {project_id}")
+        safe_name = Path(filename).name
+        ext = Path(safe_name).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            raise ValueError(f"Unsupported reference extension '{ext}'. Expected .png, .jpg, .jpeg, or .webp")
+        raw = base64.b64decode(data_base64, validate=True)
+        refs_dir = self.config.media_dir / "refs" / project_id
+        refs_dir.mkdir(parents=True, exist_ok=True)
+        target = safe_resolve_path(refs_dir, f"{int(time.time() * 1000)}_{safe_name}")
+        target.write_bytes(raw)
+        return {"path": str(target), "url": self._media_url(str(target))}
 
     def generate_all_pending(self, project_id: str, backend: str = "auto") -> dict:
         proj = self.db.get_project(project_id)
@@ -405,6 +449,16 @@ class MythicStudio:
             )
         if name == "list_cuts":
             return [self._decorate_cut(c) for c in self.db.list_cuts(str(args["project_id"]))]
+        if name == "quick_create":
+            res = self.quick_create(
+                str(args["prompt"]),
+                style=str(args.get("style", "Cinematic")),
+                aspect=str(args.get("aspect", "16:9")),
+                duration_sec=float(args.get("duration_sec", 2.0)),
+            )
+            return {"project_id": res["project_id"], "shot_id": res["shot"]["id"], "job_id": res["job"]["id"]}
+        if name == "delete_shot":
+            return {"deleted": self.db.delete_shot(str(args["shot_id"])), "shot_id": str(args["shot_id"])}
         raise ValueError(f"Unknown MCP tool: {name}")
 
 
@@ -515,6 +569,39 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     return
                 self._send_json(200, {"deleted": True, "id": eid})
                 return
+            if p.startswith("/api/shots/"):
+                sid = p.split("/")[3]
+                deleted = studio.db.delete_shot(sid)
+                if not deleted:
+                    self._send_json(404, {"error": "Shot not found"})
+                    return
+                self._send_json(200, {"deleted": True, "id": sid})
+                return
+            if p.startswith("/api/projects/"):
+                pid = p.split("/")[3]
+                deleted = studio.db.delete_project(pid)
+                if not deleted:
+                    self._send_json(404, {"error": "Project not found"})
+                    return
+                self._send_json(200, {"deleted": True, "id": pid})
+                return
+            self._send_json(404, {"error": f"Unknown endpoint: {p}"})
+
+        def do_PATCH(self) -> None:  # noqa: N802
+            p = urlparse(self.path).path
+            try:
+                body = self._read_json()
+            except Exception as exc:
+                self._send_json(400, {"error": f"Invalid JSON: {exc}"})
+                return
+            if p.startswith("/api/shots/"):
+                sid = p.split("/")[3]
+                shot = studio.db.update_shot(sid, **body)
+                if not shot:
+                    self._send_json(404, {"error": "Shot not found"})
+                    return
+                self._send_json(200, shot)
+                return
             self._send_json(404, {"error": f"Unknown endpoint: {p}"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -538,6 +625,28 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 if p == "/api/settings/gate-mode":
                     mode = studio.set_gate_mode(str(body.get("mode", "")))
                     self._send_json(200, {"gate_mode": mode})
+                    return
+
+                if p == "/api/shutdown":
+                    self._send_json(200, {"shutting_down": True})
+                    threading.Timer(0.15, self.server.shutdown).start()
+                    return
+
+                if p == "/api/quick-create":
+                    res = studio.quick_create(
+                        str(body.get("prompt", "")),
+                        style=str(body.get("style", "Cinematic")),
+                        aspect=str(body.get("aspect", "16:9")),
+                        duration_sec=float(body.get("duration_sec", 2.0)),
+                        backend=str(body.get("backend", "auto")),
+                    )
+                    self._send_json(202, res)
+                    return
+
+                if p.startswith("/api/shots/") and p.endswith("/move"):
+                    sid = p.split("/")[3]
+                    shots = studio.db.reorder_shot(sid, str(body.get("direction", "up")))
+                    self._send_json(200, {"shots": shots})
                     return
 
                 if p == "/api/models/import":
@@ -593,6 +702,14 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     if action == "generate-all":
                         res = studio.generate_all_pending(pid, str(body.get("backend", "auto")))
                         self._send_json(202, res)
+                        return
+                    if action == "upload-reference":
+                        res = studio.save_reference_image(
+                            pid,
+                            str(body.get("filename", "ref.png")),
+                            str(body.get("data_base64", "")),
+                        )
+                        self._send_json(201, res)
                         return
                     if action == "cut":
                         res = studio.render_cut(

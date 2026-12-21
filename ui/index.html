@@ -17,9 +17,12 @@
       <span class="pill" id="backend-pill">backend: …</span>
       <button class="pill clickable" id="gate-toggle-btn" type="button" title="Toggle safety admission gate mode">gate: …</button>
       <span class="pill" id="vram-pill">gpu lock: free</span>
-      <span class="pill mono">/mcp · 21 tools</span>
+      <span class="pill mono">/mcp · 23 tools</span>
     </div>
+    <div id="global-progress" class="global-progress hidden"><div id="global-progress-fill"></div></div>
   </header>
+
+  <div id="toast-container" class="toast-container"></div>
 
   <div class="shell">
     <nav class="rail">
@@ -34,7 +37,8 @@
 
       <div class="rail-section">
         <div class="rail-label">Workspace</div>
-        <button class="nav-btn active" data-view="drop" type="button">Drop &amp; Models</button>
+        <button class="nav-btn active" data-view="quick" type="button">Quick Create</button>
+        <button class="nav-btn" data-view="drop" type="button">Drop &amp; Models</button>
         <button class="nav-btn" data-view="bible" type="button">Story Bible &amp; Director</button>
         <button class="nav-btn" data-view="shots" type="button">Shots &amp; Queue</button>
         <button class="nav-btn" data-view="takes" type="button">Takes &amp; QC</button>
@@ -44,10 +48,54 @@
     </nav>
 
     <main class="workspace">
+      <!-- View 0: Quick Create (Default) -->
+      <section class="view" id="view-quick">
+        <div class="card hero-card">
+          <h2>Quick Create</h2>
+          <p class="muted">Describe a scene, pick a style and aspect, and generate a real video clip in one click.</p>
+          <textarea id="quick-prompt-input" rows="3" placeholder="e.g. Golden hour drone shot over misty pine forest, calm slow push-in…"></textarea>
+          <div class="sample-chips">
+            <button type="button" class="chip" data-sample="Golden hour drone shot over misty pine forest">Misty pine forest</button>
+            <button type="button" class="chip" data-sample="Sleek studio reveal of matte-black camera lens with warm rim light">Studio lens reveal</button>
+            <button type="button" class="chip" data-sample="Rain-slicked neon alley at midnight with calm reflections">Neon rain alley</button>
+          </div>
+          <div class="quick-controls">
+            <label>Style
+              <select id="quick-style">
+                <option value="Cinematic">Cinematic</option>
+                <option value="Product Studio">Product Studio</option>
+                <option value="Documentary">Documentary</option>
+                <option value="Social Energy">Social Energy</option>
+              </select>
+            </label>
+            <label>Aspect
+              <select id="quick-aspect">
+                <option value="16:9">16:9 (Landscape)</option>
+                <option value="9:16">9:16 (Vertical)</option>
+                <option value="1:1">1:1 (Square)</option>
+              </select>
+            </label>
+            <label>Duration
+              <select id="quick-duration">
+                <option value="2">2 s</option>
+                <option value="4">4 s</option>
+                <option value="5">5 s</option>
+              </select>
+            </label>
+            <button id="quick-create-btn" type="button" class="accent lg">Create Video</button>
+          </div>
+          <div id="quick-status" class="muted hidden"></div>
+          <div id="quick-preview" class="quick-preview hidden"></div>
+        </div>
+      </section>
+
       <!-- View 1: Drop & Models -->
-      <section class="view" id="view-drop">
+      <section class="view hidden" id="view-drop">
         <div class="card drop-card" id="drop-zone">
-          <h2>Drop Model or ComfyUI Workflow</h2>
+          <div class="row-between">
+            <h2>Drop Model or ComfyUI Workflow</h2>
+            <button id="sample-workflow-btn" type="button">Try Sample ComfyUI Workflow</button>
+          </div>
           <p class="muted">
             Drop any ComfyUI API <code>.json</code> workflow to compile it into a native recipe
             (and add it straight to your active project), or scan a local <code>.safetensors</code> / <code>.gguf</code>
@@ -174,7 +222,7 @@
       <section class="view hidden" id="view-agents">
         <div class="card">
           <h2>Agents &amp; MCP Connections</h2>
-          <p class="muted">Both cloud and local agents share the exact same 21 token-lean tools with automatic GPU lock handoff.</p>
+          <p class="muted">Both cloud and local agents share the exact same 23 token-lean tools with automatic GPU lock handoff.</p>
           <h3>HTTP Streamable Endpoint</h3>
           <pre class="result-box mono" id="mcp-http-box">http://127.0.0.1:4200/mcp</pre>
           <h3>stdio Config</h3>

@@ -121,9 +121,48 @@ class TestEndToEndPipeline(unittest.TestCase):
                 cuts_hist = _http_json(f"{base}/api/projects/{pid}/cuts")["cuts"]
                 self.assertEqual(len(cuts_hist), 1)
 
-                # 6. HTTP MCP JSON-RPC 2.0 check (21 tools)
+                # 6. Quick Create + Shot edit/move/delete + Reference upload + Project delete
+                qc = _http_json(
+                    f"{base}/api/quick-create",
+                    "POST",
+                    {"prompt": "Golden hour ridge", "style": "Cinematic", "aspect": "9:16", "duration_sec": 1.0},
+                )
+                self.assertEqual(qc["shot"]["width"], 360)
+                self.assertEqual(qc["shot"]["height"], 640)
+                qc_job_id = qc["job"]["id"]
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    qcur = _http_json(f"{base}/api/jobs/{qc_job_id}")
+                    if qcur["state"] in ("done", "failed"):
+                        break
+                    time.sleep(0.15)
+                self.assertEqual(qcur["state"], "done")
+
+                # Update + move + delete shot
+                patched = _http_json(f"{base}/api/shots/{qc['shot']['id']}", "PATCH", {"title": "Renamed Shot"})
+                self.assertEqual(patched["title"], "Renamed Shot")
+                moved = _http_json(f"{base}/api/shots/{qc['shot']['id']}/move", "POST", {"direction": "up"})
+                self.assertTrue(len(moved["shots"]) >= 1)
+
+                # Reference image upload
+                import base64
+                tiny_png = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")
+                ref = _http_json(
+                    f"{base}/api/projects/{pid}/upload-reference",
+                    "POST",
+                    {"filename": "ref.png", "data_base64": tiny_png},
+                )
+                self.assertTrue(Path(ref["path"]).is_file())
+
+                # Delete shot + project cleanup
+                del_proj = _http_json(f"{base}/api/projects", "POST", {"name": "Temp Delete"})
+                ds = _http_json(f"{base}/api/projects/{del_proj['id']}/shots", "POST", {"title": "Temp", "prompt": "x"})
+                self.assertTrue(_http_json(f"{base}/api/shots/{ds['id']}", "DELETE")["deleted"])
+                self.assertTrue(_http_json(f"{base}/api/projects/{del_proj['id']}", "DELETE")["deleted"])
+
+                # 7. HTTP MCP JSON-RPC 2.0 check (23 tools)
                 tools_reply = _http_json(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-                self.assertEqual(len(tools_reply["result"]["tools"]), 21)
+                self.assertEqual(len(tools_reply["result"]["tools"]), 23)
                 call_reply = _http_json(
                     f"{base}/mcp",
                     "POST",
