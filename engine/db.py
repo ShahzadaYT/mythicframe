@@ -180,6 +180,33 @@ class StudioDB:
                     source TEXT NOT NULL DEFAULT 'compiled',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS personas (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT,
+                    name TEXT NOT NULL,
+                    trigger_word TEXT NOT NULL,
+                    traits TEXT NOT NULL DEFAULT '',
+                    marks TEXT NOT NULL DEFAULT '',
+                    body_preset TEXT NOT NULL DEFAULT 'Editorial Neutral',
+                    wardrobe TEXT NOT NULL DEFAULT '',
+                    face_media TEXT,
+                    body_media TEXT,
+                    sheet_media TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS dataset_items (
+                    id TEXT PRIMARY KEY,
+                    persona_id TEXT NOT NULL REFERENCES personas(id) ON DELETE CASCADE,
+                    shot_id TEXT,
+                    job_id TEXT,
+                    label TEXT NOT NULL DEFAULT '',
+                    caption TEXT NOT NULL DEFAULT '',
+                    media_path TEXT,
+                    kept INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -744,3 +771,105 @@ class StudioDB:
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
         return cur.rowcount > 0
+
+    # --- Personas & LoRA Datasets ---
+
+    def create_persona(
+        self,
+        name: str,
+        trigger_word: str,
+        *,
+        traits: str = "",
+        marks: str = "",
+        body_preset: str = "Editorial Neutral",
+        wardrobe: str = "",
+        project_id: str | None = None,
+    ) -> dict:
+        pid = _new_id("per")
+        ts = _now()
+        clean_trigger = trigger_word.strip().replace(" ", "_") or name.strip().lower().replace(" ", "_")
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO personas (id, project_id, name, trigger_word, traits, marks, body_preset, wardrobe, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (pid, project_id, name.strip(), clean_trigger, traits.strip(), marks.strip(), body_preset.strip(), wardrobe.strip(), ts),
+            )
+            row = self._conn.execute("SELECT * FROM personas WHERE id = ?", (pid,)).fetchone()
+        return dict(row)
+
+    def list_personas(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT p.*, (SELECT COUNT(*) FROM dataset_items d WHERE d.persona_id = p.id) AS item_count
+                FROM personas p
+                ORDER BY p.created_at DESC
+                """
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_persona(self, persona_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM personas WHERE id = ?", (persona_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["items"] = self.list_dataset_items(persona_id)
+        return d
+
+    def update_persona(self, persona_id: str, **fields: object) -> dict | None:
+        allowed = {"name", "trigger_word", "traits", "marks", "body_preset", "wardrobe", "face_media", "body_media", "sheet_media"}
+        updates: list[str] = []
+        values: list[object] = []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            updates.append(f"{k} = ?")
+            values.append(v)
+        if updates:
+            values.append(persona_id)
+            with self._lock, self._conn:
+                self._conn.execute(f"UPDATE personas SET {', '.join(updates)} WHERE id = ?", values)
+        return self.get_persona(persona_id)
+
+    def add_dataset_item(
+        self,
+        persona_id: str,
+        label: str,
+        caption: str,
+        *,
+        shot_id: str | None = None,
+        job_id: str | None = None,
+    ) -> dict:
+        did = _new_id("dst")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO dataset_items (id, persona_id, shot_id, job_id, label, caption, kept, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (did, persona_id, shot_id, job_id, label.strip(), caption.strip(), ts),
+            )
+            row = self._conn.execute("SELECT * FROM dataset_items WHERE id = ?", (did,)).fetchone()
+        return dict(row)
+
+    def list_dataset_items(self, persona_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM dataset_items WHERE persona_id = ? ORDER BY created_at ASC",
+                (persona_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_dataset_item_kept(self, item_id: str, kept: bool) -> dict | None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE dataset_items SET kept = ? WHERE id = ?", (1 if kept else 0, item_id))
+            row = self._conn.execute("SELECT * FROM dataset_items WHERE id = ?", (item_id,)).fetchone()
+        return dict(row) if row else None
+
+    def sync_dataset_item_media(self, job_id: str, media_path: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE dataset_items SET media_path = ? WHERE job_id = ?", (media_path, job_id))

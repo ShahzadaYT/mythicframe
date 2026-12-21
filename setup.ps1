@@ -1,0 +1,108 @@
+<#
+.SYNOPSIS
+  One-click setup for MythicFrame (auto-detects NVIDIA CUDA vs iGPU/CPU).
+.DESCRIPTION
+  - Checks Python, uv, ffmpeg, and NVIDIA GPU (nvidia-smi).
+  - In CUDA mode: creates .venv, installs Apache-2.0 PyTorch CUDA + Diffusers + Hugging Face Hub
+    (plus best-effort SageAttention & cache-dit).
+  - In iGPU/CPU mode: keeps setup zero-bloat (stdlib Python + ffmpeg) and notes optional sd-cli (MIT).
+  - Compiles native MythicFrame.exe launcher via desktop\build_exe.ps1 (unless -SkipExe).
+  - Optionally creates a Desktop shortcut (-CreateShortcut).
+#>
+param(
+    [ValidateSet("auto", "cuda", "igpu")]
+    [string]$Mode = "auto",
+    [switch]$SkipExe,
+    [switch]$CreateShortcut
+)
+
+$ErrorActionPreference = "Stop"
+$Repo = Split-Path -Parent $MyInvocation.MyCommand.Path
+Set-Location -LiteralPath $Repo
+
+Write-Host "=== MythicFrame One-Click Setup ===" -ForegroundColor Yellow
+
+$hasFfmpeg = [bool](Get-Command ffmpeg -ErrorAction SilentlyContinue)
+$hasUv = [bool](Get-Command uv -ErrorAction SilentlyContinue)
+$hasPython = [bool](Get-Command python -ErrorAction SilentlyContinue)
+$hasNvidia = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
+
+if (-not $hasPython) {
+    throw "Python 3.10+ is required. Install it from https://python.org or via: winget install Python.Python.3.12"
+}
+if (-not $hasFfmpeg) {
+    Write-Warning "ffmpeg not found on PATH. Install it with: winget install Gyan.FFmpeg"
+} else {
+    Write-Host "[ok] ffmpeg detected" -ForegroundColor Green
+}
+
+$resolvedMode = if ($Mode -eq "auto") {
+    if ($hasNvidia) { "cuda" } else { "igpu" }
+} else {
+    $Mode
+}
+
+Write-Host "Setup mode: $resolvedMode" -ForegroundColor Cyan
+
+if ($resolvedMode -eq "cuda") {
+    $venvDir = Join-Path $Repo ".venv"
+    if (-not (Test-Path -LiteralPath $venvDir)) {
+        if ($hasUv) {
+            & uv venv $venvDir
+        } else {
+            & python -m venv $venvDir
+        }
+    }
+    $venvPy = Join-Path $venvDir "Scripts\python.exe"
+    if (-not (Test-Path -LiteralPath $venvPy)) {
+        throw "Virtual environment python not found at $venvPy"
+    }
+
+    Write-Host "Installing Apache-2.0 CUDA inference stack (PyTorch + Diffusers + HF Hub)..." -ForegroundColor Cyan
+    if ($hasUv) {
+        & uv pip install --python $venvPy torch torchvision --index-url https://download.pytorch.org/whl/cu124
+        & uv pip install --python $venvPy diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
+    } else {
+        & $venvPy -m pip install --upgrade pip
+        & $venvPy -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+        & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
+    }
+
+    Write-Host "Attempting optional accelerators (sageattention, cache-dit)..." -ForegroundColor DarkCyan
+    try {
+        if ($hasUv) {
+            & uv pip install --python $venvPy cache-dit
+        } else {
+            & $venvPy -m pip install cache-dit
+        }
+    } catch {
+        Write-Warning "Optional cache-dit skipped (install manually if desired)."
+    }
+    Write-Host "Note: For SageAttention Windows wheels, install matching your PyTorch/CUDA tuple from thu-ml/SageAttention." -ForegroundColor Gray
+} else {
+    Write-Host "[ok] iGPU/CPU mode uses zero extra Python packages (stdlib + ffmpeg)." -ForegroundColor Green
+    Write-Host "Optional: drop stable-diffusion.cpp (sd-cli) onto PATH for Vulkan/GGUF local AI generation." -ForegroundColor Gray
+}
+
+if (-not $SkipExe) {
+    $buildExe = Join-Path $Repo "desktop\build_exe.ps1"
+    if (Test-Path -LiteralPath $buildExe) {
+        & $buildExe
+    }
+}
+
+if ($CreateShortcut) {
+    $installShortcut = Join-Path $Repo "desktop\install_shortcut.ps1"
+    if (Test-Path -LiteralPath $installShortcut) {
+        & $installShortcut
+    }
+}
+
+Write-Host ""
+Write-Host "=== Setup Complete ===" -ForegroundColor Green
+Write-Host "Launch app : .\MythicFrame.exe  (or .\mythicframe.bat)"
+if ($resolvedMode -eq "cuda") {
+    Write-Host "Benchmark  : .\.venv\Scripts\python.exe -m bench.spike --mode cuda --model <model-path-or-repo-id> --matrix"
+} else {
+    Write-Host "Smoke test : python -m unittest discover -s tests -v"
+}

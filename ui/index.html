@@ -30,7 +30,7 @@
         <span id="gate-label">gate: …</span>
       </button>
       <span class="status-pill" id="vram-pill">gpu lock: free</span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 27 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 30 tools</button>
     </div>
 
     <div id="global-progress" class="global-progress hidden" aria-hidden="true">
@@ -505,10 +505,11 @@
             <button type="button" class="seg active" data-kind="character">Character Sheet</button>
             <button type="button" class="seg" data-kind="location">Location Sheet</button>
             <button type="button" class="seg" data-kind="scene">Scene Builder</button>
+            <button type="button" class="seg" data-kind="persona">Persona &amp; Dataset</button>
           </div>
         </div>
 
-        <div class="asset-grid">
+        <div class="asset-grid" id="asset-sheet-layout">
           <div class="card dock-panel">
             <div class="dock-group">
               <div class="dock-label-row">
@@ -672,6 +673,69 @@
             </div>
           </div>
         </div>
+
+        <!-- 4-Step Persona & Dataset Studio -->
+        <div id="persona-studio-panel" class="hidden" style="display:flex;flex-direction:column;gap:16px">
+          <div class="card">
+            <div class="row-between" style="margin-bottom:10px">
+              <h3>1. Persona Identity</h3>
+              <div class="item-actions">
+                <select id="persona-select" style="width:200px"><option value="">Select persona…</option></select>
+                <button type="button" id="persona-save-bible-btn" class="btn-secondary btn-sm">Save to Story Bible</button>
+              </div>
+            </div>
+            <div class="persona-form-grid">
+              <input id="persona-name" type="text" placeholder="Name (e.g. Maya)" />
+              <input id="persona-trigger" type="text" placeholder="Trigger (e.g. ohwx_maya)" />
+              <select id="persona-body-preset">
+                <option value="Editorial Neutral">Editorial Neutral</option>
+                <option value="Athletic">Athletic</option>
+                <option value="Techwear / Street">Techwear / Street</option>
+                <option value="Business / Formal">Business / Formal</option>
+                <option value="Casual Everyday">Casual Everyday</option>
+              </select>
+              <input id="persona-traits" type="text" placeholder="Facial traits (eyes, hair, skin tone…)" />
+              <input id="persona-marks" type="text" placeholder="Distinctive marks (freckles, scar…)" />
+              <input id="persona-wardrobe" type="text" placeholder="Default wardrobe (cropped teal jacket…)" />
+            </div>
+            <div class="inline-actions">
+              <button type="button" id="persona-create-btn" class="btn-primary btn-sm">Create Persona</button>
+              <span class="muted tiny" id="persona-active-label">No persona selected</span>
+            </div>
+          </div>
+
+          <div class="persona-steps-grid">
+            <div class="card step-card">
+              <div class="row-between"><strong>Step 1 · Face</strong><button type="button" class="btn-secondary btn-sm" id="btn-step-face">Generate Face</button></div>
+              <div class="step-thumb" id="thumb-face"><span class="muted tiny">Not generated</span></div>
+            </div>
+            <div class="card step-card">
+              <div class="row-between"><strong>Step 2 · Body</strong><button type="button" class="btn-secondary btn-sm" id="btn-step-body">Generate Body</button></div>
+              <div class="step-thumb" id="thumb-body"><span class="muted tiny">Not generated</span></div>
+            </div>
+            <div class="card step-card">
+              <div class="row-between"><strong>Step 3 · Sheet</strong><button type="button" class="btn-secondary btn-sm" id="btn-step-sheet">Generate Sheet</button></div>
+              <div class="step-thumb" id="thumb-sheet"><span class="muted tiny">Not generated</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between" style="margin-bottom:10px">
+              <h3>Step 4 · Dataset Batch &amp; LoRA .zip Export</h3>
+              <div class="item-actions">
+                <select id="dataset-pack-select" style="width:190px">
+                  <option value="starter-4">Starter · 4 shots</option>
+                  <option value="lifestyle-8">Lifestyle · 8 shots</option>
+                  <option value="editorial-12">Editorial · 12 shots</option>
+                </select>
+                <button type="button" id="btn-generate-dataset" class="btn-primary btn-sm">Generate Dataset Batch</button>
+                <button type="button" id="btn-export-dataset" class="btn-secondary btn-sm">Export LoRA .zip</button>
+              </div>
+            </div>
+            <div id="dataset-export-box" class="result-box hidden" style="margin-bottom:12px"></div>
+            <div id="dataset-grid" class="dataset-grid"></div>
+          </div>
+        </div>
       </section>
 
       <!-- View 1: Drop & Models -->
@@ -730,6 +794,12 @@
             <h3>Saved Reusable Presets</h3>
             <div class="list-compact" id="recipes-list"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <h3>Starter Models (1-Click Download · Apache-2.0)</h3>
+          <p class="muted tiny">Curated open-weights starters ready for local GPU inference. Run <code>.\setup.ps1</code> on your NVIDIA PC for Hugging Face downloads.</p>
+          <div class="model-grid" id="starter-models-grid"></div>
         </div>
 
         <div class="card">
@@ -901,7 +971,7 @@
         <div class="page-head">
           <div>
             <h1>Agents &amp; MCP</h1>
-            <p class="subtitle">Connect cloud or local AI agents to the exact same 27 token-lean tools with automatic GPU lock handoff.</p>
+            <p class="subtitle">Connect cloud or local AI agents to the exact same 30 token-lean tools with automatic GPU lock handoff.</p>
           </div>
         </div>
 

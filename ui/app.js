@@ -400,6 +400,63 @@ async function refreshModels() {
     .join("");
 }
 
+async function refreshStarterModels() {
+  const grid = document.getElementById("starter-models-grid");
+  if (!grid) return;
+  try {
+    const data = await api("/api/models/starter-catalog");
+    const dls = data.downloads || {};
+    grid.innerHTML = "";
+    for (const m of data.models || []) {
+      const st = dls[m.id];
+      const card = document.createElement("div");
+      card.className = "model-card";
+      card.innerHTML = `
+        <div class="row-between">
+          <strong>${m.name}</strong>
+          <span class="kind-tag">${m.kind}</span>
+        </div>
+        <div class="muted tiny">${m.notes}</div>
+        <div class="muted tiny mono">~${m.vram_gb} GB VRAM · ${m.size_gb} GB · ${m.license}</div>
+      `;
+      const row = document.createElement("div");
+      row.className = "row-between";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-secondary btn-sm";
+      if (st?.state === "downloading") {
+        btn.disabled = true;
+        btn.textContent = `Downloading ${Math.round((st.progress || 0) * 100)}%`;
+      } else if (st?.state === "done") {
+        btn.textContent = "Downloaded ✓";
+        btn.disabled = true;
+      } else {
+        btn.textContent = "Download";
+        btn.onclick = async () => {
+          try {
+            await api("/api/models/download", { method: "POST", body: JSON.stringify({ model_id: m.id }) });
+            showToast(`Started download: ${m.name}`, "info");
+            await refreshStarterModels();
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        };
+      }
+      row.appendChild(btn);
+      if (st?.state === "failed" && st.error) {
+        const errSpan = document.createElement("span");
+        errSpan.className = "tiny status-failed";
+        errSpan.textContent = st.error.slice(0, 60);
+        row.appendChild(errSpan);
+      }
+      card.appendChild(row);
+      grid.appendChild(card);
+    }
+  } catch (err) {
+    console.error("Failed to load starter catalog:", err);
+  }
+}
+
 async function refreshRecipes() {
   const { recipes } = await api("/api/recipes");
   const listEl = document.getElementById("recipes-list");
@@ -1340,7 +1397,7 @@ dropZone.addEventListener("drop", async (e) => {
 updateVideoResUI();
 updatePhotoResUI();
 initAssetBuilder();
-Promise.all([refreshHealth(), refreshModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
+Promise.all([refreshHealth(), refreshModels(), refreshStarterModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
 
 // --- Asset & Sheet Builder (Character / Location / Scene) ---
 let assetPresetsData = null;
@@ -1476,6 +1533,13 @@ async function initAssetBuilder() {
       document.querySelectorAll("#asset-kind-pills .seg").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
       assetKind = btn.dataset.kind;
+      const isPersona = assetKind === "persona";
+      document.getElementById("asset-sheet-layout").classList.toggle("hidden", isPersona);
+      document.getElementById("persona-studio-panel").classList.toggle("hidden", !isPersona);
+      if (isPersona) {
+        refreshPersonas().catch(console.error);
+        return;
+      }
       const isScene = assetKind === "scene";
       document.getElementById("sheet-designer-controls").classList.toggle("hidden", isScene);
       document.getElementById("scene-builder-controls").classList.toggle("hidden", !isScene);
@@ -1494,6 +1558,8 @@ async function initAssetBuilder() {
       updateAssetBlueprint();
     };
   });
+
+  initPersonaStudio();
 
   document.querySelectorAll("#sheet-size-mode .seg").forEach((btn) => {
     btn.onclick = () => {
@@ -1640,5 +1706,201 @@ async function initAssetBuilder() {
       emptyEl.classList.remove("hidden");
       showToast(err.message, "error");
     }
+  };
+}
+
+
+// --- 4-Step Persona & Dataset Studio ---
+let activePersonaId = null;
+
+async function refreshPersonas() {
+  const { personas } = await api("/api/personas");
+  const sel = document.getElementById("persona-select");
+  if (!sel) return;
+  sel.innerHTML =
+    `<option value="">Select persona…</option>` +
+    personas.map((p) => `<option value="${p.id}">${p.name} (${p.trigger_word})</option>`).join("");
+  if (activePersonaId && personas.some((p) => p.id === activePersonaId)) {
+    sel.value = activePersonaId;
+    await loadPersona(activePersonaId);
+  } else if (personas.length) {
+    activePersonaId = personas[0].id;
+    sel.value = activePersonaId;
+    await loadPersona(activePersonaId);
+  }
+}
+
+async function loadPersona(id) {
+  activePersonaId = id;
+  const p = await api(`/api/personas/${id}`);
+  document.getElementById("persona-active-label").textContent = `${p.name} · trigger: ${p.trigger_word} (${p.body_preset})`;
+
+  const setThumb = (elId, url, label) => {
+    const el = document.getElementById(elId);
+    if (!url) {
+      el.innerHTML = `<span class="muted tiny">${label}</span>`;
+      return;
+    }
+    el.innerHTML = `<img src="${url}" alt="${label}" />`;
+    el.querySelector("img").onclick = () => openLightbox(url);
+  };
+  setThumb("thumb-face", p.face_url, "Not generated");
+  setThumb("thumb-body", p.body_url, "Not generated");
+  setThumb("thumb-sheet", p.sheet_url, "Not generated");
+
+  const grid = document.getElementById("dataset-grid");
+  grid.innerHTML = "";
+  const items = p.items || [];
+  if (!items.length) {
+    grid.innerHTML = `<div class="muted tiny">No dataset images yet. Pick a pack above and click Generate Dataset Batch.</div>`;
+    return;
+  }
+  for (const it of items) {
+    const card = document.createElement("div");
+    card.className = `ds-card ${it.kept ? "" : "dropped"}`;
+    const media = it.media_url
+      ? `<img src="${it.media_url}" alt="${it.label}" />`
+      : `<div class="step-thumb"><span class="spinner"></span></div>`;
+    card.innerHTML = `${media}<div class="ds-body"><div class="row-between"><strong class="tiny">${it.label}</strong><span class="badge-status ${it.kept ? "status-done" : "status-failed"}">${it.kept ? "keep" : "drop"}</span></div><div class="ds-caption">${it.caption}</div></div>`;
+    const img = card.querySelector("img");
+    if (img) img.onclick = () => openLightbox(it.media_url);
+    const body = card.querySelector(".ds-body");
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "btn-secondary btn-sm";
+    toggle.textContent = it.kept ? "Drop" : "Keep";
+    toggle.onclick = async () => {
+      await api(`/api/dataset-items/${it.id}/keep`, { method: "POST", body: JSON.stringify({ kept: !it.kept }) });
+      await loadPersona(id);
+    };
+    body.appendChild(toggle);
+    grid.appendChild(card);
+  }
+}
+
+function pollJobThenReloadPersona(jobId, personaId, toastMsg) {
+  const poll = setInterval(async () => {
+    const j = await api(`/api/jobs/${jobId}`);
+    if (j.state === "done") {
+      clearInterval(poll);
+      await loadPersona(personaId);
+      showToast(toastMsg, "ok");
+    } else if (j.state === "failed" || j.state === "cancelled") {
+      clearInterval(poll);
+      showToast(j.error || "Render failed", "error");
+    }
+  }, 300);
+}
+
+function initPersonaStudio() {
+  document.getElementById("persona-select").onchange = (e) => {
+    if (e.target.value) loadPersona(e.target.value).catch(console.error);
+  };
+
+  document.getElementById("persona-create-btn").onclick = async () => {
+    const name = document.getElementById("persona-name").value.trim();
+    const trigger_word = document.getElementById("persona-trigger").value.trim() || name.toLowerCase().replace(/\s+/g, "_");
+    if (!name) {
+      showToast("Enter a persona name first", "error");
+      return;
+    }
+    const per = await api("/api/personas", {
+      method: "POST",
+      body: JSON.stringify({
+        name,
+        trigger_word,
+        body_preset: document.getElementById("persona-body-preset").value,
+        traits: document.getElementById("persona-traits").value.trim(),
+        marks: document.getElementById("persona-marks").value.trim(),
+        wardrobe: document.getElementById("persona-wardrobe").value.trim(),
+      }),
+    });
+    activePersonaId = per.id;
+    document.getElementById("persona-name").value = "";
+    document.getElementById("persona-trigger").value = "";
+    await refreshPersonas();
+    showToast(`Created persona ${per.name}`, "ok");
+  };
+
+  ["face", "body", "sheet"].forEach((step) => {
+    document.getElementById(`btn-step-${step}`).onclick = async () => {
+      if (!activePersonaId) {
+        showToast("Create or select a persona first", "error");
+        return;
+      }
+      const res = await api(`/api/personas/${activePersonaId}/step`, {
+        method: "POST",
+        body: JSON.stringify({
+          step,
+          model_name: document.getElementById("asset-model").value || "auto",
+          steps: Number(document.getElementById("asset-steps").value || 12),
+        }),
+      });
+      showToast(`Generating ${step}…`, "info");
+      pollJobThenReloadPersona(res.job_id, activePersonaId, `Persona ${step} ready`);
+    };
+  });
+
+  document.getElementById("btn-generate-dataset").onclick = async () => {
+    if (!activePersonaId) {
+      showToast("Create or select a persona first", "error");
+      return;
+    }
+    const pack_id = document.getElementById("dataset-pack-select").value;
+    const res = await api(`/api/personas/${activePersonaId}/dataset`, {
+      method: "POST",
+      body: JSON.stringify({
+        pack_id,
+        model_name: document.getElementById("asset-model").value || "auto",
+        steps: Number(document.getElementById("asset-steps").value || 12),
+      }),
+    });
+    showToast(`Queued ${res.queued_count} dataset image(s)`, "info");
+    await loadPersona(activePersonaId);
+    let checks = 0;
+    const poll = setInterval(async () => {
+      checks += 1;
+      await loadPersona(activePersonaId);
+      const { jobs } = await api("/api/jobs");
+      const active = jobs.some((j) => j.state === "queued" || j.state === "running");
+      if (!active || checks > 40) {
+        clearInterval(poll);
+        if (!active) showToast("Dataset batch complete", "ok");
+      }
+    }, 500);
+  };
+
+  document.getElementById("btn-export-dataset").onclick = async () => {
+    if (!activePersonaId) {
+      showToast("Create or select a persona first", "error");
+      return;
+    }
+    try {
+      const res = await api(`/api/personas/${activePersonaId}/export`, { method: "POST", body: "{}" });
+      const box = document.getElementById("dataset-export-box");
+      box.innerHTML = `Exported <strong>${res.image_count} image(s)</strong> + <strong>${res.caption_count} .txt caption(s)</strong> (${Math.round(res.bytes / 1024)} KB) — <a href="${res.zip_url}" download>Download LoRA .zip</a>`;
+      box.classList.remove("hidden");
+      showToast("LoRA dataset .zip ready", "ok");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  document.getElementById("persona-save-bible-btn").onclick = async () => {
+    if (!activePersonaId) {
+      showToast("Create or select a persona first", "error");
+      return;
+    }
+    if (!activeProjectId) {
+      const p = await api("/api/projects", { method: "POST", body: JSON.stringify({ name: "My Film" }) });
+      activeProjectId = p.id;
+    }
+    await api(`/api/personas/${activePersonaId}/save-bible`, {
+      method: "POST",
+      body: JSON.stringify({ project_id: activeProjectId }),
+    });
+    await refreshProjects();
+    await selectProject(activeProjectId);
+    showToast("Persona saved to Story Bible", "ok");
   };
 }

@@ -296,6 +296,43 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["kind", "subject"],
         },
     },
+    {
+        "name": "create_persona",
+        "description": "Create a reusable character persona for 4-step Face/Body/Sheet/Dataset generation.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "trigger_word": {"type": "string"},
+                "traits": {"type": "string"},
+                "marks": {"type": "string"},
+                "body_preset": {"type": "string"},
+                "wardrobe": {"type": "string"},
+            },
+            "required": ["name", "trigger_word"],
+        },
+    },
+    {
+        "name": "generate_dataset_batch",
+        "description": "Queue a captioned LoRA dataset batch (starter-4, lifestyle-8, editorial-12) for a persona.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "persona_id": {"type": "string"},
+                "pack_id": {"type": "string", "enum": ["starter-4", "lifestyle-8", "editorial-12"]},
+            },
+            "required": ["persona_id"],
+        },
+    },
+    {
+        "name": "export_dataset",
+        "description": "Export kept dataset images with matching .txt captions into a LoRA training .zip.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"persona_id": {"type": "string"}},
+            "required": ["persona_id"],
+        },
+    },
 ]
 
 

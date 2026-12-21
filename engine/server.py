@@ -33,6 +33,14 @@ from engine.safety import (
     safe_resolve_path,
 )
 from engine.story import compile_shot_prompt, plan_film_from_script
+from engine.datasets import (
+    build_body_prompt,
+    build_dataset_prompts,
+    build_face_prompt,
+    export_dataset_zip,
+    list_dataset_packs,
+)
+from engine.downloader import ModelDownloader
 from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import render_project_cut
@@ -82,11 +90,13 @@ class MythicStudio:
         self.config.ensure_dirs()
         self.db = StudioDB(self.config.db_path)
         self.registry = BackendRegistry()
+        self.downloader = ModelDownloader()
         self.vram = VramCoordinator(
             lock_file=self.config.lock_file,
             handoff_url=self.config.llm_handoff_url,
         )
         self._jobs: queue.Queue[str | None] = queue.Queue()
+        self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
         self._worker = threading.Thread(target=self._run_worker, daemon=True, name="mf-worker")
         self._worker.start()
 
@@ -322,6 +332,113 @@ class MythicStudio:
             "model_name": chosen_model,
         }
 
+    def _decorate_persona(self, persona: dict) -> dict:
+        out = dict(persona)
+        out["face_url"] = self._media_url(persona.get("face_media"))
+        out["body_url"] = self._media_url(persona.get("body_media"))
+        out["sheet_url"] = self._media_url(persona.get("sheet_media"))
+        items = []
+        for it in persona.get("items") or []:
+            d = dict(it)
+            d["media_url"] = self._media_url(it.get("media_path"))
+            items.append(d)
+        out["items"] = items
+        return out
+
+    def run_persona_step(
+        self,
+        persona_id: str,
+        step: str,
+        *,
+        model_name: str | None = None,
+        steps: int = 12,
+    ) -> dict:
+        persona = self.db.get_persona(persona_id)
+        if not persona:
+            raise KeyError(f"Persona not found: {persona_id}")
+        if step == "face":
+            prompt = build_face_prompt(persona["name"], persona["trigger_word"], persona["traits"], persona["marks"])
+            width, height = 768, 768
+            field = "face_media"
+        elif step == "body":
+            prompt = build_body_prompt(
+                persona["name"], persona["trigger_word"], persona["traits"], persona["body_preset"], persona["wardrobe"]
+            )
+            width, height = 768, 1152
+            field = "body_media"
+        elif step == "sheet":
+            compiled = compile_asset_sheet(
+                "character",
+                f"{persona['name']} ({persona['trigger_word']}), {persona['traits']}, wearing {persona['wardrobe'] or 'neutral studio wear'}",
+                ["portrait", "left_portrait", "front", "left_side", "back", "expressions"],
+                panel_height=768,
+            )
+            prompt = compiled["prompt"]
+            width, height = compiled["width"], compiled["height"]
+            field = "sheet_media"
+        else:
+            raise ValueError(f"Unknown persona step: {step}. Expected face, body, or sheet.")
+
+        res = self.quick_create(
+            prompt,
+            task="t2i",
+            style="",
+            resolution="custom",
+            width=width,
+            height=height,
+            steps=steps,
+            model_name=model_name,
+            project_name=f"Persona: {persona['name']}",
+        )
+        self._persona_hooks[res["job"]["id"]] = (persona_id, field)
+        return {"persona_id": persona_id, "step": step, "job_id": res["job"]["id"], "project_id": res["project_id"]}
+
+    def generate_dataset_batch(
+        self,
+        persona_id: str,
+        pack_id: str = "starter-4",
+        *,
+        custom_scenes: list[str] | None = None,
+        model_name: str | None = None,
+        steps: int = 12,
+    ) -> dict:
+        persona = self.db.get_persona(persona_id)
+        if not persona:
+            raise KeyError(f"Persona not found: {persona_id}")
+        prompts = build_dataset_prompts(persona, pack_id=pack_id, custom_scenes=custom_scenes)
+        created_items = []
+        for idx, p in enumerate(prompts, start=1):
+            res = self.quick_create(
+                p["prompt"],
+                task="t2i",
+                style="",
+                resolution="custom",
+                width=768,
+                height=1024,
+                steps=steps,
+                model_name=model_name,
+                seed=500 + idx * 17,
+                project_name=f"Dataset: {persona['name']}",
+            )
+            item = self.db.add_dataset_item(
+                persona_id,
+                p["label"],
+                p["caption"],
+                shot_id=res["shot"]["id"],
+                job_id=res["job"]["id"],
+            )
+            created_items.append(item)
+        return {"persona_id": persona_id, "pack_id": pack_id, "queued_count": len(created_items), "items": created_items}
+
+    def export_persona_dataset(self, persona_id: str) -> dict:
+        persona = self.db.get_persona(persona_id)
+        if not persona:
+            raise KeyError(f"Persona not found: {persona_id}")
+        out_zip = self.config.media_dir / "datasets" / f"{persona['trigger_word']}_{int(time.time())}.zip"
+        res = export_dataset_zip(persona, persona["items"], out_zip)
+        res["zip_url"] = self._media_url(res["zip_path"])
+        return res
+
     def save_reference_image(self, project_id: str, filename: str, data_base64: str) -> dict:
         if not self.db.get_project(project_id):
             raise KeyError(f"Project not found: {project_id}")
@@ -469,6 +586,11 @@ class MythicStudio:
                 seed=shot["seed"],
                 provenance=provenance,
             )
+            self.db.sync_dataset_item_media(job_id, str(res.media_path))
+            hook = self._persona_hooks.pop(job_id, None)
+            if hook:
+                p_id, p_field = hook
+                self.db.update_persona(p_id, **{p_field: str(res.media_path)})
             self.db.update_job(job_id, state="done", progress=1.0, take_id=take["id"])
         finally:
             self.vram.release_gpu(job_id)
@@ -604,6 +726,23 @@ class MythicStudio:
                 "height": compiled["height"],
                 "megapixels": compiled["megapixels"],
             }
+        if name == "create_persona":
+            return self.db.create_persona(
+                str(args["name"]),
+                str(args["trigger_word"]),
+                traits=str(args.get("traits", "")),
+                marks=str(args.get("marks", "")),
+                body_preset=str(args.get("body_preset", "Editorial Neutral")),
+                wardrobe=str(args.get("wardrobe", "")),
+            )
+        if name == "generate_dataset_batch":
+            res = self.generate_dataset_batch(
+                str(args["persona_id"]),
+                str(args.get("pack_id", "starter-4")),
+            )
+            return {"persona_id": res["persona_id"], "queued_count": res["queued_count"]}
+        if name == "export_dataset":
+            return self.export_persona_dataset(str(args["persona_id"]))
         if name == "scan_models_folder":
             return self.scan_models_folder(str(args["path"]), recursive=bool(args.get("recursive", True)))
         if name == "list_recipes":
@@ -658,8 +797,28 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             if p == "/api/sheets/presets":
                 self._send_json(200, list_sheet_presets())
                 return
+            if p == "/api/datasets/packs":
+                self._send_json(200, list_dataset_packs())
+                return
+            if p == "/api/personas":
+                self._send_json(200, {"personas": [studio._decorate_persona(x) for x in studio.db.list_personas()]})
+                return
+            if p.startswith("/api/personas/"):
+                pid = p.split("/")[3]
+                per = studio.db.get_persona(pid)
+                if not per:
+                    self._send_json(404, {"error": "Persona not found"})
+                    return
+                self._send_json(200, studio._decorate_persona(per))
+                return
             if p == "/api/models":
                 self._send_json(200, {"models": studio.db.list_models()})
+                return
+            if p == "/api/models/starter-catalog":
+                self._send_json(200, studio.downloader.list_catalog())
+                return
+            if p == "/api/models/downloads":
+                self._send_json(200, {"downloads": studio.downloader.status()})
                 return
             if p == "/api/recipes":
                 self._send_json(200, {"recipes": studio.db.list_recipes()})
@@ -832,6 +991,19 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self._send_json(200, res)
                     return
 
+                if p == "/api/models/download":
+                    mid = str(body.get("model_id", "")).strip()
+                    custom_url = body.get("url") or None
+                    def _on_done(dest: Path) -> None:
+                        if dest.is_file() and dest.suffix.lower() in (".safetensors", ".gguf"):
+                            try:
+                                studio.import_model_path(str(dest))
+                            except Exception:
+                                pass
+                    st = studio.downloader.start_download(mid, studio.config.models_dir, custom_url=custom_url, on_complete=_on_done)
+                    self._send_json(202, st)
+                    return
+
                 if p == "/api/dialog/pick-folder":
                     res = studio.pick_folder_dialog()
                     self._send_json(200, res)
@@ -895,6 +1067,69 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         source=str(body.get("source", "compiled")),
                     )
                     self._send_json(201, rcp)
+                    return
+
+                if p == "/api/personas":
+                    per = studio.db.create_persona(
+                        str(body.get("name", "Persona")),
+                        str(body.get("trigger_word", "")),
+                        traits=str(body.get("traits", "")),
+                        marks=str(body.get("marks", "")),
+                        body_preset=str(body.get("body_preset", "Editorial Neutral")),
+                        wardrobe=str(body.get("wardrobe", "")),
+                        project_id=body.get("project_id") or None,
+                    )
+                    self._send_json(201, studio._decorate_persona(per))
+                    return
+
+                if p.startswith("/api/personas/"):
+                    parts = p.split("/")
+                    pid = parts[3]
+                    action = parts[4] if len(parts) > 4 else ""
+                    if action == "step":
+                        res = studio.run_persona_step(
+                            pid,
+                            str(body.get("step", "face")),
+                            model_name=body.get("model_name") or None,
+                            steps=int(body.get("steps", 12)),
+                        )
+                        self._send_json(202, res)
+                        return
+                    if action == "dataset":
+                        custom = body.get("custom_scenes")
+                        if isinstance(custom, str):
+                            custom = [ln for ln in custom.splitlines() if ln.strip()]
+                        res = studio.generate_dataset_batch(
+                            pid,
+                            str(body.get("pack_id", "starter-4")),
+                            custom_scenes=custom if isinstance(custom, list) else None,
+                            model_name=body.get("model_name") or None,
+                            steps=int(body.get("steps", 12)),
+                        )
+                        self._send_json(202, res)
+                        return
+                    if action == "export":
+                        self._send_json(200, studio.export_persona_dataset(pid))
+                        return
+                    if action == "save-bible":
+                        per = studio.db.get_persona(pid)
+                        if not per:
+                            self._send_json(404, {"error": "Persona not found"})
+                            return
+                        target_pid = str(body.get("project_id", ""))
+                        ref_url = studio._media_url(per.get("sheet_media") or per.get("face_media") or per.get("body_media"))
+                        desc = ", ".join(x for x in [per["traits"], per["marks"], per["body_preset"], per["wardrobe"]] if x)
+                        entry = studio.db.add_bible_entry(target_pid, "character", per["name"], desc, ref_media=ref_url)
+                        self._send_json(201, entry)
+                        return
+
+                if p.startswith("/api/dataset-items/") and p.endswith("/keep"):
+                    did = p.split("/")[3]
+                    updated = studio.db.set_dataset_item_kept(did, bool(body.get("kept", True)))
+                    if not updated:
+                        self._send_json(404, {"error": "Dataset item not found"})
+                        return
+                    self._send_json(200, updated)
                     return
 
                 if p.startswith("/api/shots/") and p.endswith("/move"):

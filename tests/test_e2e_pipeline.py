@@ -220,8 +220,29 @@ class TestEndToEndPipeline(unittest.TestCase):
                 self.assertEqual(len(_http_json(f"{base}/api/recipes")["recipes"]), 1)
                 self.assertTrue(_http_json(f"{base}/api/recipes/{saved_rcp['id']}", "DELETE")["deleted"])
 
+                # Persona -> Dataset Batch -> LoRA .zip export check
+                per = _http_json(
+                    f"{base}/api/personas",
+                    "POST",
+                    {"name": "Maya", "trigger_word": "ohwx_maya", "traits": "brown eyes", "wardrobe": "teal jacket"},
+                )
+                ds = _http_json(f"{base}/api/personas/{per['id']}/dataset", "POST", {"pack_id": "starter-4"})
+                self.assertEqual(ds["queued_count"], 4)
+                for it in ds["items"]:
+                    deadline = time.time() + 25
+                    while time.time() < deadline:
+                        jcur = _http_json(f"{base}/api/jobs/{it['job_id']}")
+                        if jcur["state"] in ("done", "failed"):
+                            break
+                        time.sleep(0.15)
+                    self.assertEqual(jcur["state"], "done")
+                exp = _http_json(f"{base}/api/personas/{per['id']}/export", "POST", {})
+                self.assertEqual(exp["image_count"], 4)
+                self.assertEqual(exp["caption_count"], 4)
+                self.assertTrue(Path(exp["zip_path"]).is_file())
+
                 tools_reply = _http_json(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-                self.assertEqual(len(tools_reply["result"]["tools"]), 27)
+                self.assertEqual(len(tools_reply["result"]["tools"]), 30)
                 call_reply = _http_json(
                     f"{base}/mcp",
                     "POST",
