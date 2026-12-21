@@ -160,9 +160,23 @@ class TestEndToEndPipeline(unittest.TestCase):
                 self.assertTrue(_http_json(f"{base}/api/shots/{ds['id']}", "DELETE")["deleted"])
                 self.assertTrue(_http_json(f"{base}/api/projects/{del_proj['id']}", "DELETE")["deleted"])
 
-                # 7. HTTP MCP JSON-RPC 2.0 check (23 tools)
+                # 7. HTTP MCP JSON-RPC 2.0 check (26 tools) + Recipes CRUD + Folder Scan + Prompt Preview
+                scan = _http_json(f"{base}/api/models/scan-folder", "POST", {"path": str(data_dir / "models")})
+                self.assertGreaterEqual(scan["scanned_count"], 1)
+
+                prev = _http_json(f"{base}/api/projects/{pid}/preview-prompt", "POST", {"prompt": "door opens"})
+                self.assertTrue(prev["prompt_hash"])
+
+                saved_rcp = _http_json(
+                    f"{base}/api/recipes",
+                    "POST",
+                    {"name": "Preset LTX", "recipe": compiled, "source": "compiled"},
+                )
+                self.assertEqual(len(_http_json(f"{base}/api/recipes")["recipes"]), 1)
+                self.assertTrue(_http_json(f"{base}/api/recipes/{saved_rcp['id']}", "DELETE")["deleted"])
+
                 tools_reply = _http_json(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-                self.assertEqual(len(tools_reply["result"]["tools"]), 23)
+                self.assertEqual(len(tools_reply["result"]["tools"]), 26)
                 call_reply = _http_json(
                     f"{base}/mcp",
                     "POST",
@@ -189,7 +203,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "1.0.0")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.0.0")
                 self.assertEqual(len(lines[1]["result"]["structuredContent"]), 1)
             finally:
                 httpd.shutdown()

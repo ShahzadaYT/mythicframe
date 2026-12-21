@@ -31,12 +31,23 @@ class SdCppBackend(EngineBackend):
             "binary": exe,
         }
 
-    def build_command(self, exe: str, req: GenerationRequest, output_path: Path) -> list[str]:
+    def build_command(
+        self,
+        exe: str,
+        req: GenerationRequest,
+        output_path: Path,
+        *,
+        steps: int = 20,
+        cfg_scale: float = 4.5,
+        low_vram: bool = True,
+        lora_dir: str | None = None,
+    ) -> list[str]:
         if not req.model_path:
             raise ValueError("sd_cpp backend requires a model_path (.gguf or .safetensors)")
+        model_flag = "--diffusion-model" if req.model_path.lower().endswith(".gguf") else "-m"
         cmd = [
             exe,
-            "-m",
+            model_flag,
             req.model_path,
             "-p",
             req.prompt,
@@ -44,6 +55,10 @@ class SdCppBackend(EngineBackend):
             str(req.width),
             "-H",
             str(req.height),
+            "--steps",
+            str(int(steps)),
+            "--cfg-scale",
+            f"{cfg_scale:.2f}",
             "--seed",
             str(req.seed),
             "-o",
@@ -51,6 +66,10 @@ class SdCppBackend(EngineBackend):
         ]
         if req.negative_prompt:
             cmd.extend(["-n", req.negative_prompt])
+        if low_vram:
+            cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"])
+        if lora_dir:
+            cmd.extend(["--lora-model-dir", lora_dir])
         return cmd
 
     def generate(

@@ -163,6 +163,15 @@ class StudioDB:
                     note TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS recipes (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    task TEXT NOT NULL DEFAULT 't2v',
+                    recipe_json TEXT NOT NULL DEFAULT '{}',
+                    source TEXT NOT NULL DEFAULT 'compiled',
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -682,3 +691,46 @@ class StudioDB:
             )
             updated = self._conn.execute("SELECT * FROM director_tasks WHERE id = ?", (task_id,)).fetchone()
         return dict(updated)
+
+    # --- Reusable Saved Recipes ---
+
+    def save_recipe(self, name: str, recipe: dict, source: str = "compiled") -> dict:
+        rid = _new_id("rcp")
+        ts = _now()
+        task = str(recipe.get("task", "t2v"))
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO recipes (id, name, task, recipe_json, source, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (rid, name.strip(), task, json.dumps(recipe), source.strip(), ts),
+            )
+            row = self._conn.execute("SELECT * FROM recipes WHERE id = ?", (rid,)).fetchone()
+        d = dict(row)
+        d["recipe"] = json.loads(d.pop("recipe_json") or "{}")
+        return d
+
+    def list_recipes(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM recipes ORDER BY created_at DESC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["recipe"] = json.loads(d.pop("recipe_json") or "{}")
+            out.append(d)
+        return out
+
+    def get_recipe(self, recipe_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM recipes WHERE id = ?", (recipe_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["recipe"] = json.loads(d.pop("recipe_json") or "{}")
+        return d
+
+    def delete_recipe(self, recipe_id: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
+        return cur.rowcount > 0

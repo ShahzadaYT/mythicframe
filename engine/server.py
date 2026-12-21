@@ -21,7 +21,7 @@ from engine.compiler import compile_comfy_workflow
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher
-from engine.models import inspect_model_file
+from engine.models import inspect_model_file, scan_models_folder
 from engine.safety import (
     AdmissionPolicy,
     LicenseGuard,
@@ -114,6 +114,11 @@ class MythicStudio:
         info = inspect_model_file(candidate)
         return self.db.upsert_model(info.to_dict())
 
+    def scan_models_folder(self, raw_path: str, *, recursive: bool = True) -> dict:
+        infos = scan_models_folder(raw_path, recursive=recursive)
+        registered = [self.db.upsert_model(i.to_dict()) for i in infos]
+        return {"scanned_count": len(registered), "models": registered}
+
     def apply_template(self, project_id: str, template_id: str) -> dict:
         if not self.db.get_project(project_id):
             raise KeyError(f"Project not found: {project_id}")
@@ -188,13 +193,23 @@ class MythicStudio:
         aspect: str = "16:9",
         duration_sec: float = 2.0,
         backend: str = "auto",
+        recipe_id: str | None = None,
+        accel_profile: str = "balanced",
     ) -> dict:
         clean_prompt = prompt.strip()
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty")
         dims = {"16:9": (640, 360), "9:16": (360, 640), "1:1": (480, 480)}.get(aspect, (640, 360))
+        model_name = None
+        if recipe_id:
+            rcp = self.db.get_recipe(recipe_id)
+            if rcp:
+                rdata = rcp["recipe"]
+                model_name = rdata.get("model")
+                if aspect == "16:9" and rdata.get("width") and rdata.get("height"):
+                    dims = (int(rdata["width"]), int(rdata["height"]))
         proj = self.db.get_or_create_project("Quick Creates", "One-step clips created from Quick Create.")
-        styled_prompt = f"{clean_prompt}. Style: {style}." if style.strip() else clean_prompt
+        styled_prompt = f"{clean_prompt}. Style: {style}. Accel: {accel_profile}." if style.strip() else clean_prompt
         title = clean_prompt[:32].strip() or "Quick Clip"
         shot = self.db.add_shot(
             proj["id"],
@@ -205,9 +220,10 @@ class MythicStudio:
             width=dims[0],
             height=dims[1],
             seed=int(time.time()) % 100000,
+            model_name=model_name,
         )
         job = self.enqueue_shot(shot["id"], backend=backend)
-        return {"project_id": proj["id"], "shot": shot, "job": job}
+        return {"project_id": proj["id"], "shot": shot, "job": job, "accel_profile": accel_profile}
 
     def save_reference_image(self, project_id: str, filename: str, data_base64: str) -> dict:
         if not self.db.get_project(project_id):
@@ -243,6 +259,8 @@ class MythicStudio:
         transition_sec: float = 0.35,
         look: str = "none",
         normalize_lufs: bool = False,
+        music_path: str | None = None,
+        music_volume: float = 0.22,
     ) -> dict:
         proj = self.db.get_project(project_id)
         if not proj:
@@ -258,6 +276,8 @@ class MythicStudio:
             transition_sec=transition_sec,
             look=look,
             normalize_lufs=normalize_lufs,
+            music_path=music_path,
+            music_volume=music_volume,
         )
         saved = self.db.save_cut(project_id, res, res["settings"])
         return self._decorate_cut(saved)
@@ -459,6 +479,12 @@ class MythicStudio:
             return {"project_id": res["project_id"], "shot_id": res["shot"]["id"], "job_id": res["job"]["id"]}
         if name == "delete_shot":
             return {"deleted": self.db.delete_shot(str(args["shot_id"])), "shot_id": str(args["shot_id"])}
+        if name == "scan_models_folder":
+            return self.scan_models_folder(str(args["path"]), recursive=bool(args.get("recursive", True)))
+        if name == "list_recipes":
+            return self.db.list_recipes()
+        if name == "save_recipe":
+            return self.db.save_recipe(str(args["name"]), dict(args["recipe"]), source=str(args.get("source", "mcp")))
         raise ValueError(f"Unknown MCP tool: {name}")
 
 
@@ -506,6 +532,9 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 return
             if p == "/api/models":
                 self._send_json(200, {"models": studio.db.list_models()})
+                return
+            if p == "/api/recipes":
+                self._send_json(200, {"recipes": studio.db.list_recipes()})
                 return
             if p == "/api/projects":
                 self._send_json(200, {"projects": studio.db.list_projects()})
@@ -568,6 +597,14 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self._send_json(404, {"error": "Entry not found"})
                     return
                 self._send_json(200, {"deleted": True, "id": eid})
+                return
+            if p.startswith("/api/recipes/"):
+                rid = p.split("/")[3]
+                deleted = studio.db.delete_recipe(rid)
+                if not deleted:
+                    self._send_json(404, {"error": "Recipe not found"})
+                    return
+                self._send_json(200, {"deleted": True, "id": rid})
                 return
             if p.startswith("/api/shots/"):
                 sid = p.split("/")[3]
@@ -639,8 +676,27 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         aspect=str(body.get("aspect", "16:9")),
                         duration_sec=float(body.get("duration_sec", 2.0)),
                         backend=str(body.get("backend", "auto")),
+                        recipe_id=body.get("recipe_id") or None,
+                        accel_profile=str(body.get("accel_profile", "balanced")),
                     )
                     self._send_json(202, res)
+                    return
+
+                if p == "/api/models/scan-folder":
+                    res = studio.scan_models_folder(
+                        str(body.get("path", "")),
+                        recursive=bool(body.get("recursive", True)),
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if p == "/api/recipes":
+                    rcp = studio.db.save_recipe(
+                        str(body.get("name", "Untitled Preset")),
+                        dict(body.get("recipe", {})),
+                        source=str(body.get("source", "compiled")),
+                    )
+                    self._send_json(201, rcp)
                     return
 
                 if p.startswith("/api/shots/") and p.endswith("/move"):
@@ -711,6 +767,10 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         )
                         self._send_json(201, res)
                         return
+                    if action == "preview-prompt":
+                        entries = studio.db.list_bible(pid)
+                        self._send_json(200, compile_shot_prompt(str(body.get("prompt", "")), entries))
+                        return
                     if action == "cut":
                         res = studio.render_cut(
                             pid,
@@ -718,6 +778,8 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                             transition_sec=float(body.get("transition_sec", 0.35)),
                             look=str(body.get("look", "none")),
                             normalize_lufs=bool(body.get("normalize_lufs", False)),
+                            music_path=body.get("music_path") or None,
+                            music_volume=float(body.get("music_volume", 0.22)),
                         )
                         self._send_json(200, res)
                         return

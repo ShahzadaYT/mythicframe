@@ -81,10 +81,40 @@ async function refreshModels() {
     ? models
         .map(
           (m) =>
-            `<div class="item-row"><span><strong>${m.name}</strong> · ${m.architecture} (${m.format})</span><span class="muted">${m.license_tier}</span></div>`
+            `<div class="item-row"><span><strong>${m.name}</strong> · ${m.architecture} (${m.format}${
+              m.estimated_vram_gb ? ` · ~${m.estimated_vram_gb} GB` : ""
+            })</span><span class="muted">${m.license_tier}</span></div>`
         )
         .join("")
     : `<div class="muted">No local models registered yet.</div>`;
+}
+
+async function refreshRecipes() {
+  const { recipes } = await api("/api/recipes");
+  const listEl = document.getElementById("recipes-list");
+  listEl.innerHTML = "";
+  if (!recipes.length) {
+    listEl.innerHTML = `<div class="muted">No saved presets yet. Compile a ComfyUI workflow above and save it.</div>`;
+  } else {
+    for (const r of recipes) {
+      const row = document.createElement("div");
+      row.className = "item-row";
+      row.innerHTML = `<span><strong>${r.name}</strong> · ${r.task} (${r.recipe?.width || "?"}×${r.recipe?.height || "?"})</span>`;
+      const del = document.createElement("button");
+      del.className = "icon-btn bad";
+      del.textContent = "×";
+      del.onclick = async () => {
+        await api(`/api/recipes/${r.id}`, { method: "DELETE" });
+        await refreshRecipes();
+      };
+      row.appendChild(del);
+      listEl.appendChild(row);
+    }
+  }
+  const sel = document.getElementById("quick-recipe");
+  const prev = sel.value;
+  sel.innerHTML = `<option value="">Default</option>` + recipes.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
+  if (recipes.some((r) => r.id === prev)) sel.value = prev;
 }
 
 async function refreshTemplates() {
@@ -299,11 +329,12 @@ async function selectProject(id) {
     const media = t.media_url ? `<video controls src="${t.media_url}"></video>` : `<div class="muted">No media</div>`;
     const sheet = t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="4x3 QC sheet" />` : "";
     const hash = t.provenance?.prompt_hash ? ` · #${t.provenance.prompt_hash}` : "";
+    card.dataset.takeId = t.id;
     card.innerHTML = `
       ${media}
       ${sheet}
       <div class="row-between">
-        <span class="status-${t.status}">${t.status}</span>
+        <span class="take-status status-${t.status}">${t.status}</span>
         <span class="muted">${t.backend} · ${t.render_ms}ms${hash}</span>
       </div>
     `;
@@ -343,8 +374,17 @@ async function transitionTask(taskId, state) {
 
 async function reviewTake(takeId, status) {
   await api(`/api/takes/${takeId}/review`, { method: "POST", body: JSON.stringify({ status }) });
+  // Update status badge in-place so existing <video> elements do not abort range requests.
+  const card = document.querySelector(`.take-card[data-take-id="${takeId}"]`);
+  if (card) {
+    const badge = card.querySelector(".take-status");
+    if (badge) {
+      badge.className = `take-status status-${status}`;
+      badge.textContent = status;
+    }
+  }
+  document.getElementById("render-cut-btn").disabled = !document.querySelector(".take-status.status-approved");
   showToast(`Take marked ${status}`, status === "approved" ? "ok" : "info");
-  await selectProject(activeProjectId);
   await refreshProjects();
 }
 
@@ -358,6 +398,8 @@ document.getElementById("quick-create-btn").onclick = async () => {
   const style = document.getElementById("quick-style").value;
   const aspect = document.getElementById("quick-aspect").value;
   const duration_sec = Number(document.getElementById("quick-duration").value || 2);
+  const accel_profile = document.getElementById("quick-accel").value || "balanced";
+  const recipe_id = document.getElementById("quick-recipe").value || null;
   const statusEl = document.getElementById("quick-status");
   const previewEl = document.getElementById("quick-preview");
   statusEl.textContent = "Generating…";
@@ -367,7 +409,7 @@ document.getElementById("quick-create-btn").onclick = async () => {
   try {
     const res = await api("/api/quick-create", {
       method: "POST",
-      body: JSON.stringify({ prompt, style, aspect, duration_sec }),
+      body: JSON.stringify({ prompt, style, aspect, duration_sec, accel_profile, recipe_id }),
     });
     activeProjectId = res.project_id;
     await refreshProjects();
@@ -579,4 +621,30 @@ dropZone.addEventListener("drop", async (e) => {
   }
 });
 
-Promise.all([refreshHealth(), refreshModels(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
+document.getElementById("save-compiled-recipe-btn").onclick = async () => {
+  if (!lastCompiledRecipe) return;
+  const label = `${lastCompiledRecipe.task.toUpperCase()} ${lastCompiledRecipe.width}x${lastCompiledRecipe.height}`;
+  await api("/api/recipes", {
+    method: "POST",
+    body: JSON.stringify({ name: label, recipe: lastCompiledRecipe, source: "compiled" }),
+  });
+  await refreshRecipes();
+  showToast(`Saved preset: ${label}`, "ok");
+};
+
+document.getElementById("scan-folder-btn").onclick = async () => {
+  const path = document.getElementById("model-folder-input").value.trim();
+  if (!path) return;
+  try {
+    const res = await api("/api/models/scan-folder", {
+      method: "POST",
+      body: JSON.stringify({ path, recursive: true }),
+    });
+    await refreshModels();
+    showToast(`Scanned ${res.scanned_count} model(s)`, "ok");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+Promise.all([refreshHealth(), refreshModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);

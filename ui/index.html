@@ -17,7 +17,7 @@
       <span class="pill" id="backend-pill">backend: …</span>
       <button class="pill clickable" id="gate-toggle-btn" type="button" title="Toggle safety admission gate mode">gate: …</button>
       <span class="pill" id="vram-pill">gpu lock: free</span>
-      <span class="pill mono">/mcp · 23 tools</span>
+      <span class="pill mono">/mcp · 26 tools</span>
     </div>
     <div id="global-progress" class="global-progress hidden"><div id="global-progress-fill"></div></div>
   </header>
@@ -82,6 +82,18 @@
                 <option value="5">5 s</option>
               </select>
             </label>
+            <label>Speed / Quality
+              <select id="quick-accel">
+                <option value="balanced">Balanced (Sage + Cache)</option>
+                <option value="fast">Fast</option>
+                <option value="quality">Max Quality</option>
+              </select>
+            </label>
+            <label>Preset
+              <select id="quick-recipe">
+                <option value="">Default</option>
+              </select>
+            </label>
             <button id="quick-create-btn" type="button" class="accent lg">Create Video</button>
           </div>
           <div id="quick-status" class="muted hidden"></div>
@@ -108,7 +120,20 @@
           <div id="drop-result" class="result-box hidden"></div>
           <div id="compiled-actions" class="inline-actions hidden">
             <button id="add-compiled-shot-btn" type="button" class="accent">Add Compiled Recipe as Shot</button>
+            <button id="save-compiled-recipe-btn" type="button">Save as Reusable Preset</button>
           </div>
+        </div>
+        <div class="card">
+          <h3>Scan Existing Models Folder</h3>
+          <p class="muted">Recursively scan any local or ComfyUI models directory header-only — zero file copying.</p>
+          <div class="inline-form">
+            <input id="model-folder-input" type="text" placeholder="Path to folder containing .safetensors or .gguf" />
+            <button id="scan-folder-btn" type="button">Scan Folder</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Saved Reusable Presets</h3>
+          <div class="list-compact" id="recipes-list"></div>
         </div>
         <div class="card">
           <h3>Registered Local Models</h3>
@@ -222,7 +247,7 @@
       <section class="view hidden" id="view-agents">
         <div class="card">
           <h2>Agents &amp; MCP Connections</h2>
-          <p class="muted">Both cloud and local agents share the exact same 23 token-lean tools with automatic GPU lock handoff.</p>
+          <p class="muted">Both cloud and local agents share the exact same 26 token-lean tools with automatic GPU lock handoff.</p>
           <h3>HTTP Streamable Endpoint</h3>
           <pre class="result-box mono" id="mcp-http-box">http://127.0.0.1:4200/mcp</pre>
           <h3>stdio Config</h3>

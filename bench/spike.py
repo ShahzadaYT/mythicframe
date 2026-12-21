@@ -1,8 +1,9 @@
 """Dual-mode MythicFrame Speed & VRAM spike harness.
 
 Usage:
-  python -m bench.spike --mode igpu   # Runs full timed render + contact sheet + safety gate on iGPU/CPU
-  python -m bench.spike --mode cuda   # Benchmarks native CUDA stack vs ComfyUI baselines (RTX 4080 Super)
+  python -m bench.spike --mode igpu                    # Runs full timed render + contact sheet + safety gate
+  python -m bench.spike --mode cuda --model <id>       # Single native CUDA benchmark vs ComfyUI baselines
+  python -m bench.spike --mode cuda --model <id> --matrix  # A/B/C ablation (quality / balanced / fast)
 """
 
 from __future__ import annotations
@@ -76,7 +77,7 @@ def run_igpu_spike(out_dir: Path) -> dict:
     return report
 
 
-def run_cuda_spike(out_dir: Path, model_path: str | None = None) -> dict:
+def run_cuda_spike(out_dir: Path, model_path: str | None = None, *, matrix: bool = False) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     hw = probe_hardware()
     registry = BackendRegistry()
@@ -93,36 +94,55 @@ def run_cuda_spike(out_dir: Path, model_path: str | None = None) -> dict:
             "target_speed": "<= ComfyUI baseline (aim 20-40% faster)",
         },
         "status": "ready_for_gpu_host" if not cuda_status["available"] else "ready_to_benchmark",
+        "runs": [],
     }
 
     if cuda_status["available"] and model_path:
         backend = registry.resolve("torch_cuda")
-        res = backend.generate(
-            GenerationRequest(
-                job_id="spike_cuda_clip",
-                task="t2v",
-                prompt="Wide sunlit canyon at dawn, slow steady camera push-in",
-                width=832,
-                height=480,
-                duration_sec=5.0,
-                fps=24,
-                seed=42,
-                model_path=model_path,
-            ),
-            out_dir,
-        )
-        peak_vram = float(res.provenance.get("peak_vram_gib", 0.0))
-        render_sec = round(res.render_ms / 1000.0, 2)
-        report.update(
-            {
-                "status": "benchmarked",
-                "render_sec": render_sec,
-                "peak_vram_gib": peak_vram,
-                "media_path": str(res.media_path),
-                "passed_vram_gate": peak_vram <= TARGET_MAX_VRAM_GIB,
-                "passed_speed_gate": render_sec <= COMFY_BASELINES_SEC["ltx_25_t2v_warm_s"][1],
-            }
-        )
+        profiles = ("quality", "balanced", "fast") if matrix else ("balanced",)
+        for idx, prof in enumerate(profiles):
+            res = backend.generate(
+                GenerationRequest(
+                    job_id=f"spike_cuda_{prof}",
+                    task="t2v",
+                    prompt="Wide sunlit canyon at dawn, slow steady camera push-in",
+                    width=832,
+                    height=480,
+                    duration_sec=5.0,
+                    fps=24,
+                    seed=42 + idx * 7,
+                    model_path=model_path,
+                ),
+                out_dir,
+                accel_profile=prof,
+            )
+            peak_vram = float(res.provenance.get("peak_vram_gib", 0.0))
+            render_sec = round(res.render_ms / 1000.0, 2)
+            report["runs"].append(
+                {
+                    "accel_profile": prof,
+                    "render_sec": render_sec,
+                    "peak_vram_gib": peak_vram,
+                    "accelerators": res.provenance.get("accelerators", []),
+                    "passed_vram_gate": peak_vram <= TARGET_MAX_VRAM_GIB,
+                    "passed_speed_gate": render_sec <= COMFY_BASELINES_SEC["ltx_25_t2v_warm_s"][1],
+                    "media_path": str(res.media_path),
+                }
+            )
+        report["status"] = "benchmarked"
+        md_lines = [
+            "# MythicFrame CUDA Ablation Report",
+            "",
+            "| Profile | Render (s) | Peak VRAM (GiB) | Accelerators | VRAM Gate | Speed Gate |",
+            "|---|---:|---:|---|---|---|",
+        ]
+        for r in report["runs"]:
+            md_lines.append(
+                f"| `{r['accel_profile']}` | {r['render_sec']} | {r['peak_vram_gib']} | "
+                f"{', '.join(r['accelerators']) or 'none'} | {'PASS' if r['passed_vram_gate'] else 'FAIL'} | "
+                f"{'PASS' if r['passed_speed_gate'] else 'FAIL'} |"
+            )
+        (out_dir / "cuda_spike.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
 
     (out_dir / "cuda_spike.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
@@ -132,11 +152,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="MythicFrame dual-mode speed & VRAM spike")
     parser.add_argument("--mode", choices=["igpu", "cuda"], default="igpu")
     parser.add_argument("--model", type=str, default=None, help="Local model path or repo id for --mode cuda")
+    parser.add_argument("--matrix", action="store_true", help="Run quality/balanced/fast ablation matrix")
     parser.add_argument("--out-dir", type=str, default=".mythicframe/bench")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
-    report = run_igpu_spike(out_dir) if args.mode == "igpu" else run_cuda_spike(out_dir, model_path=args.model)
+    report = (
+        run_igpu_spike(out_dir)
+        if args.mode == "igpu"
+        else run_cuda_spike(out_dir, model_path=args.model, matrix=args.matrix)
+    )
     print(json.dumps(report, indent=2))
 
 

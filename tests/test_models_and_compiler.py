@@ -6,8 +6,11 @@ import struct
 import tempfile
 import unittest
 
+from engine.backends.base import GenerationRequest
+from engine.backends.sd_cpp import SdCppBackend
+from engine.backends.torch_cuda import select_vram_profile
 from engine.compiler import compile_comfy_workflow
-from engine.models import inspect_model_file
+from engine.models import inspect_model_file, scan_models_folder
 
 
 def _write_fake_safetensors(path: Path, header: dict) -> None:
@@ -60,6 +63,48 @@ class TestModelsAndCompiler(unittest.TestCase):
             self.assertEqual(info.format, "gguf")
             self.assertEqual(info.architecture, "wan")
             self.assertEqual(info.tensor_count, 256)
+            self.assertEqual(info.recommended_backends[0], "sd_cpp")
+
+    def test_gguf_kv_metadata_and_folder_scan(self) -> None:
+        def _gguf_str(s: str) -> bytes:
+            b = s.encode("utf-8")
+            return struct.pack("<Q", len(b)) + b
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = root / "nested"
+            sub.mkdir()
+            kv = (
+                _gguf_str("general.architecture") + struct.pack("<I", 8) + _gguf_str("ltx")
+                + _gguf_str("general.name") + struct.pack("<I", 8) + _gguf_str("LTX 2.5 Q4")
+                + _gguf_str("general.license") + struct.pack("<I", 8) + _gguf_str("Apache-2.0")
+            )
+            p = sub / "model.gguf"
+            hdr = b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 64) + struct.pack("<Q", 3)
+            p.write_bytes(hdr + kv + b"\x00" * 16)
+
+            _write_fake_safetensors(root / "flux_dev.safetensors", {"double_blocks.0.w": {}})
+            found = scan_models_folder(root, recursive=True)
+            self.assertEqual(len(found), 2)
+            gg = next(m for m in found if m.format == "gguf")
+            self.assertEqual(gg.architecture, "ltx")
+            self.assertEqual(gg.name, "LTX 2.5 Q4")
+            self.assertEqual(gg.license_tier, "permissive")
+
+    def test_cuda_profile_and_sd_cpp_command(self) -> None:
+        self.assertEqual(select_vram_profile(8192), "8gb-low")
+        self.assertEqual(select_vram_profile(16384), "16gb-rtx4080")
+        self.assertEqual(select_vram_profile(24576), "24gb-fast")
+        cmd = SdCppBackend().build_command(
+            "sd-cli",
+            GenerationRequest(job_id="j1", task="t2i", prompt="forest", model_path="m.gguf"),
+            Path("out.png"),
+            steps=12,
+            low_vram=True,
+        )
+        self.assertIn("--diffusion-model", cmd)
+        self.assertIn("--offload-to-cpu", cmd)
+        self.assertIn("--vae-tiling", cmd)
 
     def test_comfy_compiler_native_and_custom_nodes(self) -> None:
         native_wf = {

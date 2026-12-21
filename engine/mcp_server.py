@@ -243,6 +243,36 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["shot_id"],
         },
     },
+    {
+        "name": "scan_models_folder",
+        "description": "Recursively scan a local/ComfyUI model folder header-only and register models.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "recursive": {"type": "boolean"},
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "list_recipes",
+        "description": "List saved reusable generation recipes.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "save_recipe",
+        "description": "Save a compiled MythicRecipe as a reusable preset.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "recipe": {"type": "object"},
+                "source": {"type": "string"},
+            },
+            "required": ["name", "recipe"],
+        },
+    },
 ]
 
 
@@ -267,7 +297,7 @@ class McpDispatcher:
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "mythicframe", "version": "1.0.0"},
+                    "serverInfo": {"name": "mythicframe", "version": "2.0.0"},
                 },
             }
 

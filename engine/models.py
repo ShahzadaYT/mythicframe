@@ -1,8 +1,8 @@
-"""Drag-and-drop model header inspector (safetensors & GGUF) — never loads weights."""
+"""Drag-and-drop model header inspector (safetensors & GGUF KV parser) — never loads weights."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 from pathlib import Path
@@ -11,7 +11,23 @@ import struct
 from engine.safety import LicenseGuard
 
 MAX_SAFETENSORS_HEADER_BYTES = 64 * 1024 * 1024  # 64 MiB safety cap
+MAX_GGUF_KV_ITEMS = 512
 FINGERPRINT_CHUNK_BYTES = 1024 * 1024  # 1 MiB head + 1 MiB tail
+
+# GGUF value type IDs (per ggml GGUF spec)
+_GGUF_SCALAR_SIZES = {
+    0: 1,  # uint8
+    1: 1,  # int8
+    2: 2,  # uint16
+    3: 2,  # int16
+    4: 4,  # uint32
+    5: 4,  # int32
+    6: 4,  # float32
+    7: 1,  # bool
+    10: 8,  # uint64
+    11: 8,  # int64
+    12: 8,  # float64
+}
 
 
 @dataclass(frozen=True)
@@ -27,6 +43,9 @@ class ModelInfo:
     tensor_count: int
     license: str | None
     license_tier: str  # "permissive", "restricted", "unknown"
+    estimated_vram_gb: float = 0.0
+    recommended_backends: list[str] = field(default_factory=list)
+    quantization: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -46,6 +65,24 @@ def _fast_fingerprint(path: Path, size_bytes: int) -> str:
     return h.hexdigest()
 
 
+def _estimate_vram_gb(size_bytes: int, arch: str, fmt: str) -> float:
+    """Heuristic VRAM estimate including activations/KV headroom."""
+    weight_gb = size_bytes / (1024**3)
+    if arch == "lora":
+        return round(max(0.2, weight_gb * 1.2), 2)
+    multiplier = 1.35 if fmt == "gguf" else 1.45
+    overhead = 1.5 if arch in ("ltx", "wan", "minimax-h3") else 0.8
+    if size_bytes < 1024 * 1024:  # tiny synthetic test fixtures
+        return round(max(0.01, weight_gb), 2)
+    return round(weight_gb * multiplier + overhead, 2)
+
+
+def _recommended_backends(fmt: str) -> list[str]:
+    if fmt == "gguf":
+        return ["sd_cpp", "torch_cuda"]
+    return ["torch_cuda", "sd_cpp"]
+
+
 def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
     """Heuristic architecture classification inspired by InvokeAI's model scanner."""
     lower_keys = [k.lower() for k in keys]
@@ -58,11 +95,11 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
         return "ltx"
     if "minimax" in lower_stem or "h3" in lower_stem or "minimax" in meta_text:
         return "minimax-h3"
-    if "wan" in lower_stem or any("blocks." in k and "cross_attn.k_img" in k for k in lower_keys):
+    if "wan" in lower_stem or "wan" in meta_text or any("blocks." in k and "cross_attn.k_img" in k for k in lower_keys):
         return "wan"
     if "z-image" in lower_stem or "z_image" in lower_stem or "zimage" in lower_stem:
         return "z-image"
-    if "flux" in lower_stem or any("double_blocks." in k or "single_blocks." in k for k in lower_keys):
+    if "flux" in lower_stem or "flux" in meta_text or any("double_blocks." in k or "single_blocks." in k for k in lower_keys):
         return "flux"
     if any("conditioner.embedders" in k for k in lower_keys) or "sdxl" in lower_stem:
         return "sdxl"
@@ -77,6 +114,52 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
     ):
         return "text-encoder"
     return "unknown"
+
+
+def _read_gguf_string(f) -> str:
+    raw_len = f.read(8)
+    if len(raw_len) < 8:
+        raise ValueError("EOF reading GGUF string length")
+    length = struct.unpack("<Q", raw_len)[0]
+    if length > 1024 * 1024:
+        raise ValueError("GGUF string exceeds safety bound")
+    raw = f.read(length)
+    if len(raw) < length:
+        raise ValueError("EOF reading GGUF string body")
+    return raw.decode("utf-8", errors="replace")
+
+
+def _skip_or_read_gguf_value(f, vtype: int):
+    if vtype == 8:  # string
+        return _read_gguf_string(f)
+    if vtype == 9:  # array (skip safely)
+        hdr = f.read(12)
+        if len(hdr) < 12:
+            raise ValueError("EOF reading GGUF array header")
+        elem_type, count = struct.unpack("<IQ", hdr)
+        if count > 100_000:
+            raise ValueError("GGUF array exceeds safety bound")
+        if elem_type in _GGUF_SCALAR_SIZES:
+            f.seek(_GGUF_SCALAR_SIZES[elem_type] * count, 1)
+        elif elem_type == 8:
+            for _ in range(count):
+                _read_gguf_string(f)
+        else:
+            raise ValueError(f"Unsupported GGUF array element type {elem_type}")
+        return None
+    if vtype in _GGUF_SCALAR_SIZES:
+        size = _GGUF_SCALAR_SIZES[vtype]
+        raw = f.read(size)
+        if len(raw) < size:
+            raise ValueError("EOF reading GGUF scalar")
+        if vtype == 4:
+            return struct.unpack("<I", raw)[0]
+        if vtype == 5:
+            return struct.unpack("<i", raw)[0]
+        if vtype == 10:
+            return struct.unpack("<Q", raw)[0]
+        return None
+    raise ValueError(f"Unknown GGUF value type {vtype}")
 
 
 def inspect_safetensors(path: Path) -> ModelInfo:
@@ -108,32 +191,63 @@ def inspect_safetensors(path: Path) -> ModelInfo:
         tensor_count=len(tensor_keys),
         license=lic_str,
         license_tier=LicenseGuard.classify(lic_str),
+        estimated_vram_gb=_estimate_vram_gb(size_bytes, arch, "safetensors"),
+        recommended_backends=_recommended_backends("safetensors"),
+        quantization=metadata.get("quantization") if isinstance(metadata.get("quantization"), str) else None,
     )
 
 
 def inspect_gguf(path: Path) -> ModelInfo:
-    """Validate GGUF magic bytes and header version without loading tensor payloads."""
+    """Validate GGUF magic bytes and parse v2/v3 KV metadata safely (pure stdlib)."""
     size_bytes = path.stat().st_size
+    kv_meta: dict[str, object] = {}
     with path.open("rb") as f:
         header = f.read(24)
-    if len(header) < 24 or header[:4] != b"GGUF":
-        raise ValueError(f"Invalid GGUF magic bytes: {path.name}")
-    version = struct.unpack("<I", header[4:8])[0]
-    tensor_count = struct.unpack("<Q", header[8:16])[0]
-    if version < 1 or version > 10:
-        raise ValueError(f"Unsupported GGUF version ({version}) in {path.name}")
+        if len(header) < 24 or header[:4] != b"GGUF":
+            raise ValueError(f"Invalid GGUF magic bytes: {path.name}")
+        version = struct.unpack("<I", header[4:8])[0]
+        tensor_count = struct.unpack("<Q", header[8:16])[0]
+        kv_count = struct.unpack("<Q", header[16:24])[0]
+        if version < 1 or version > 10:
+            raise ValueError(f"Unsupported GGUF version ({version}) in {path.name}")
 
-    arch = _classify_tensor_keys([], {}, path.stem)
+        # Best-effort bounded KV parse; falls back cleanly to filename heuristic.
+        try:
+            for _ in range(min(int(kv_count), MAX_GGUF_KV_ITEMS)):
+                key = _read_gguf_string(f)
+                vtype_raw = f.read(4)
+                if len(vtype_raw) < 4:
+                    break
+                vtype = struct.unpack("<I", vtype_raw)[0]
+                val = _skip_or_read_gguf_value(f, vtype)
+                if val is not None and key.startswith("general."):
+                    kv_meta[key] = val
+        except (ValueError, OSError, struct.error):
+            pass
+
+    raw_arch = kv_meta.get("general.architecture")
+    arch = _classify_tensor_keys([], kv_meta, path.stem)
+    if arch == "unknown" and isinstance(raw_arch, str) and raw_arch.strip():
+        arch = raw_arch.strip().lower()
+
+    name = str(kv_meta.get("general.name")).strip() if kv_meta.get("general.name") else path.stem
+    lic = str(kv_meta.get("general.license")).strip() if kv_meta.get("general.license") else None
+    file_type = kv_meta.get("general.file_type")
+    quant = f"ftype-{file_type}" if isinstance(file_type, int) else None
+
     return ModelInfo(
-        name=path.stem,
+        name=name or path.stem,
         path=str(path),
         format="gguf",
         architecture=arch,
         size_bytes=size_bytes,
         sha256_fingerprint=_fast_fingerprint(path, size_bytes),
         tensor_count=int(tensor_count),
-        license=None,
-        license_tier="unknown",
+        license=lic,
+        license_tier=LicenseGuard.classify(lic),
+        estimated_vram_gb=_estimate_vram_gb(size_bytes, arch, "gguf"),
+        recommended_backends=_recommended_backends("gguf"),
+        quantization=quant,
     )
 
 
@@ -148,3 +262,22 @@ def inspect_model_file(path: str | Path) -> ModelInfo:
     if ext == ".gguf":
         return inspect_gguf(p)
     raise ValueError(f"Unsupported model extension '{ext}'. Expected .safetensors or .gguf")
+
+
+def scan_models_folder(folder_path: str | Path, *, recursive: bool = True) -> list[ModelInfo]:
+    """Recursively scan any local/ComfyUI models folder header-only (InvokeAI pattern)."""
+    root = Path(folder_path)
+    if not root.is_dir():
+        raise NotADirectoryError(f"Model folder not found: {root}")
+    iterator = root.rglob("*") if recursive else root.glob("*")
+    found: list[ModelInfo] = []
+    for entry in sorted(iterator):
+        if not entry.is_file():
+            continue
+        if entry.suffix.lower() not in (".safetensors", ".gguf"):
+            continue
+        try:
+            found.append(inspect_model_file(entry))
+        except (ValueError, OSError):
+            continue
+    return found

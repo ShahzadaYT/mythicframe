@@ -9,17 +9,24 @@ SUPPORTED_NODES = frozenset(
     {
         "CheckpointLoaderSimple",
         "UNETLoader",
+        "WanVideoModelLoader",
         "VAELoader",
         "CLIPLoader",
         "DualCLIPLoader",
         "LoraLoader",
         "LoraLoaderModelOnly",
         "CLIPTextEncode",
+        "LTXVConditioning",
+        "LTXVScheduler",
+        "ModelSamplingSD3",
+        "FluxGuidance",
         "EmptyLatentImage",
         "EmptySD3LatentImage",
         "EmptyHunyuanLatentVideo",
         "EmptyLTXVLatentVideo",
         "LoadImage",
+        "VHS_LoadVideo",
+        "LoadAudio",
         "KSampler",
         "KSamplerAdvanced",
         "BasicGuider",
@@ -27,6 +34,7 @@ SUPPORTED_NODES = frozenset(
         "CFGGuider",
         "VAEDecode",
         "VAEDecodeTiled",
+        "RIFE VFI",
         "SaveImage",
         "SaveVideo",
         "CreateVideo",
@@ -47,8 +55,10 @@ class MythicRecipe:
     width: int = 832
     height: int = 480
     frames: int = 121
+    fps: int = 24
     steps: int = 20
     cfg: float = 4.0
+    guidance: float | None = None
     seed: int = 42
     sampler: str | None = None
     native_compatible: bool = True
@@ -69,7 +79,6 @@ def compile_comfy_workflow(workflow: dict) -> MythicRecipe:
     if not isinstance(workflow, dict) or not workflow:
         raise ValueError("Workflow must be a non-empty JSON object keyed by node id")
 
-    # Reject UI-export format (has top-level "nodes" list instead of API node map)
     if "nodes" in workflow and isinstance(workflow["nodes"], list):
         raise ValueError(
             "Expected ComfyUI API-format workflow (keyed by node id), not UI graph export format"
@@ -93,8 +102,8 @@ def compile_comfy_workflow(workflow: dict) -> MythicRecipe:
         if class_type not in SUPPORTED_NODES:
             unsupported.add(class_type)
 
-        if class_type in ("CheckpointLoaderSimple", "UNETLoader"):
-            name = inputs.get("ckpt_name") or inputs.get("unet_name")
+        if class_type in ("CheckpointLoaderSimple", "UNETLoader", "WanVideoModelLoader"):
+            name = inputs.get("ckpt_name") or inputs.get("unet_name") or inputs.get("model")
             if isinstance(name, str) and name:
                 recipe.model = name
 
@@ -108,6 +117,10 @@ def compile_comfy_workflow(workflow: dict) -> MythicRecipe:
             text = inputs.get("text")
             if isinstance(text, str) and text.strip():
                 prompts.append(text.strip())
+
+        elif class_type == "FluxGuidance":
+            if isinstance(inputs.get("guidance"), (int, float)):
+                recipe.guidance = float(inputs["guidance"])
 
         elif class_type in ("EmptyLatentImage", "EmptySD3LatentImage"):
             if isinstance(inputs.get("width"), (int, float)):
@@ -124,8 +137,11 @@ def compile_comfy_workflow(workflow: dict) -> MythicRecipe:
             if isinstance(inputs.get("length"), (int, float)):
                 recipe.frames = int(inputs["length"])
 
-        elif class_type in ("SaveVideo", "CreateVideo", "VHS_VideoCombine"):
+        elif class_type in ("SaveVideo", "CreateVideo", "VHS_VideoCombine", "VHS_LoadVideo", "RIFE VFI"):
             has_video = True
+            fps_val = inputs.get("frame_rate") or inputs.get("fps")
+            if isinstance(fps_val, (int, float)) and fps_val > 0:
+                recipe.fps = int(round(fps_val))
 
         elif class_type == "LoadImage":
             has_load_image = True

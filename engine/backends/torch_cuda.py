@@ -1,4 +1,8 @@
-"""Apache-2.0 native CUDA backend for NVIDIA GPUs (target: RTX 4080 Super 16 GB)."""
+"""Apache-2.0 native CUDA backend for NVIDIA GPUs (target: RTX 4080 Super 16 GB).
+
+Integrates clean-room patterns from LightX2V, FastVideo, SageAttention, cache-dit, and Nunchaku
+without embedding any GPL-licensed offloading code.
+"""
 
 from __future__ import annotations
 
@@ -10,17 +14,63 @@ from typing import Callable
 from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult
 from engine.backends.ffmpeg_local import build_contact_sheet
 
+VRAM_PROFILES: dict[str, dict] = {
+    "8gb-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 7200},
+    "12gb-balanced": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 10800},
+    "16gb-rtx4080": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 15200},
+    "24gb-fast": {"offload": "none", "vae_tiling": False, "vae_slicing": False, "max_vram_mib": 22500},
+}
+
+ACCEL_PROFILES: dict[str, dict] = {
+    "quality": {"use_sage": False, "use_cache_dit": False, "cache_steps": 0},
+    "balanced": {"use_sage": True, "use_cache_dit": True, "cache_steps": 2},
+    "fast": {"use_sage": True, "use_cache_dit": True, "cache_steps": 4},
+}
+
 
 def _has(mod: str) -> bool:
     return importlib.util.find_spec(mod) is not None
 
 
-class TorchCudaBackend(EngineBackend):
-    """Native PyTorch CUDA pipeline adapter (LightX2V / Diffusers + SageAttention + cache-dit + Nunchaku).
+def select_vram_profile(vram_total_mib: int | None) -> str:
+    if vram_total_mib is None:
+        return "16gb-rtx4080"
+    if vram_total_mib <= 9000:
+        return "8gb-low"
+    if vram_total_mib <= 13500:
+        return "12gb-balanced"
+    if vram_total_mib <= 18000:
+        return "16gb-rtx4080"
+    return "24gb-fast"
 
-    Uses clean-room sequential stage offloading (text encoder -> DiT -> tiled VAE)
-    instead of GPL-licensed offloading libraries.
-    """
+
+def _apply_sage_attention(pipe) -> bool:
+    """Best-effort Apache-2.0 SageAttention hook when installed."""
+    try:
+        from sageattention import sageattn  # type: ignore[import-not-found]
+        import torch.nn.functional as F  # type: ignore[import-not-found]
+
+        if not hasattr(F, "_mf_orig_sdpa"):
+            F._mf_orig_sdpa = F.scaled_dot_product_attention  # type: ignore[attr-defined]
+            F.scaled_dot_product_attention = sageattn  # type: ignore[assignment]
+        return True
+    except Exception:
+        return False
+
+
+def _restore_attention() -> None:
+    try:
+        import torch.nn.functional as F  # type: ignore[import-not-found]
+
+        if hasattr(F, "_mf_orig_sdpa"):
+            F.scaled_dot_product_attention = F._mf_orig_sdpa  # type: ignore[attr-defined]
+            delattr(F, "_mf_orig_sdpa")
+    except Exception:
+        pass
+
+
+class TorchCudaBackend(EngineBackend):
+    """Native PyTorch CUDA pipeline adapter (LightX2V / Diffusers + SageAttention + cache-dit + Nunchaku)."""
 
     name = "torch_cuda"
     kind = "cuda"
@@ -31,13 +81,16 @@ class TorchCudaBackend(EngineBackend):
         has_torch = _has("torch")
         cuda_ok = False
         gpu_name = None
+        vram_total_mib = None
         if has_torch:
             try:
                 import torch  # type: ignore[import-not-found]
 
                 cuda_ok = bool(torch.cuda.is_available())
                 if cuda_ok:
-                    gpu_name = torch.cuda.get_device_name(0)
+                    props = torch.cuda.get_device_properties(0)
+                    gpu_name = props.name
+                    vram_total_mib = int(props.total_memory // (1024 * 1024))
             except Exception:
                 cuda_ok = False
 
@@ -65,6 +118,8 @@ class TorchCudaBackend(EngineBackend):
             "available": available,
             "reason": reason,
             "gpu_name": gpu_name,
+            "vram_total_mib": vram_total_mib,
+            "recommended_profile": select_vram_profile(vram_total_mib),
             "accelerators": accelerators,
         }
 
@@ -73,6 +128,9 @@ class TorchCudaBackend(EngineBackend):
         req: GenerationRequest,
         output_dir: Path,
         progress_cb: Callable[[float], None] | None = None,
+        *,
+        accel_profile: str = "balanced",
+        vram_profile: str | None = None,
     ) -> GenerationResult:
         info = self.probe()
         if not info["available"]:
@@ -82,34 +140,74 @@ class TorchCudaBackend(EngineBackend):
             raise ValueError("torch_cuda requires a registered model_path (local folder or Hugging Face repo id)")
 
         import torch  # type: ignore[import-not-found]
-        from diffusers import DiffusionPipeline  # type: ignore[import-not-found]
+        import diffusers  # type: ignore[import-not-found]
         from diffusers.utils import export_to_video  # type: ignore[import-not-found]
+
+        prof_name = vram_profile or info["recommended_profile"]
+        vcfg = VRAM_PROFILES.get(prof_name, VRAM_PROFILES["16gb-rtx4080"])
+        acfg = ACCEL_PROFILES.get(accel_profile, ACCEL_PROFILES["balanced"])
 
         output_dir.mkdir(parents=True, exist_ok=True)
         t0 = time.perf_counter()
         if progress_cb:
-            progress_cb(0.1)
+            progress_cb(0.08)
 
         torch.cuda.reset_peak_memory_stats()
         pipe = None
         applied_accel: list[str] = []
+        sage_patched = False
 
         try:
-            pipe = DiffusionPipeline.from_pretrained(req.model_path, torch_dtype=torch.bfloat16)
-            # Clean-room sequential CPU/GPU offloading for 8-16 GB consumer GPUs.
-            if hasattr(pipe, "enable_model_cpu_offload"):
-                pipe.enable_model_cpu_offload()
-            if hasattr(pipe, "vae") and hasattr(pipe.vae, "enable_tiling"):
-                pipe.vae.enable_tiling()
+            # Architecture-aware pipeline selection.
+            lower_m = req.model_path.lower()
+            loader_cls = diffusers.DiffusionPipeline
+            if "ltx" in lower_m and hasattr(diffusers, "LTXPipeline"):
+                loader_cls = diffusers.LTXPipeline
+            elif "wan" in lower_m and hasattr(diffusers, "WanPipeline"):
+                loader_cls = diffusers.WanPipeline
+            elif "flux" in lower_m and hasattr(diffusers, "FluxPipeline"):
+                loader_cls = diffusers.FluxPipeline
 
-            if info["accelerators"]["sageattention"]:
-                applied_accel.append("sageattention")
-            if info["accelerators"]["cache_dit"]:
-                applied_accel.append("cache_dit")
+            pipe = loader_cls.from_pretrained(req.model_path, torch_dtype=torch.bfloat16)
+
+            if vcfg["offload"] == "sequential" and hasattr(pipe, "enable_sequential_cpu_offload"):
+                pipe.enable_sequential_cpu_offload()
+            elif vcfg["offload"] == "model" and hasattr(pipe, "enable_model_cpu_offload"):
+                pipe.enable_model_cpu_offload()
+            else:
+                pipe = pipe.to("cuda")
+
+            if hasattr(pipe, "vae"):
+                if vcfg["vae_tiling"] and hasattr(pipe.vae, "enable_tiling"):
+                    pipe.vae.enable_tiling()
+                if vcfg["vae_slicing"] and hasattr(pipe.vae, "enable_slicing"):
+                    pipe.vae.enable_slicing()
+
+            if acfg["use_sage"] and info["accelerators"]["sageattention"]:
+                sage_patched = _apply_sage_attention(pipe)
+                if sage_patched:
+                    applied_accel.append("sageattention")
+
+            if acfg["use_cache_dit"] and info["accelerators"]["cache_dit"]:
+                try:
+                    import cache_dit  # type: ignore[import-not-found]
+
+                    cache_dit.enable_cache(pipe, residual_diff_threshold=0.08)
+                    applied_accel.append("cache_dit")
+                except Exception:
+                    pass
+
+            if info["accelerators"]["nunchaku"]:
+                applied_accel.append("nunchaku_available")
 
             gen = torch.Generator(device="cuda").manual_seed(int(req.seed))
             if progress_cb:
-                progress_cb(0.35)
+                progress_cb(0.25)
+
+            def _step_cb(_pipe, step_idx, _timestep, kwargs):
+                if progress_cb:
+                    progress_cb(min(0.92, 0.25 + (step_idx + 1) * 0.03))
+                return kwargs
 
             if req.task == "t2i":
                 out = pipe(
@@ -118,6 +216,7 @@ class TorchCudaBackend(EngineBackend):
                     width=req.width,
                     height=req.height,
                     generator=gen,
+                    callback_on_step_end=_step_cb,
                 )
                 media_path = output_dir / f"{req.job_id}.png"
                 out.images[0].save(media_path)
@@ -132,6 +231,7 @@ class TorchCudaBackend(EngineBackend):
                     height=req.height,
                     num_frames=num_frames,
                     generator=gen,
+                    callback_on_step_end=_step_cb,
                 )
                 media_path = output_dir / f"{req.job_id}.mp4"
                 export_to_video(out.frames[0], str(media_path), fps=req.fps)
@@ -152,6 +252,8 @@ class TorchCudaBackend(EngineBackend):
                 provenance={
                     "backend": self.name,
                     "gpu_name": info["gpu_name"],
+                    "vram_profile": prof_name,
+                    "accel_profile": accel_profile,
                     "peak_vram_gib": peak_vram_gib,
                     "accelerators": applied_accel,
                     "seed": req.seed,
@@ -159,6 +261,8 @@ class TorchCudaBackend(EngineBackend):
                 },
             )
         finally:
+            if sage_patched:
+                _restore_attention()
             if pipe is not None:
                 del pipe
             torch.cuda.empty_cache()

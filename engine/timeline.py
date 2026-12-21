@@ -1,4 +1,4 @@
-"""Native timeline mastering: cuts, crossfades, color looks, -14 LUFS loudness, and FCPXML 1.9."""
+"""Native timeline mastering: cuts, crossfades, color looks, background music mix, -14 LUFS, and FCPXML 1.9."""
 
 from __future__ import annotations
 
@@ -72,6 +72,8 @@ def render_project_cut(
     transition_sec: float = 0.35,
     look: str = "none",
     normalize_lufs: bool = False,
+    music_path: str | None = None,
+    music_volume: float = 0.22,
 ) -> dict:
     """Assemble approved video takes into a mastered H.264/AAC MP4 plus FCPXML 1.9."""
     if not approved_takes:
@@ -87,12 +89,19 @@ def render_project_cut(
 
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
-    # Normalize every input to identical timebase/pix_fmt/audio rate so concat & xfade never fail.
     cmd: list[str] = [ffmpeg, "-y"]
     durations: list[float] = []
     for take in approved_takes:
         cmd.extend(["-i", str(Path(take["media_path"]).resolve())])
         durations.append(max(0.5, float(take.get("duration_sec") or 2.0)))
+
+    music_file: Path | None = None
+    if music_path:
+        cand = Path(music_path).resolve()
+        if not cand.is_file():
+            raise FileNotFoundError(f"Music file not found: {music_path}")
+        music_file = cand
+        cmd.extend(["-stream_loop", "-1", "-i", str(music_file)])
 
     n = len(approved_takes)
     filters: list[str] = []
@@ -132,6 +141,15 @@ def render_project_cut(
     if look_expr:
         filters.append(f"[{out_v}]{look_expr}[vout]")
         out_v = "vout"
+
+    if music_file is not None:
+        m_idx = n
+        vol = max(0.0, min(float(music_volume), 1.5))
+        filters.append(
+            f"[{m_idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{total_dur:.3f},volume={vol:.2f}[bgm]"
+        )
+        filters.append(f"[{out_a}][bgm]amix=inputs=2:duration=first:dropout_transition=2[amixed]")
+        out_a = "amixed"
 
     if normalize_lufs:
         filters.append(f"[{out_a}]loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
@@ -178,5 +196,6 @@ def render_project_cut(
             "transition_sec": round(float(transition_sec), 3),
             "look": look,
             "normalize_lufs": bool(normalize_lufs),
+            "music_mixed": music_file is not None,
         },
     }
