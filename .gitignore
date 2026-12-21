@@ -35,5 +35,6 @@ build/
 Thumbs.db
 *.log
 
-# Compiled desktop wrapper binary (rebuild with desktop/build_exe.ps1)
+# Compiled desktop wrapper binary (track MythicFrame.exe release launcher)
 *.exe
+!MythicFrame.exe
