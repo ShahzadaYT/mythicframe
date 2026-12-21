@@ -293,6 +293,40 @@ class StudioDB:
                     prompt TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS creator_profiles (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    niche TEXT NOT NULL DEFAULT 'Lifestyle / Travel',
+                    age INTEGER NOT NULL DEFAULT 25,
+                    city TEXT NOT NULL DEFAULT '',
+                    personality TEXT NOT NULL DEFAULT '',
+                    interests TEXT NOT NULL DEFAULT '',
+                    look_json TEXT NOT NULL DEFAULT '{}',
+                    wardrobe_json TEXT NOT NULL DEFAULT '[]',
+                    rooms_json TEXT NOT NULL DEFAULT '[]',
+                    persona_id TEXT,
+                    ref_sheet_media TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS creator_calendar (
+                    id TEXT PRIMARY KEY,
+                    profile_id TEXT NOT NULL REFERENCES creator_profiles(id) ON DELETE CASCADE,
+                    day_num INTEGER NOT NULL DEFAULT 0,
+                    format TEXT NOT NULL DEFAULT '4:5 Feed',
+                    hook TEXT NOT NULL DEFAULT '',
+                    scene TEXT NOT NULL DEFAULT '',
+                    wardrobe TEXT NOT NULL DEFAULT '',
+                    location TEXT NOT NULL DEFAULT '',
+                    caption TEXT NOT NULL DEFAULT '',
+                    prompt TEXT NOT NULL DEFAULT '',
+                    shot_id TEXT,
+                    job_id TEXT,
+                    media_path TEXT,
+                    kept INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -1295,3 +1329,196 @@ class StudioDB:
             with self._lock, self._conn:
                 self._conn.execute(f"UPDATE drama_episodes SET {', '.join(updates)} WHERE id = ?", values)
         return self.get_drama_episode(episode_id)
+
+    # --- AI Creator / Instagram Realistic Studio ---
+
+    def _decode_creator_row(self, row: sqlite3.Row | None) -> dict | None:
+        if not row:
+            return None
+        d = dict(row)
+        for key, target, default in (
+            ("look_json", "look", {}),
+            ("wardrobe_json", "wardrobe", []),
+            ("rooms_json", "rooms", []),
+        ):
+            try:
+                d[target] = json.loads(d.get(key) or json.dumps(default))
+            except json.JSONDecodeError:
+                d[target] = default
+        return d
+
+    def create_creator_profile(
+        self,
+        name: str,
+        *,
+        niche: str = "Lifestyle / Travel",
+        age: int = 25,
+        city: str = "",
+        personality: str = "",
+        interests: str = "",
+        look: dict | None = None,
+        wardrobe: list[str] | None = None,
+        rooms: list[str] | None = None,
+        persona_id: str | None = None,
+        ref_sheet_media: str | None = None,
+    ) -> dict:
+        pid = _new_id("crp")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO creator_profiles (
+                    id, name, niche, age, city, personality, interests,
+                    look_json, wardrobe_json, rooms_json, persona_id, ref_sheet_media, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    name.strip() or "Creator",
+                    niche.strip(),
+                    int(age),
+                    city.strip(),
+                    personality.strip(),
+                    interests.strip(),
+                    json.dumps(look or {}),
+                    json.dumps(wardrobe or []),
+                    json.dumps(rooms or []),
+                    persona_id,
+                    ref_sheet_media,
+                    ts,
+                ),
+            )
+            row = self._conn.execute("SELECT * FROM creator_profiles WHERE id = ?", (pid,)).fetchone()
+        return self._decode_creator_row(row) or {}
+
+    def list_creator_profiles(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT p.*,
+                    (SELECT COUNT(*) FROM creator_calendar c WHERE c.profile_id = p.id) AS item_count
+                FROM creator_profiles p
+                ORDER BY p.created_at DESC
+                """
+            ).fetchall()
+        return [self._decode_creator_row(r) for r in rows if r]
+
+    def get_creator_profile(self, profile_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM creator_profiles WHERE id = ?", (profile_id,)).fetchone()
+        out = self._decode_creator_row(row)
+        if not out:
+            return None
+        out["items"] = self.list_creator_calendar(profile_id)
+        return out
+
+    def update_creator_profile(self, profile_id: str, **fields: object) -> dict | None:
+        allowed_raw = {"name", "niche", "age", "city", "personality", "interests", "persona_id", "ref_sheet_media"}
+        updates: list[str] = []
+        values: list[object] = []
+        for k, v in fields.items():
+            if k in allowed_raw:
+                updates.append(f"{k} = ?")
+                values.append(v)
+            elif k in ("look", "wardrobe", "rooms"):
+                updates.append(f"{k}_json = ?")
+                values.append(json.dumps(v))
+        if updates:
+            values.append(profile_id)
+            with self._lock, self._conn:
+                self._conn.execute(f"UPDATE creator_profiles SET {', '.join(updates)} WHERE id = ?", values)
+        return self.get_creator_profile(profile_id)
+
+    def add_creator_shot_item(
+        self,
+        profile_id: str,
+        *,
+        day_num: int = 0,
+        fmt: str = "4:5 Feed",
+        hook: str = "",
+        scene: str = "",
+        wardrobe: str = "",
+        location: str = "",
+        caption: str = "",
+        prompt: str = "",
+        shot_id: str | None = None,
+        job_id: str | None = None,
+    ) -> dict:
+        iid = _new_id("cri")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO creator_calendar (
+                    id, profile_id, day_num, format, hook, scene, wardrobe, location,
+                    caption, prompt, shot_id, job_id, kept, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                """,
+                (iid, profile_id, int(day_num), fmt, hook, scene, wardrobe, location, caption, prompt, shot_id, job_id, ts),
+            )
+            row = self._conn.execute("SELECT * FROM creator_calendar WHERE id = ?", (iid,)).fetchone()
+        d = dict(row)
+        d["kept"] = bool(d.get("kept"))
+        return d
+
+    def save_creator_calendar(self, profile_id: str, entries: list[dict]) -> list[dict]:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM creator_calendar WHERE profile_id = ? AND day_num > 0", (profile_id,))
+        saved = []
+        for e in entries:
+            saved.append(
+                self.add_creator_shot_item(
+                    profile_id,
+                    day_num=int(e.get("day_num", 1)),
+                    fmt=str(e.get("format", "4:5 Feed")),
+                    hook=str(e.get("hook", "")),
+                    scene=str(e.get("scene", "")),
+                    wardrobe=str(e.get("wardrobe", "")),
+                    location=str(e.get("location", "")),
+                    caption=str(e.get("caption", "")),
+                    prompt=str(e.get("prompt", "")),
+                )
+            )
+        return saved
+
+    def list_creator_calendar(self, profile_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM creator_calendar WHERE profile_id = ? ORDER BY day_num ASC, created_at DESC",
+                (profile_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["kept"] = bool(d.get("kept"))
+            out.append(d)
+        return out
+
+    def set_creator_item_kept(self, item_id: str, kept: bool) -> dict | None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE creator_calendar SET kept = ? WHERE id = ?", (1 if kept else 0, item_id))
+            row = self._conn.execute("SELECT * FROM creator_calendar WHERE id = ?", (item_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["kept"] = bool(d.get("kept"))
+        return d
+
+    def get_creator_item(self, item_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM creator_calendar WHERE id = ?", (item_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["kept"] = bool(d.get("kept"))
+        return d
+
+    def bind_creator_item_job(self, item_id: str, shot_id: str, job_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE creator_calendar SET shot_id = ?, job_id = ? WHERE id = ?", (shot_id, job_id, item_id))
+
+    def sync_creator_item_media(self, job_id: str, media_path: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE creator_calendar SET media_path = ? WHERE job_id = ?", (media_path, job_id))

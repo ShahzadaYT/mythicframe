@@ -52,6 +52,9 @@ function switchView(viewName) {
   if (viewName === "drama" && typeof refreshDramaSeries === "function") {
     refreshDramaSeries().catch(console.error);
   }
+  if (viewName === "creator" && typeof refreshCreatorProfiles === "function") {
+    refreshCreatorProfiles().catch(console.error);
+  }
 }
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -2156,6 +2159,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initCharacterSwap();
   initPipelineUI();
   initShortDrama();
+  initPromptOptimizer();
+  initCreatorStudio();
 });
 
 // --- Unified Model Pipeline & Component Stacks ---
@@ -2615,4 +2620,332 @@ async function initShortDrama() {
   }
 
   refreshDramaSeries().catch(() => {});
+}
+
+// --- Model-Aware Prompt Optimizer (OpenH3 Context-IR / LTX / Wan / FLUX) ---
+function initPromptOptimizer() {
+  const btn = document.getElementById("video-compile-prompt-btn");
+  const preview = document.getElementById("video-compiled-preview");
+  const textEl = document.getElementById("video-compiled-text");
+  const famEl = document.getElementById("video-compiled-family");
+  const applyBtn = document.getElementById("video-apply-compiled-btn");
+  if (!btn || !preview || !textEl) return;
+
+  btn.onclick = async () => {
+    const story = document.getElementById("quick-prompt-input").value.trim();
+    if (!story) {
+      showToast("Write a short story or @tag prompt first", "error");
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const res = await api("/api/prompts/compile", {
+        method: "POST",
+        body: JSON.stringify({
+          story,
+          model: document.getElementById("video-model").value || "auto",
+          task: document.getElementById("video-mode").value === "i2v" ? "i2v" : "t2v",
+          duration_sec: Number(document.getElementById("quick-duration").value || 5),
+          style: document.getElementById("quick-style").value || "",
+        }),
+      });
+      famEl.textContent = `${res.family} · ${res.notes}`;
+      textEl.textContent = res.compiled_prompt;
+      preview.classList.remove("hidden");
+      showToast(`Compiled for ${res.family}`, "ok");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  if (applyBtn) {
+    applyBtn.onclick = () => {
+      const inp = document.getElementById("quick-prompt-input");
+      inp.value = textEl.textContent || inp.value;
+      document.getElementById("prompt-char-count").textContent = `${inp.value.length} chars`;
+      showToast("Applied compiled prompt", "ok");
+    };
+  }
+}
+
+// --- Standalone AI Creator / Instagram Realistic Studio ---
+let activeCreatorId = null;
+let creatorPollTimer = null;
+
+function setCreatorSubtab(tab) {
+  document.querySelectorAll("#creator-subtab-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.ctab === tab));
+  ["identity", "studio", "calendar"].forEach((t) => {
+    const el = document.getElementById(`creator-tab-${t}`);
+    if (el) el.classList.toggle("hidden", t !== tab);
+  });
+}
+
+async function refreshCreatorProfiles() {
+  const sel = document.getElementById("creator-profile-select");
+  if (!sel) return;
+  const { profiles } = await api("/api/creator/profiles");
+  sel.innerHTML =
+    `<option value="">Select creator…</option>` +
+    (profiles || []).map((p) => `<option value="${p.id}">${p.name} · ${p.niche}</option>`).join("");
+  if (activeCreatorId && (profiles || []).some((p) => p.id === activeCreatorId)) {
+    sel.value = activeCreatorId;
+    await loadCreatorProfile(activeCreatorId);
+  } else if ((profiles || []).length) {
+    activeCreatorId = profiles[0].id;
+    sel.value = activeCreatorId;
+    await loadCreatorProfile(activeCreatorId);
+  }
+}
+
+async function loadCreatorProfile(profileId) {
+  activeCreatorId = profileId;
+  const prof = await api(`/api/creator/profiles/${profileId}`);
+  const items = prof.items || [];
+
+  // Gallery (day_num === 0)
+  const gallery = document.getElementById("creator-gallery-grid");
+  const studioItems = items.filter((it) => !it.day_num || it.day_num === 0);
+  if (gallery) {
+    gallery.innerHTML = "";
+    if (!studioItems.length) {
+      gallery.innerHTML = `<div class="muted tiny">No shots yet. Pick a pack above and click Generate Multi-Shot Pack.</div>`;
+    } else {
+      for (const it of studioItems) {
+        const card = document.createElement("div");
+        card.className = `ds-card ${it.kept ? "" : "dropped"}`;
+        const media = it.media_url
+          ? `<img src="${it.media_url}" alt="${it.hook}" />`
+          : `<div class="step-thumb"><span class="spinner"></span></div>`;
+        card.innerHTML = `${media}<div class="ds-body"><div class="row-between"><strong class="tiny">${it.hook || it.format}</strong><span class="badge-status ${it.kept ? "status-done" : "status-failed"}">${it.kept ? "keep" : "drop"}</span></div><div class="ds-caption">${it.caption}</div></div>`;
+        const img = card.querySelector("img");
+        if (img) img.onclick = () => openLightbox(it.media_url);
+        const actions = document.createElement("div");
+        actions.className = "row-gap";
+        const toggle = document.createElement("button");
+        toggle.type = "button";
+        toggle.className = "btn-secondary btn-sm";
+        toggle.textContent = it.kept ? "Drop" : "Keep";
+        toggle.onclick = async () => {
+          await api(`/api/creator/items/${it.id}/keep`, { method: "POST", body: JSON.stringify({ kept: !it.kept }) });
+          await loadCreatorProfile(profileId);
+        };
+        actions.appendChild(toggle);
+        if (it.media_url) {
+          const reelBtn = document.createElement("button");
+          reelBtn.type = "button";
+          reelBtn.className = "btn-secondary btn-sm";
+          reelBtn.textContent = "Reel →";
+          reelBtn.onclick = () => {
+            setStartFrame(it.media_url, it.scene || `Handheld 9:16 smartphone video of ${prof.name}`);
+            switchView("quick");
+            showToast("Loaded into Video Studio (i2v)", "info");
+          };
+          actions.appendChild(reelBtn);
+        }
+        card.querySelector(".ds-body").appendChild(actions);
+        gallery.appendChild(card);
+      }
+    }
+  }
+
+  // 30-day calendar (day_num > 0)
+  const calGrid = document.getElementById("creator-calendar-grid");
+  const calItems = items.filter((it) => it.day_num > 0);
+  if (calGrid) {
+    calGrid.innerHTML = "";
+    if (!calItems.length) {
+      calGrid.innerHTML = `<div class="muted tiny">Click Write First 30 Days to generate a story-driven monthly plan.</div>`;
+    } else {
+      for (const it of calItems) {
+        const card = document.createElement("div");
+        card.className = "cal-card";
+        card.innerHTML =
+          `<div class="row-between"><strong class="tiny">Day ${it.day_num}</strong><span class="badge-status">${it.format}</span></div>` +
+          `<div class="tiny">${it.hook}</div>` +
+          `<div class="ds-caption">${it.caption}</div>`;
+        const row = document.createElement("div");
+        row.className = "row-gap";
+        const qBtn = document.createElement("button");
+        qBtn.type = "button";
+        qBtn.className = "btn-secondary btn-sm";
+        qBtn.textContent = it.media_url ? "Re-render" : "Queue Shot";
+        qBtn.onclick = async () => {
+          await api(`/api/creator/items/${it.id}/queue`, { method: "POST", body: "{}" });
+          showToast(`Queued Day ${it.day_num}`, "info");
+          pollCreatorProfile(profileId);
+        };
+        const cpBtn = document.createElement("button");
+        cpBtn.type = "button";
+        cpBtn.className = "btn-secondary btn-sm";
+        cpBtn.textContent = "Copy";
+        cpBtn.onclick = () => {
+          navigator.clipboard?.writeText(it.caption || "").catch(() => {});
+          showToast("Caption copied", "ok");
+        };
+        row.appendChild(qBtn);
+        row.appendChild(cpBtn);
+        card.appendChild(row);
+        calGrid.appendChild(card);
+      }
+    }
+  }
+}
+
+function pollCreatorProfile(profileId) {
+  if (creatorPollTimer) clearInterval(creatorPollTimer);
+  let tries = 0;
+  creatorPollTimer = setInterval(async () => {
+    tries += 1;
+    await loadCreatorProfile(profileId);
+    const { jobs } = await api("/api/jobs");
+    const active = jobs.some((j) => j.state === "queued" || j.state === "running");
+    if (!active || tries > 60) {
+      clearInterval(creatorPollTimer);
+      creatorPollTimer = null;
+      const st = document.getElementById("creator-pack-status");
+      if (st) st.textContent = active ? "Rendering…" : "All shots ready";
+      if (!active) showToast("Instagram pack ready", "ok");
+    }
+  }, 500);
+}
+
+async function initCreatorStudio() {
+  document.querySelectorAll("#creator-subtab-pills .seg").forEach((b) => {
+    b.onclick = () => setCreatorSubtab(b.dataset.ctab);
+  });
+
+  try {
+    const meta = await api("/api/creator/meta");
+    const fill = (id, items, valFn, lblFn) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.innerHTML = items.map((x) => `<option value="${valFn(x)}">${lblFn(x)}</option>`).join("");
+    };
+    fill("creator-niche", meta.niches, (x) => x, (x) => x);
+    fill("creator-format", meta.formats, (x) => x.id, (x) => x.label);
+    fill("creator-pack", meta.packs, (x) => x.id, (x) => x.label);
+    fill("creator-camera", ["", ...meta.cameras], (x) => x, (x) => x || "Auto (Pack default)");
+    fill("creator-lighting", ["", ...meta.lighting], (x) => x, (x) => x || "Auto (Pack default)");
+    fill("creator-expression", ["", ...meta.expressions], (x) => x, (x) => x || "Auto (Pack default)");
+    fill("creator-studio-room", ["", ...meta.rooms], (x) => x, (x) => x || "Creator default room");
+  } catch {
+    // ignore
+  }
+
+  const sel = document.getElementById("creator-profile-select");
+  if (sel) sel.onchange = () => { if (sel.value) loadCreatorProfile(sel.value).catch(console.error); };
+
+  const randBtn = document.getElementById("creator-randomize-btn");
+  if (randBtn) {
+    randBtn.onclick = async () => {
+      const niche = document.getElementById("creator-niche").value;
+      const r = await api("/api/creator/randomize", { method: "POST", body: JSON.stringify({ niche }) });
+      document.getElementById("creator-name").value = r.name;
+      document.getElementById("creator-age").value = String(r.age);
+      document.getElementById("creator-city").value = r.city;
+      document.getElementById("creator-personality").value = r.personality;
+      document.getElementById("creator-interests").value = r.interests;
+      document.getElementById("creator-hair").value = r.look.hair;
+      document.getElementById("creator-eyes").value = r.look.eyes;
+      document.getElementById("creator-skin").value = r.look.skin;
+      document.getElementById("creator-marks").value = r.look.marks;
+      document.getElementById("creator-wardrobe").value = r.wardrobe.join(", ");
+      document.getElementById("creator-rooms").value = r.rooms.join(", ");
+      showToast(`Randomized ${r.name} (${r.niche})`, "info");
+    };
+  }
+
+  const saveBtn = document.getElementById("creator-save-btn");
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const name = document.getElementById("creator-name").value.trim() || "Maya";
+      const prof = await api("/api/creator/profiles", {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          niche: document.getElementById("creator-niche").value,
+          age: Number(document.getElementById("creator-age").value || 25),
+          city: document.getElementById("creator-city").value.trim(),
+          personality: document.getElementById("creator-personality").value.trim(),
+          interests: document.getElementById("creator-interests").value.trim(),
+          look: {
+            hair: document.getElementById("creator-hair").value.trim(),
+            eyes: document.getElementById("creator-eyes").value.trim(),
+            skin: document.getElementById("creator-skin").value.trim(),
+            marks: document.getElementById("creator-marks").value.trim(),
+          },
+          wardrobe: document.getElementById("creator-wardrobe").value.split(",").map((s) => s.trim()).filter(Boolean),
+          rooms: document.getElementById("creator-rooms").value.split(",").map((s) => s.trim()).filter(Boolean),
+        }),
+      });
+      activeCreatorId = prof.id;
+      await refreshCreatorProfiles();
+      setCreatorSubtab("studio");
+      showToast(`Created creator ${prof.name}`, "ok");
+    };
+  }
+
+  const genBtn = document.getElementById("creator-generate-pack-btn");
+  if (genBtn) {
+    genBtn.onclick = async () => {
+      if (!activeCreatorId) {
+        showToast("Create or select a creator profile first", "error");
+        return;
+      }
+      const res = await api(`/api/creator/profiles/${activeCreatorId}/generate-pack`, {
+        method: "POST",
+        body: JSON.stringify({
+          pack_id: document.getElementById("creator-pack").value,
+          fmt_id: document.getElementById("creator-format").value,
+          camera: document.getElementById("creator-camera").value,
+          lighting: document.getElementById("creator-lighting").value,
+          expression: document.getElementById("creator-expression").value,
+          location: document.getElementById("creator-studio-room").value,
+        }),
+      });
+      document.getElementById("creator-pack-status").textContent = `Queued ${res.queued_count} shots…`;
+      showToast(`Queued ${res.queued_count} Instagram shots`, "info");
+      pollCreatorProfile(activeCreatorId);
+    };
+  }
+
+  const calBtn = document.getElementById("creator-calendar-btn");
+  if (calBtn) {
+    calBtn.onclick = async () => {
+      if (!activeCreatorId) {
+        showToast("Create or select a creator profile first", "error");
+        return;
+      }
+      const pace = document.getElementById("creator-pace").value;
+      const res = await api(`/api/creator/profiles/${activeCreatorId}/calendar`, {
+        method: "POST",
+        body: JSON.stringify({ pace }),
+      });
+      await loadCreatorProfile(activeCreatorId);
+      showToast(`Generated ${res.count}-day content calendar`, "ok");
+    };
+  }
+
+  const expBtn = document.getElementById("creator-export-btn");
+  if (expBtn) {
+    expBtn.onclick = async () => {
+      if (!activeCreatorId) {
+        showToast("Create or select a creator profile first", "error");
+        return;
+      }
+      try {
+        const res = await api(`/api/creator/profiles/${activeCreatorId}/export`, { method: "POST", body: "{}" });
+        const box = document.getElementById("creator-export-box");
+        box.innerHTML = `Exported <strong>${res.slide_count} slide(s)</strong> (${Math.round(res.bytes / 1024)} KB) — <a href="${res.zip_url}" download>Download Carousel .zip</a>`;
+        box.classList.remove("hidden");
+        showToast("Carousel .zip ready", "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  }
+
+  refreshCreatorProfiles().catch(() => {});
 }

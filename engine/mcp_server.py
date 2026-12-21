@@ -405,6 +405,35 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["episode_id"],
         },
     },
+    {
+        "name": "compile_model_prompt",
+        "description": "Compile plain story prose with @tags into OpenH3 Context-IR, LTX, Wan, or FLUX format.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "story": {"type": "string"},
+                "model": {"type": "string"},
+                "task": {"type": "string"},
+                "duration_sec": {"type": "number"},
+                "dialogue": {"type": "string"},
+                "audio_cue": {"type": "string"},
+            },
+            "required": ["story"],
+        },
+    },
+    {
+        "name": "generate_instagram_pack",
+        "description": "Queue a multi-shot photorealistic Instagram pack (4:5, 1:1, or 9:16) for a Creator profile.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string"},
+                "pack_id": {"type": "string", "enum": ["daily-trio", "carousel-4", "lifestyle-6", "lora-12"]},
+                "fmt_id": {"type": "string", "enum": ["feed-4x5", "square-1x1", "story-9x16"]},
+            },
+            "required": ["profile_id"],
+        },
+    },
 ]
 
 

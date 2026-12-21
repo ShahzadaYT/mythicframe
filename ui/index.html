@@ -30,7 +30,7 @@
         <span id="gate-label">gate: …</span>
       </button>
       <span class="status-pill" id="vram-pill">gpu lock: free</span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 36 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 38 tools</button>
     </div>
 
     <div id="global-progress" class="global-progress hidden" aria-hidden="true">
@@ -59,6 +59,10 @@
         <button class="nav-btn" data-view="drama" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="10" y1="18" x2="14" y2="18"/><polygon points="10 8 15 11 10 14 10 8" fill="currentColor" stroke="none"/></svg>
           <span>Short Drama</span>
+        </button>
+        <button class="nav-btn" data-view="creator" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>
+          <span>AI Creator</span>
         </button>
         <button class="nav-btn" data-view="drop" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -262,9 +266,19 @@
             <div class="dock-group">
               <div class="dock-label-row">
                 <label for="quick-prompt-input" class="dock-label">Prompt</label>
-                <span class="muted tiny" id="prompt-char-count">0 chars</span>
+                <div class="row-gap">
+                  <button type="button" class="btn-link" id="video-compile-prompt-btn" title="Compile story + @tags into H3 Context-IR, LTX, Wan, or FLUX format">Optimize (H3-IR / Model)</button>
+                  <span class="muted tiny" id="prompt-char-count">0 chars</span>
+                </div>
               </div>
-              <textarea id="quick-prompt-input" rows="4" placeholder="Describe camera motion, subject, lighting, and atmosphere…"></textarea>
+              <textarea id="quick-prompt-input" rows="4" placeholder="Write plain story prose with @tags (e.g. @maya walks into @cafe)…"></textarea>
+              <div id="video-compiled-preview" class="compiled-preview hidden">
+                <div class="row-between" style="margin-bottom:4px">
+                  <span class="muted tiny mono" id="video-compiled-family">minimax-h3</span>
+                  <button type="button" class="btn-link" id="video-apply-compiled-btn">Apply to Prompt</button>
+                </div>
+                <pre class="code-box mono" id="video-compiled-text" style="max-height:140px;overflow-y:auto"></pre>
+              </div>
             </div>
 
             <div class="dock-group">
@@ -945,6 +959,98 @@
         </div>
       </section>
 
+      <!-- View 0e: Standalone AI Creator / Instagram Realistic Studio -->
+      <section class="view hidden" id="view-creator">
+        <div class="page-head">
+          <div>
+            <h1>AI Creator Studio</h1>
+            <p class="subtitle">Zero-prompt realistic Instagram persona builder, multi-shot carousel packs (4:5 / 1:1 / 9:16), and 30-day content calendar.</p>
+          </div>
+          <div class="segmented" id="creator-subtab-pills">
+            <button type="button" class="seg active" data-ctab="identity">1. Identity &amp; World</button>
+            <button type="button" class="seg" data-ctab="studio">2. Instagram Studio</button>
+            <button type="button" class="seg" data-ctab="calendar">3. 30-Day Calendar</button>
+          </div>
+        </div>
+
+        <!-- Sub-tab 1: Identity & World -->
+        <div id="creator-tab-identity" class="card">
+          <div class="row-between" style="margin-bottom:10px">
+            <h3>Persona Profile &amp; Persistent World</h3>
+            <div class="row-gap">
+              <select id="creator-profile-select" style="width:200px"><option value="">Select creator…</option></select>
+              <button type="button" id="creator-randomize-btn" class="btn-secondary btn-sm">Randomize Story</button>
+            </div>
+          </div>
+          <div class="creator-form-grid">
+            <input id="creator-name" type="text" placeholder="Name (e.g. Maya)" />
+            <select id="creator-niche"></select>
+            <input id="creator-age" type="number" min="18" max="65" value="25" placeholder="Age" />
+            <input id="creator-city" type="text" placeholder="City (e.g. Austin, TX)" />
+            <input id="creator-personality" type="text" placeholder="Personality (warm, witty…)" />
+            <input id="creator-interests" type="text" placeholder="Interests (coffee, morning runs…)" />
+          </div>
+          <div class="creator-form-grid" style="margin-top:8px">
+            <input id="creator-hair" type="text" placeholder="Hair (wavy chestnut hair…)" />
+            <input id="creator-eyes" type="text" placeholder="Eyes (hazel green eyes…)" />
+            <input id="creator-skin" type="text" placeholder="Skin tone &amp; texture" />
+            <input id="creator-marks" type="text" placeholder="Signature mark (light freckles…)" />
+            <input id="creator-wardrobe" type="text" placeholder="Closet outfits (comma-separated)" />
+            <input id="creator-rooms" type="text" placeholder="Persistent rooms (comma-separated)" />
+          </div>
+          <div class="row-between" style="margin-top:10px">
+            <span class="muted tiny">Explicit clothing &amp; <code>no logos and no lettering</code> are appended automatically on every render.</span>
+            <button type="button" id="creator-save-btn" class="btn-primary btn-sm">Create Creator Profile</button>
+          </div>
+        </div>
+
+        <!-- Sub-tab 2: No-Prompt Multi-Shot Instagram Studio -->
+        <div id="creator-tab-studio" class="hidden" style="display:flex;flex-direction:column;gap:14px">
+          <div class="card">
+            <div class="row-between" style="margin-bottom:8px">
+              <h3>No-Prompt Multi-Shot Controls</h3>
+              <button type="button" id="creator-export-btn" class="btn-secondary btn-sm">Export Carousel .zip</button>
+            </div>
+            <div class="creator-form-grid">
+              <div class="dock-group"><label class="dock-label" for="creator-format">Format</label><select id="creator-format"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-pack">Multi-Shot Pack</label><select id="creator-pack"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-camera">Camera Style</label><select id="creator-camera"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-lighting">Lighting</label><select id="creator-lighting"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-expression">Expression</label><select id="creator-expression"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-studio-room">Room / Location</label><select id="creator-studio-room"></select></div>
+            </div>
+            <div class="row-between" style="margin-top:10px">
+              <span id="creator-pack-status" class="muted tiny mono">Ready</span>
+              <button type="button" id="creator-generate-pack-btn" class="btn-primary btn-sm">Generate Multi-Shot Pack</button>
+            </div>
+          </div>
+          <div id="creator-export-box" class="result-box hidden"></div>
+          <div class="card">
+            <h3>Generated Shots (Keep / Drop QC)</h3>
+            <div id="creator-gallery-grid" class="dataset-grid"></div>
+          </div>
+        </div>
+
+        <!-- Sub-tab 3: 30-Day Story Content Calendar -->
+        <div id="creator-tab-calendar" class="card hidden">
+          <div class="row-between" style="margin-bottom:10px">
+            <div>
+              <h3>30-Day Story Content Calendar</h3>
+              <span class="muted tiny">Auto-plans cohesive Feed, Carousel, Story, and 9:16 Reel posts with captions.</span>
+            </div>
+            <div class="row-gap">
+              <select id="creator-pace" style="width:150px">
+                <option value="steady">Steady (Warm-up)</option>
+                <option value="balanced">Balanced</option>
+                <option value="max-growth">Max Growth</option>
+              </select>
+              <button type="button" id="creator-calendar-btn" class="btn-primary btn-sm">Write First 30 Days</button>
+            </div>
+          </div>
+          <div id="creator-calendar-grid" class="calendar-grid"></div>
+        </div>
+      </section>
+
       <!-- View 1: Drop & Models -->
       <section class="view hidden" id="view-drop">
         <div class="page-head">
@@ -1192,7 +1298,7 @@
         <div class="page-head">
           <div>
             <h1>Agents &amp; MCP</h1>
-            <p class="subtitle">Connect cloud or local AI agents to the exact same 36 token-lean tools with automatic GPU lock handoff.</p>
+            <p class="subtitle">Connect cloud or local AI agents to the exact same 38 token-lean tools with automatic GPU lock handoff.</p>
           </div>
         </div>
 

@@ -48,7 +48,7 @@ class TestShortDramaStudio(unittest.TestCase):
             self.assertIn("KAI: I had no choice.", text)
 
     def test_rest_and_mcp_drama_e2e(self) -> None:
-        self.assertEqual(len(TOOLS), 36)
+        self.assertEqual(len(TOOLS), 38)
         names = {t["name"] for t in TOOLS}
         self.assertIn("create_drama_episode", names)
         self.assertIn("export_drama_episode", names)

@@ -59,6 +59,15 @@ from engine.drama import (
     export_drama_episode,
     plan_drama_beats,
 )
+from engine.creator import (
+    INSTAGRAM_FORMATS,
+    build_instagram_shot_prompts,
+    export_carousel_zip,
+    generate_30_day_calendar,
+    get_creator_meta,
+    randomize_creator_story,
+)
+from engine.prompt_compiler import compile_model_prompt, refine_with_local_llm
 from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import render_project_cut
@@ -168,6 +177,164 @@ class MythicStudio:
         out["cut_url"] = self._media_url(cut.get("cut_path"))
         out["fcpxml_url"] = self._media_url(cut.get("fcpxml_path"))
         return out
+
+    def _decorate_creator_profile(self, prof: dict) -> dict:
+        out = dict(prof)
+        out["ref_sheet_url"] = self._media_url(prof.get("ref_sheet_media"))
+        items_out = []
+        for it in prof.get("items", []):
+            io = dict(it)
+            io["media_url"] = self._media_url(it.get("media_path"))
+            items_out.append(io)
+        if "items" in prof:
+            out["items"] = items_out
+        return out
+
+    def compile_prompt_for_model(
+        self,
+        story: str,
+        *,
+        model: str = "auto",
+        task: str = "t2v",
+        duration_sec: float = 5.0,
+        dialogue: str = "",
+        audio_cue: str = "",
+        camera: str = "",
+        lighting: str = "",
+        style: str = "",
+        use_local_llm: bool = False,
+        llm_endpoint: str | None = None,
+        llm_model: str | None = None,
+    ) -> dict[str, Any]:
+        compiled = compile_model_prompt(
+            story,
+            model=model,
+            task=task,
+            duration_sec=duration_sec,
+            dialogue=dialogue,
+            audio_cue=audio_cue,
+            camera=camera,
+            lighting=lighting,
+            style=style,
+        )
+        if use_local_llm:
+            kwargs: dict[str, Any] = {}
+            if llm_endpoint:
+                kwargs["endpoint"] = llm_endpoint
+            if llm_model:
+                kwargs["model_name"] = llm_model
+            compiled = refine_with_local_llm(compiled, story, **kwargs)
+        return compiled
+
+    def generate_creator_pack(
+        self,
+        profile_id: str,
+        *,
+        pack_id: str = "carousel-4",
+        fmt_id: str = "feed-4x5",
+        camera: str = "",
+        location: str = "",
+        wardrobe: str = "",
+        lighting: str = "",
+        expression: str = "",
+        model_name: str | None = None,
+        steps: int = 12,
+    ) -> dict[str, Any]:
+        prof = self.db.get_creator_profile(profile_id)
+        if not prof:
+            raise KeyError(f"Creator profile not found: {profile_id}")
+        fmt = INSTAGRAM_FORMATS.get(fmt_id) or INSTAGRAM_FORMATS["feed-4x5"]
+        prompts = build_instagram_shot_prompts(
+            prof,
+            pack_id=pack_id,
+            camera=camera,
+            location=location,
+            wardrobe=wardrobe,
+            lighting=lighting,
+            expression=expression,
+        )
+        proj = self.db.get_or_create_project(f"IG · {prof['name']}", "Instagram AI Realistic Creator")
+        items = []
+        for idx, p in enumerate(prompts):
+            shot = self.db.add_shot(
+                proj["id"],
+                f"{prof['name']} · {p['label']}",
+                p["prompt"],
+                task="t2i",
+                duration_sec=0.0,
+                width=fmt["width"],
+                height=fmt["height"],
+                seed=500 + idx * 19,
+                model_name=model_name,
+            )
+            self.db.update_shot(shot["id"], steps=int(steps))
+            job = self.enqueue_shot(shot["id"], "auto")
+            item = self.db.add_creator_shot_item(
+                profile_id,
+                day_num=0,
+                fmt=fmt["label"],
+                hook=p["label"],
+                scene=p["reel_motion_prompt"],
+                wardrobe=wardrobe or (prof.get("wardrobe") or [""])[0],
+                location=location or (prof.get("rooms") or [""])[0],
+                caption=p["caption"],
+                prompt=p["prompt"],
+                shot_id=shot["id"],
+                job_id=job["id"],
+            )
+            items.append(item)
+        return {"profile_id": profile_id, "queued_count": len(items), "items": items}
+
+    def generate_creator_month(self, profile_id: str, *, pace: str = "steady") -> dict[str, Any]:
+        prof = self.db.get_creator_profile(profile_id)
+        if not prof:
+            raise KeyError(f"Creator profile not found: {profile_id}")
+        entries = generate_30_day_calendar(prof, pace=pace)
+        saved = self.db.save_creator_calendar(profile_id, entries)
+        return {"profile_id": profile_id, "count": len(saved), "items": saved}
+
+    def queue_creator_calendar_day(
+        self,
+        item_id: str,
+        *,
+        fmt_id: str = "feed-4x5",
+        model_name: str | None = None,
+        steps: int = 12,
+    ) -> dict[str, Any]:
+        item = self.db.get_creator_item(item_id)
+        if not item:
+            raise KeyError(f"Creator calendar item not found: {item_id}")
+        prof = self.db.get_creator_profile(item["profile_id"])
+        if not prof:
+            raise KeyError(f"Creator profile not found: {item['profile_id']}")
+        fmt = INSTAGRAM_FORMATS.get(fmt_id) or (
+            INSTAGRAM_FORMATS["story-9x16"] if "9:16" in item.get("format", "") else INSTAGRAM_FORMATS["feed-4x5"]
+        )
+        proj = self.db.get_or_create_project(f"IG · {prof['name']}", "Instagram AI Realistic Creator")
+        shot = self.db.add_shot(
+            proj["id"],
+            f"{prof['name']} · Day {item['day_num']}",
+            item["prompt"],
+            task="t2i",
+            duration_sec=0.0,
+            width=fmt["width"],
+            height=fmt["height"],
+            seed=900 + int(item["day_num"]) * 13,
+            model_name=model_name,
+        )
+        self.db.update_shot(shot["id"], steps=int(steps))
+        job = self.enqueue_shot(shot["id"], "auto")
+        self.db.bind_creator_item_job(item_id, shot["id"], job["id"])
+        return {"item_id": item_id, "shot_id": shot["id"], "job_id": job["id"]}
+
+    def export_creator_carousel(self, profile_id: str) -> dict[str, Any]:
+        prof = self.db.get_creator_profile(profile_id)
+        if not prof:
+            raise KeyError(f"Creator profile not found: {profile_id}")
+        out_zip = self.config.media_dir / "creator" / f"{profile_id}_carousel.zip"
+        res = export_carousel_zip(prof["name"], prof.get("items", []), out_zip)
+        res["zip_url"] = self._media_url(res["zip_path"])
+        return res
 
     def _decorate_episode(self, ep: dict) -> dict:
         out = dict(ep)
@@ -981,6 +1148,7 @@ class MythicStudio:
                 provenance=provenance,
             )
             self.db.sync_dataset_item_media(job_id, str(res.media_path))
+            self.db.sync_creator_item_media(job_id, str(res.media_path))
             hook = self._persona_hooks.pop(job_id, None)
             if hook:
                 p_id, p_field = hook
@@ -1213,6 +1381,24 @@ class MythicStudio:
                 "output_fcpxml_url": ep["output_fcpxml_url"],
                 "captions_burned": res["export"]["captions_burned"],
             }
+        if name == "compile_model_prompt":
+            return self.compile_prompt_for_model(
+                str(args["story"]),
+                model=str(args.get("model", "auto")),
+                task=str(args.get("task", "t2v")),
+                duration_sec=float(args.get("duration_sec", 5.0)),
+                dialogue=str(args.get("dialogue", "")),
+                audio_cue=str(args.get("audio_cue", "")),
+                camera=str(args.get("camera", "")),
+                lighting=str(args.get("lighting", "")),
+            )
+        if name == "generate_instagram_pack":
+            res = self.generate_creator_pack(
+                str(args["profile_id"]),
+                pack_id=str(args.get("pack_id", "carousel-4")),
+                fmt_id=str(args.get("fmt_id", "feed-4x5")),
+            )
+            return {"profile_id": res["profile_id"], "queued_count": res["queued_count"]}
         raise ValueError(f"Unknown MCP tool: {name}")
 
 
@@ -1289,6 +1475,20 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 return
             if p == "/api/drama/meta":
                 self._send_json(200, {"voice_profiles": VOICE_PROFILES, "sample_script": SAMPLE_THRILLER_SCRIPT})
+                return
+            if p == "/api/creator/meta":
+                self._send_json(200, get_creator_meta())
+                return
+            if p == "/api/creator/profiles":
+                self._send_json(200, {"profiles": [studio._decorate_creator_profile(x) for x in studio.db.list_creator_profiles()]})
+                return
+            if p.startswith("/api/creator/profiles/"):
+                cid = p.split("/")[4]
+                prof = studio.db.get_creator_profile(cid)
+                if not prof:
+                    self._send_json(404, {"error": "Creator profile not found"})
+                    return
+                self._send_json(200, studio._decorate_creator_profile(prof))
                 return
             if p == "/api/drama/series":
                 self._send_json(200, {"series": studio.db.list_drama_series()})
@@ -1540,6 +1740,91 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     )
                     self._send_json(201, ser)
                     return
+
+                if p == "/api/prompts/compile":
+                    res = studio.compile_prompt_for_model(
+                        str(body.get("story", "")),
+                        model=str(body.get("model", "auto")),
+                        task=str(body.get("task", "t2v")),
+                        duration_sec=float(body.get("duration_sec", 5.0)),
+                        dialogue=str(body.get("dialogue", "")),
+                        audio_cue=str(body.get("audio_cue", "")),
+                        camera=str(body.get("camera", "")),
+                        lighting=str(body.get("lighting", "")),
+                        style=str(body.get("style", "")),
+                        use_local_llm=bool(body.get("use_local_llm", False)),
+                        llm_endpoint=body.get("llm_endpoint") or None,
+                        llm_model=body.get("llm_model") or None,
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if p == "/api/creator/randomize":
+                    self._send_json(200, randomize_creator_story(str(body.get("niche", "Lifestyle / Travel"))))
+                    return
+
+                if p == "/api/creator/profiles":
+                    prof = studio.db.create_creator_profile(
+                        str(body.get("name", "Maya")),
+                        niche=str(body.get("niche", "Lifestyle / Travel")),
+                        age=int(body.get("age", 25)),
+                        city=str(body.get("city", "")),
+                        personality=str(body.get("personality", "")),
+                        interests=str(body.get("interests", "")),
+                        look=body.get("look") if isinstance(body.get("look"), dict) else {},
+                        wardrobe=body.get("wardrobe") if isinstance(body.get("wardrobe"), list) else [],
+                        rooms=body.get("rooms") if isinstance(body.get("rooms"), list) else [],
+                    )
+                    self._send_json(201, studio._decorate_creator_profile(prof))
+                    return
+
+                if p.startswith("/api/creator/profiles/"):
+                    parts = p.split("/")
+                    cid = parts[4]
+                    action = parts[5] if len(parts) > 5 else ""
+                    if action == "generate-pack":
+                        res = studio.generate_creator_pack(
+                            cid,
+                            pack_id=str(body.get("pack_id", "carousel-4")),
+                            fmt_id=str(body.get("fmt_id", "feed-4x5")),
+                            camera=str(body.get("camera", "")),
+                            location=str(body.get("location", "")),
+                            wardrobe=str(body.get("wardrobe", "")),
+                            lighting=str(body.get("lighting", "")),
+                            expression=str(body.get("expression", "")),
+                            model_name=body.get("model_name") or None,
+                            steps=int(body.get("steps", 12)),
+                        )
+                        self._send_json(202, res)
+                        return
+                    if action == "calendar":
+                        res = studio.generate_creator_month(cid, pace=str(body.get("pace", "steady")))
+                        self._send_json(201, res)
+                        return
+                    if action == "export":
+                        self._send_json(200, studio.export_creator_carousel(cid))
+                        return
+
+                if p.startswith("/api/creator/items/"):
+                    parts = p.split("/")
+                    iid = parts[4]
+                    action = parts[5] if len(parts) > 5 else ""
+                    if action == "queue":
+                        res = studio.queue_creator_calendar_day(
+                            iid,
+                            fmt_id=str(body.get("fmt_id", "feed-4x5")),
+                            model_name=body.get("model_name") or None,
+                            steps=int(body.get("steps", 12)),
+                        )
+                        self._send_json(202, res)
+                        return
+                    if action == "keep":
+                        updated = studio.db.set_creator_item_kept(iid, bool(body.get("kept", True)))
+                        if not updated:
+                            self._send_json(404, {"error": "Creator item not found"})
+                            return
+                        self._send_json(200, updated)
+                        return
 
                 if p.startswith("/api/drama/series/"):
                     parts = p.split("/")
