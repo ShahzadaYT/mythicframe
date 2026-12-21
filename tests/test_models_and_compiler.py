@@ -84,7 +84,13 @@ class TestModelsAndCompiler(unittest.TestCase):
             p.write_bytes(hdr + kv + b"\x00" * 16)
 
             _write_fake_safetensors(root / "flux_dev.safetensors", {"double_blocks.0.w": {}})
-            found = scan_models_folder(root, recursive=True)
+            # Pruned directories must be skipped.
+            ignored = root / "node_modules"
+            ignored.mkdir()
+            _write_fake_safetensors(ignored / "skip_me.safetensors", {"double_blocks.0.w": {}})
+
+            # Quoted Windows Explorer "Copy as path" format should work cleanly.
+            found = scan_models_folder(f'"{root}"', recursive=True)
             self.assertEqual(len(found), 2)
             gg = next(m for m in found if m.format == "gguf")
             self.assertEqual(gg.architecture, "ltx")

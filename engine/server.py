@@ -9,6 +9,8 @@ import json
 import mimetypes
 from pathlib import Path
 import queue
+import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -108,16 +110,36 @@ class MythicStudio:
         return proj
 
     def import_model_path(self, raw_path: str) -> dict:
-        candidate = Path(raw_path)
+        cleaned = str(raw_path).strip()
+        if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ('"', "'"):
+            cleaned = cleaned[1:-1].strip()
+        candidate = Path(cleaned)
         if not candidate.is_absolute():
-            candidate = safe_resolve_path(self.config.models_dir, raw_path)
+            candidate = safe_resolve_path(self.config.models_dir, cleaned)
         info = inspect_model_file(candidate)
         return self.db.upsert_model(info.to_dict())
 
     def scan_models_folder(self, raw_path: str, *, recursive: bool = True) -> dict:
         infos = scan_models_folder(raw_path, recursive=recursive)
         registered = [self.db.upsert_model(i.to_dict()) for i in infos]
-        return {"scanned_count": len(registered), "models": registered}
+        return {"scanned_count": len(registered), "models": registered, "path": str(raw_path).strip()}
+
+    def pick_folder_dialog(self) -> dict:
+        code = (
+            "import tkinter as tk; from tkinter import filedialog; "
+            "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
+            "print(filedialog.askdirectory(title='Select Models Folder') or '')"
+        )
+        res = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(res.stderr.strip() or "Folder picker unavailable")
+        picked = res.stdout.strip()
+        return {"path": picked, "cancelled": not bool(picked)}
 
     def apply_template(self, project_id: str, template_id: str) -> dict:
         if not self.db.get_project(project_id):
@@ -723,6 +745,11 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self._send_json(200, res)
                     return
 
+                if p == "/api/dialog/pick-folder":
+                    res = studio.pick_folder_dialog()
+                    self._send_json(200, res)
+                    return
+
                 if p == "/api/recipes":
                     rcp = studio.db.save_recipe(
                         str(body.get("name", "Untitled Preset")),
@@ -847,7 +874,7 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     return
 
                 self._send_json(404, {"error": f"Unknown endpoint: {p}"})
-            except (KeyError, ValueError, FileNotFoundError) as exc:
+            except (KeyError, ValueError, FileNotFoundError, NotADirectoryError, PermissionError) as exc:
                 self._send_json(400, {"error": str(exc)})
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})

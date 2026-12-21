@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 
@@ -251,9 +252,21 @@ def inspect_gguf(path: Path) -> ModelInfo:
     )
 
 
+_PRUNE_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mythicframe", ".next"})
+
+
+def _clean_user_path(raw: str | Path) -> Path:
+    """Strip surrounding whitespace/quotes (from Explorer 'Copy as path') and expand env/~."""
+    text = str(raw).strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in ('"', "'"):
+        text = text[1:-1].strip()
+    text = os.path.expandvars(os.path.expanduser(text))
+    return Path(text)
+
+
 def inspect_model_file(path: str | Path) -> ModelInfo:
     """Auto-detect model format by extension and return metadata."""
-    p = Path(path)
+    p = _clean_user_path(path)
     if not p.is_file():
         raise FileNotFoundError(f"Model file not found: {p}")
     ext = p.suffix.lower()
@@ -266,16 +279,30 @@ def inspect_model_file(path: str | Path) -> ModelInfo:
 
 def scan_models_folder(folder_path: str | Path, *, recursive: bool = True) -> list[ModelInfo]:
     """Recursively scan any local/ComfyUI models folder header-only (InvokeAI pattern)."""
-    root = Path(folder_path)
+    root = _clean_user_path(folder_path)
+    if not str(root) or str(root) == ".":
+        raise ValueError("Please provide a folder path to scan.")
+    if root.is_file():
+        if root.suffix.lower() in (".safetensors", ".gguf"):
+            return [inspect_model_file(root)]
+        raise ValueError(f"Expected a folder or .safetensors/.gguf file, got: {root}")
     if not root.is_dir():
         raise NotADirectoryError(f"Model folder not found: {root}")
-    iterator = root.rglob("*") if recursive else root.glob("*")
+
+    candidates: list[Path] = []
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _e: None):
+            dirnames[:] = sorted(d for d in dirnames if d not in _PRUNE_DIRS)
+            for fname in sorted(filenames):
+                if fname.lower().endswith((".safetensors", ".gguf")):
+                    candidates.append(Path(dirpath) / fname)
+    else:
+        for entry in sorted(root.iterdir()):
+            if entry.is_file() and entry.suffix.lower() in (".safetensors", ".gguf"):
+                candidates.append(entry)
+
     found: list[ModelInfo] = []
-    for entry in sorted(iterator):
-        if not entry.is_file():
-            continue
-        if entry.suffix.lower() not in (".safetensors", ".gguf"):
-            continue
+    for entry in candidates:
         try:
             found.append(inspect_model_file(entry))
         except (ValueError, OSError):

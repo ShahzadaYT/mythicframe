@@ -402,6 +402,8 @@
           </div>
           <div class="drop-title">Drop a ComfyUI API <code>.json</code> workflow here</div>
           <div class="muted">We compile nodes into a clean, engine-neutral recipe — zero ComfyUI server needed.</div>
+          <input type="file" id="workflow-file-input" accept=".json" class="hidden" />
+          <button id="choose-workflow-btn" type="button" class="btn-secondary btn-sm" style="margin-top:6px">Choose .json File</button>
         </div>
 
         <div id="compiled-card" class="card hidden">
@@ -422,8 +424,10 @@
             <p class="muted tiny">Recursively reads <code>.safetensors</code> and <code>.gguf</code> headers without copying weights.</p>
             <div class="inline-form">
               <input id="model-folder-input" type="text" placeholder="D:\Models or Y:\AI\models" />
+              <button id="browse-folder-btn" type="button" class="btn-secondary">Browse…</button>
               <button id="scan-folder-btn" type="button" class="btn-secondary">Scan Folder</button>
             </div>
+            <div id="scan-folder-status" class="muted tiny hidden" style="margin:-6px 0 12px"></div>
             <h3>Scan Single Model File</h3>
             <div class="inline-form">
               <input id="model-path-input" type="text" placeholder="Path to .safetensors or .gguf" />
@@ -508,8 +512,12 @@
             <input id="shot-title-input" type="text" placeholder="Shot title" />
             <input id="shot-prompt-input" type="text" placeholder="Describe camera, subject, and motion…" />
             <input id="shot-dur-input" type="number" step="0.5" min="0.5" max="15" value="2" aria-label="Duration seconds" />
-            <button id="add-shot-btn" type="button" class="btn-secondary">Add Shot</button>
+            <div class="item-actions">
+              <button id="preview-prompt-btn" type="button" class="btn-secondary">Preview Prompt</button>
+              <button id="add-shot-btn" type="button" class="btn-secondary">Add Shot</button>
+            </div>
           </div>
+          <div id="prompt-preview-box" class="result-box hidden" style="margin-bottom:12px"></div>
           <div id="shots-list" class="list-compact"></div>
         </div>
 
@@ -565,6 +573,17 @@
                 <button type="button" class="look-btn" data-look="warm_film"><span class="look-dot look-warm"></span>Warm</button>
               </div>
               <input type="hidden" id="cut-look" value="none" />
+            </div>
+            <div class="dock-group" style="margin-top:12px">
+              <label for="cut-music-path" class="dock-label">Background Music (Optional)</label>
+              <input id="cut-music-path" type="text" placeholder="Optional .wav / .mp3 path" />
+            </div>
+            <div class="dock-group" style="margin-top:8px">
+              <div class="dock-label-row">
+                <label for="cut-music-vol" class="dock-label">Music Volume</label>
+                <span class="muted tiny mono" id="cut-music-vol-label">22%</span>
+              </div>
+              <input id="cut-music-vol" type="range" min="0" max="1" step="0.02" value="0.22" style="padding:0;accent-color:var(--accent)" />
             </div>
             <label class="switch-row">
               <input id="cut-lufs" type="checkbox" checked />
@@ -634,6 +653,24 @@
       <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
     <img id="lightbox-img" src="" alt="Expanded QC sheet" />
+  </div>
+
+  <!-- Keyboard Shortcuts Modal (? key) -->
+  <div id="shortcuts-modal" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts">
+    <div class="card shortcuts-card">
+      <div class="row-between" style="margin-bottom:12px">
+        <h3>Keyboard Shortcuts</h3>
+        <button id="shortcuts-close" type="button" class="btn-icon" aria-label="Close shortcuts">
+          <svg class="ico-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="shortcut-list">
+        <div class="item-row"><span>Switch workspace tab</span><span class="mono shortcut-hint">1 – 7</span></div>
+        <div class="item-row"><span>Generate photo / video</span><span class="mono shortcut-hint">Ctrl + Enter</span></div>
+        <div class="item-row"><span>Toggle shortcuts overlay</span><span class="mono shortcut-hint">?</span></div>
+        <div class="item-row"><span>Close modal / lightbox</span><span class="mono shortcut-hint">Escape</span></div>
+      </div>
+    </div>
   </div>
 
   <script src="/app.js"></script>

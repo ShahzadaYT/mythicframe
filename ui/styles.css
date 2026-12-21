@@ -775,4 +775,9 @@ a { color: var(--accent); }
   background: var(--surface-2); border: 1px solid var(--border-strong); color: var(--text);
   display: flex; align-items: center; justify-content: center; cursor: pointer;
 }
+.shortcuts-card { width: min(440px, 92vw); }
+.shortcut-list { display: flex; flex-direction: column; gap: 8px; }
+.shot-edit-row { display: grid; grid-template-columns: 140px 1fr 72px auto; gap: 8px; width: 100%; margin-top: 8px; }
+@media (max-width: 760px) { .shot-edit-row { grid-template-columns: 1fr; } }
+.review-note-input { font-size: 12px; padding: 6px 9px; }
 .hidden { display: none !important; }

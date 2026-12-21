@@ -11,6 +11,7 @@ const ICO = {
   play: '<svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>',
   check: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
   x: '<svg class="ico-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+  edit: '<svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
 };
 
 function showToast(msg, kind = "info") {
@@ -196,7 +197,30 @@ document.getElementById("lightbox").onclick = (e) => {
   if (e.target.id === "lightbox") document.getElementById("lightbox").classList.add("hidden");
 };
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") document.getElementById("lightbox").classList.add("hidden");
+  if (e.key === "Escape") {
+    document.getElementById("lightbox").classList.add("hidden");
+    document.getElementById("shortcuts-modal").classList.add("hidden");
+    return;
+  }
+  const tag = (e.target?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  if (e.key === "?") {
+    document.getElementById("shortcuts-modal").classList.toggle("hidden");
+    return;
+  }
+  const views = ["quick", "photo", "drop", "bible", "shots", "takes", "cut"];
+  const idx = Number(e.key) - 1;
+  if (idx >= 0 && idx < views.length && e.key.length === 1) {
+    switchView(views[idx]);
+  }
+});
+document.getElementById("shortcuts-close").onclick = () =>
+  document.getElementById("shortcuts-modal").classList.add("hidden");
+document.getElementById("shortcuts-modal").onclick = (e) => {
+  if (e.target.id === "shortcuts-modal") document.getElementById("shortcuts-modal").classList.add("hidden");
+};
+document.getElementById("cut-music-vol").addEventListener("input", (e) => {
+  document.getElementById("cut-music-vol-label").textContent = `${Math.round(Number(e.target.value) * 100)}%`;
 });
 
 // Copy helpers
@@ -580,6 +604,44 @@ async function selectProject(id) {
       ).padStart(2, "0")}</span><div style="min-width:0"><strong>${s.title}</strong> <span class="muted">(${s.duration_sec}s · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.prompt}</div></div></div>`;
       const acts = document.createElement("div");
       acts.className = "item-actions";
+      const editBtn = document.createElement("button");
+      editBtn.className = "btn-icon";
+      editBtn.innerHTML = ICO.edit;
+      editBtn.title = "Edit shot";
+      editBtn.onclick = () => {
+        const existing = row.querySelector(".shot-edit-row");
+        if (existing) {
+          existing.remove();
+          return;
+        }
+        const form = document.createElement("div");
+        form.className = "shot-edit-row";
+        form.innerHTML = `<input class="ed-title" type="text" value="${String(s.title).replace(/"/g, "&quot;")}" /><input class="ed-prompt" type="text" value="${String(s.prompt).replace(/"/g, "&quot;")}" /><input class="ed-dur" type="number" step="0.5" min="0.5" max="15" value="${s.duration_sec}" />`;
+        const edActs = document.createElement("div");
+        edActs.className = "item-actions";
+        const saveBtn = document.createElement("button");
+        saveBtn.className = "btn-primary btn-sm";
+        saveBtn.textContent = "Save";
+        saveBtn.onclick = async () => {
+          await api(`/api/shots/${s.id}`, {
+            method: "PATCH",
+            body: JSON.stringify({
+              title: form.querySelector(".ed-title").value.trim(),
+              prompt: form.querySelector(".ed-prompt").value.trim(),
+              duration_sec: Number(form.querySelector(".ed-dur").value || s.duration_sec),
+            }),
+          });
+          showToast("Shot updated", "ok");
+          await selectProject(id);
+        };
+        const cancelBtn = document.createElement("button");
+        cancelBtn.className = "btn-secondary btn-sm";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.onclick = () => form.remove();
+        edActs.append(saveBtn, cancelBtn);
+        form.appendChild(edActs);
+        row.appendChild(form);
+      };
       const up = document.createElement("button");
       up.className = "btn-icon";
       up.innerHTML = ICO.up;
@@ -613,7 +675,7 @@ async function selectProject(id) {
         await selectProject(id);
         await refreshProjects();
       };
-      acts.append(up, dn, gen, del);
+      acts.append(editBtn, up, dn, gen, del);
       row.appendChild(acts);
       shotsEl.appendChild(row);
     });
@@ -677,19 +739,25 @@ async function selectProject(id) {
       prov.className = "muted tiny mono";
       prov.textContent = `${t.backend} · ${t.render_ms}ms${hash}`;
 
+      const noteInput = document.createElement("input");
+      noteInput.type = "text";
+      noteInput.className = "review-note-input";
+      noteInput.placeholder = "Review note…";
+      noteInput.value = t.note || "";
+
       const actions = document.createElement("div");
       actions.className = "take-actions";
       const okBtn = document.createElement("button");
       okBtn.className = "btn-approve";
       okBtn.innerHTML = `${ICO.check} Approve`;
-      okBtn.onclick = () => reviewTake(t.id, "approved");
+      okBtn.onclick = () => reviewTake(t.id, "approved", noteInput.value);
       const badBtn = document.createElement("button");
       badBtn.className = "btn-reject";
       badBtn.innerHTML = `${ICO.x} Reject`;
-      badBtn.onclick = () => reviewTake(t.id, "rejected");
+      badBtn.onclick = () => reviewTake(t.id, "rejected", noteInput.value);
       actions.append(okBtn, badBtn);
 
-      body.append(metaRow, prov, actions);
+      body.append(metaRow, prov, noteInput, actions);
       card.append(mediaWrap, body);
       takesEl.appendChild(card);
     }
@@ -732,8 +800,8 @@ async function transitionTask(taskId, state) {
   if (activeProjectId) await selectProject(activeProjectId);
 }
 
-async function reviewTake(takeId, status) {
-  await api(`/api/takes/${takeId}/review`, { method: "POST", body: JSON.stringify({ status }) });
+async function reviewTake(takeId, status, note = "") {
+  await api(`/api/takes/${takeId}/review`, { method: "POST", body: JSON.stringify({ status, note }) });
   const card = document.querySelector(`.take-card[data-take-id="${takeId}"]`);
   if (card) {
     const badge = card.querySelector(".take-status");
@@ -899,20 +967,75 @@ document.getElementById("save-compiled-recipe-btn").onclick = async () => {
   showToast(`Saved preset: ${label}`, "ok");
 };
 
-document.getElementById("scan-folder-btn").onclick = async () => {
-  const path = document.getElementById("model-folder-input").value.trim();
-  if (!path) return;
+async function runFolderScan(rawPath) {
+  const statusEl = document.getElementById("scan-folder-status");
+  const btn = document.getElementById("scan-folder-btn");
+  const cleaned = (rawPath || "").trim();
+  if (!cleaned) {
+    statusEl.textContent = "Enter a folder path or click Browse… to choose one.";
+    statusEl.className = "muted tiny";
+    return;
+  }
+  btn.disabled = true;
+  btn.textContent = "Scanning…";
+  statusEl.textContent = `Scanning ${cleaned}…`;
+  statusEl.className = "muted tiny";
   try {
     const res = await api("/api/models/scan-folder", {
       method: "POST",
-      body: JSON.stringify({ path, recursive: true }),
+      body: JSON.stringify({ path: cleaned, recursive: true }),
     });
     await refreshModels();
-    showToast(`Scanned ${res.scanned_count} model(s)`, "ok");
+    if (res.scanned_count > 0) {
+      statusEl.textContent = `Found and registered ${res.scanned_count} model(s) from ${cleaned}`;
+      statusEl.className = "tiny status-done";
+      showToast(`Found ${res.scanned_count} model(s)`, "ok");
+    } else {
+      statusEl.textContent = `No .safetensors or .gguf files found in ${cleaned}`;
+      statusEl.className = "tiny status-pending_review";
+      showToast("No model files found in that folder", "info");
+    }
+  } catch (err) {
+    statusEl.textContent = `Scan error: ${err.message}`;
+    statusEl.className = "tiny status-failed";
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Scan Folder";
+  }
+}
+
+document.getElementById("browse-folder-btn").onclick = async () => {
+  const btn = document.getElementById("browse-folder-btn");
+  btn.disabled = true;
+  try {
+    const res = await api("/api/dialog/pick-folder", { method: "POST", body: "{}" });
+    if (res.path) {
+      document.getElementById("model-folder-input").value = res.path;
+      await runFolderScan(res.path);
+    }
   } catch (err) {
     showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
   }
 };
+
+document.getElementById("scan-folder-btn").onclick = async () => {
+  const val = document.getElementById("model-folder-input").value.trim();
+  if (!val) {
+    document.getElementById("browse-folder-btn").click();
+    return;
+  }
+  await runFolderScan(val);
+};
+
+document.getElementById("model-folder-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("scan-folder-btn").click();
+});
+document.getElementById("model-path-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") document.getElementById("import-model-btn").click();
+});
 
 document.getElementById("import-model-btn").onclick = async () => {
   const path = document.getElementById("model-path-input").value.trim();
@@ -993,6 +1116,28 @@ document.getElementById("add-bible-btn").onclick = async () => {
   await selectProject(activeProjectId);
 };
 
+document.getElementById("preview-prompt-btn").onclick = async () => {
+  if (!activeProjectId) {
+    showToast("Create or select a project first", "error");
+    return;
+  }
+  const prompt = document.getElementById("shot-prompt-input").value.trim();
+  if (!prompt) {
+    showToast("Enter a shot prompt to preview", "error");
+    return;
+  }
+  const res = await api(`/api/projects/${activeProjectId}/preview-prompt`, {
+    method: "POST",
+    body: JSON.stringify({ prompt }),
+  });
+  showBox(
+    "prompt-preview-box",
+    `Compiled Prompt (#${res.prompt_hash}):\n${res.prompt}\n\nBible entries: ${
+      (res.entries_used || []).join(", ") || "none"
+    }`
+  );
+};
+
 document.getElementById("add-shot-btn").onclick = async () => {
   if (!activeProjectId) return;
   const title = document.getElementById("shot-title-input").value.trim() || "Shot";
@@ -1021,9 +1166,11 @@ document.getElementById("render-cut-btn").onclick = async () => {
   const transition = document.getElementById("cut-transition").value;
   const look = document.getElementById("cut-look").value;
   const normalize_lufs = document.getElementById("cut-lufs").checked;
+  const music_path = document.getElementById("cut-music-path").value.trim() || null;
+  const music_volume = Number(document.getElementById("cut-music-vol").value || 0.22);
   const res = await api(`/api/projects/${activeProjectId}/cut`, {
     method: "POST",
-    body: JSON.stringify({ transition, look, normalize_lufs }),
+    body: JSON.stringify({ transition, look, normalize_lufs, music_path, music_volume }),
   });
   const preview = document.getElementById("cut-preview");
   preview.innerHTML = `<video controls src="${res.cut_url}"></video><div class="row-between"><span class="muted tiny">${res.clip_count} clips · ${res.total_duration_sec}s</span><span class="item-actions"><a class="btn-secondary btn-sm" href="${res.cut_url}" target="_blank">Download MP4</a><a class="btn-secondary btn-sm" href="${res.fcpxml_url}" target="_blank">FCPXML 1.9</a></span></div>`;
@@ -1031,16 +1178,7 @@ document.getElementById("render-cut-btn").onclick = async () => {
   showToast("Master cut rendered", "ok");
 };
 
-const dropZone = document.getElementById("drop-zone");
-dropZone.addEventListener("dragover", (e) => {
-  e.preventDefault();
-  dropZone.classList.add("dragover");
-});
-dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
-dropZone.addEventListener("drop", async (e) => {
-  e.preventDefault();
-  dropZone.classList.remove("dragover");
-  const file = e.dataTransfer?.files?.[0];
+async function handleWorkflowFile(file) {
   if (!file) return;
   if (file.name.toLowerCase().endsWith(".json")) {
     try {
@@ -1057,6 +1195,24 @@ dropZone.addEventListener("drop", async (e) => {
   } else {
     showToast(`Paste full path for ${file.name} below to scan headers`, "info");
   }
+}
+
+document.getElementById("choose-workflow-btn").onclick = () =>
+  document.getElementById("workflow-file-input").click();
+document.getElementById("workflow-file-input").addEventListener("change", (e) => {
+  handleWorkflowFile(e.target.files?.[0]);
+});
+
+const dropZone = document.getElementById("drop-zone");
+dropZone.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  dropZone.classList.add("dragover");
+});
+dropZone.addEventListener("dragleave", () => dropZone.classList.remove("dragover"));
+dropZone.addEventListener("drop", async (e) => {
+  e.preventDefault();
+  dropZone.classList.remove("dragover");
+  await handleWorkflowFile(e.dataTransfer?.files?.[0]);
 });
 
 Promise.all([refreshHealth(), refreshModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
