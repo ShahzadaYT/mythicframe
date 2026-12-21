@@ -2,6 +2,7 @@ let activeProjectId = null;
 let currentGateMode = "report";
 let lastCompiledRecipe = null;
 let activePollTimer = null;
+let selectedStartFrame = null;
 
 const ICO = {
   up: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>',
@@ -87,6 +88,78 @@ document.querySelectorAll("#accel-pills .seg").forEach((btn) => {
   };
 });
 
+document.querySelectorAll("#video-mode-pills .seg").forEach((btn) => {
+  btn.onclick = () => {
+    setVideoMode(btn.dataset.mode);
+  };
+});
+
+function setVideoMode(mode) {
+  document.querySelectorAll("#video-mode-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  document.getElementById("video-mode").value = mode;
+  document.getElementById("start-frame-group").classList.toggle("hidden", mode !== "i2v");
+}
+
+function setStartFrame(url, promptHint = "") {
+  selectedStartFrame = url;
+  const chip = document.getElementById("start-frame-chip");
+  if (!url) {
+    chip.innerHTML = `<span class="muted tiny">Generate a photo in Photo Studio and click “Animate in Video Studio”.</span>`;
+    return;
+  }
+  chip.innerHTML = `<div style="display:flex;align-items:center;gap:8px;min-width:0"><img class="start-frame-thumb" src="${url}" alt="Start frame"/><span class="tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Start frame ready</span></div>`;
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "btn-icon danger";
+  clearBtn.innerHTML = ICO.x;
+  clearBtn.title = "Clear start frame";
+  clearBtn.onclick = () => setStartFrame(null);
+  chip.appendChild(clearBtn);
+  setVideoMode("i2v");
+  if (promptHint) {
+    const inp = document.getElementById("quick-prompt-input");
+    if (!inp.value.trim()) {
+      inp.value = promptHint;
+      document.getElementById("prompt-char-count").textContent = `${inp.value.length} chars`;
+    }
+  }
+}
+
+// Photo Studio controls
+document.querySelectorAll("#photo-style-cards .style-card").forEach((card) => {
+  card.onclick = () => {
+    document.querySelectorAll("#photo-style-cards .style-card").forEach((c) => c.classList.remove("active"));
+    card.classList.add("active");
+    document.getElementById("photo-style").value = card.dataset.style;
+  };
+});
+
+document.querySelectorAll("#photo-aspect-pills .seg").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("#photo-aspect-pills .seg").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("photo-aspect").value = btn.dataset.aspect;
+  };
+});
+
+document.querySelectorAll(".photo-starter").forEach((card) => {
+  card.onclick = () => {
+    const inp = document.getElementById("photo-prompt-input");
+    inp.value = card.dataset.sample || "";
+    document.getElementById("photo-char-count").textContent = `${inp.value.length} chars`;
+    inp.focus();
+  };
+});
+
+document.getElementById("photo-prompt-input").addEventListener("input", (e) => {
+  document.getElementById("photo-char-count").textContent = `${e.target.value.length} chars`;
+});
+document.getElementById("photo-prompt-input").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    document.getElementById("photo-create-btn").click();
+  }
+});
+
 document.querySelectorAll("#look-swatches .look-btn").forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll("#look-swatches .look-btn").forEach((b) => b.classList.remove("active"));
@@ -95,7 +168,7 @@ document.querySelectorAll("#look-swatches .look-btn").forEach((btn) => {
   };
 });
 
-document.querySelectorAll(".starter-card").forEach((card) => {
+document.querySelectorAll(".starter-card:not(.photo-starter)").forEach((card) => {
   card.onclick = () => {
     const inp = document.getElementById("quick-prompt-input");
     inp.value = card.dataset.sample || "";
@@ -218,10 +291,17 @@ async function refreshRecipes() {
   }
   const sel = document.getElementById("quick-recipe");
   const prev = sel.value;
-  sel.innerHTML =
+  const optsHtml =
     `<option value="">Default Engine</option>` +
     recipes.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
+  sel.innerHTML = optsHtml;
   if (recipes.some((r) => r.id === prev)) sel.value = prev;
+  const psel = document.getElementById("photo-recipe");
+  if (psel) {
+    const pprev = psel.value;
+    psel.innerHTML = optsHtml;
+    if (recipes.some((r) => r.id === pprev)) psel.value = pprev;
+  }
 }
 
 function showCompiledRecipe(recipe, label = "Compiled workflow") {
@@ -358,16 +438,56 @@ async function refreshJobs() {
   }
 }
 
-function renderFilmstrip(takes) {
-  const bar = document.getElementById("recent-filmstrip");
-  const track = document.getElementById("filmstrip-track");
-  if (!takes.length) {
+function renderPhotoStrip(takes) {
+  const photos = takes.filter((t) => (t.media_url || "").endsWith(".png"));
+  const bar = document.getElementById("recent-photos");
+  const track = document.getElementById("photo-strip-track");
+  if (!photos.length) {
     bar.classList.add("hidden");
     return;
   }
   bar.classList.remove("hidden");
   track.innerHTML = "";
-  for (const t of takes.slice(0, 8)) {
+  for (const t of photos.slice(0, 8)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "film-thumb";
+    btn.innerHTML = `<img src="${t.media_url}" alt="Photo thumbnail"/><div class="film-thumb-cap">${t.backend} · ${t.render_ms}ms</div>`;
+    btn.onclick = () => showPhotoOnStage(t.media_url, t.render_ms, t.backend, t.provenance?.prompt || "");
+    track.appendChild(btn);
+  }
+}
+
+function showPhotoOnStage(url, renderMs, backend, promptHint = "") {
+  const emptyEl = document.getElementById("photo-empty");
+  const preview = document.getElementById("photo-preview");
+  emptyEl.classList.add("hidden");
+  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${backend} · ${renderMs}ms</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
+  preview.querySelector("img").onclick = () => openLightbox(url);
+  const animBtn = preview.querySelector("#animate-photo-btn");
+  if (animBtn) {
+    animBtn.onclick = (e) => {
+      e.stopPropagation();
+      setStartFrame(url, promptHint);
+      switchView("quick");
+      showToast("Start frame sent to Video Studio", "ok");
+    };
+  }
+  preview.classList.remove("hidden");
+}
+
+function renderFilmstrip(takes) {
+  renderPhotoStrip(takes);
+  const videos = takes.filter((t) => !(t.media_url || "").endsWith(".png"));
+  const bar = document.getElementById("recent-filmstrip");
+  const track = document.getElementById("filmstrip-track");
+  if (!videos.length) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  track.innerHTML = "";
+  for (const t of videos.slice(0, 8)) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "film-thumb";
@@ -639,6 +759,8 @@ document.getElementById("quick-create-btn").onclick = async () => {
   const duration_sec = Number(document.getElementById("quick-duration").value || 2);
   const accel_profile = document.getElementById("quick-accel").value || "balanced";
   const recipe_id = document.getElementById("quick-recipe").value || null;
+  const task = document.getElementById("video-mode").value || "t2v";
+  const start_image = task === "i2v" ? selectedStartFrame : null;
   const statusEl = document.getElementById("quick-status");
   const renderingEl = document.getElementById("stage-rendering");
   const emptyEl = document.getElementById("stage-empty");
@@ -651,7 +773,7 @@ document.getElementById("quick-create-btn").onclick = async () => {
   try {
     const res = await api("/api/quick-create", {
       method: "POST",
-      body: JSON.stringify({ prompt, style, aspect, duration_sec, accel_profile, recipe_id }),
+      body: JSON.stringify({ task, prompt, style, aspect, duration_sec, accel_profile, recipe_id, start_image }),
     });
     activeProjectId = res.project_id;
     await refreshProjects();
@@ -679,6 +801,64 @@ document.getElementById("quick-create-btn").onclick = async () => {
         showToast(j.error || "Render failed", "error");
       }
     }, 320);
+  } catch (err) {
+    renderingEl.classList.add("hidden");
+    emptyEl.classList.remove("hidden");
+    showToast(err.message, "error");
+  }
+};
+
+// Photo Studio Generate
+document.getElementById("photo-create-btn").onclick = async () => {
+  const prompt = document.getElementById("photo-prompt-input").value.trim();
+  if (!prompt) {
+    showToast("Enter a photo prompt first", "error");
+    return;
+  }
+  const negative_prompt = document.getElementById("photo-neg-input").value.trim();
+  const style = document.getElementById("photo-style").value;
+  const aspect = document.getElementById("photo-aspect").value;
+  const seedRaw = document.getElementById("photo-seed-input").value.trim();
+  const seed = seedRaw ? Number(seedRaw) : null;
+  const recipe_id = document.getElementById("photo-recipe").value || null;
+
+  const statusEl = document.getElementById("photo-status");
+  const renderingEl = document.getElementById("photo-rendering");
+  const emptyEl = document.getElementById("photo-empty");
+
+  statusEl.textContent = "Rendering photo…";
+  renderingEl.classList.remove("hidden");
+  emptyEl.classList.add("hidden");
+
+  try {
+    const res = await api("/api/quick-create", {
+      method: "POST",
+      body: JSON.stringify({ task: "t2i", prompt, negative_prompt, style, aspect, seed, recipe_id }),
+    });
+    activeProjectId = res.project_id;
+    await refreshProjects();
+    await refreshJobs();
+    const jobId = res.job.id;
+    const poll = setInterval(async () => {
+      const j = await api(`/api/jobs/${jobId}`);
+      if (j.state === "done") {
+        clearInterval(poll);
+        renderingEl.classList.add("hidden");
+        const proj = await api(`/api/projects/${res.project_id}`);
+        const take = proj.takes.find((t) => t.id === j.take_id);
+        if (take && take.media_url) {
+          showPhotoOnStage(take.media_url, take.render_ms, j.backend, prompt);
+        }
+        await selectProject(res.project_id);
+        await refreshJobs();
+        showToast("Photo generated cleanly", "ok");
+      } else if (j.state === "failed" || j.state === "cancelled") {
+        clearInterval(poll);
+        renderingEl.classList.add("hidden");
+        emptyEl.classList.remove("hidden");
+        showToast(j.error || "Photo render failed", "error");
+      }
+    }, 300);
   } catch (err) {
     renderingEl.classList.add("hidden");
     emptyEl.classList.remove("hidden");

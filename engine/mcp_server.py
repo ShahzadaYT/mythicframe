@@ -222,13 +222,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "quick_create",
-        "description": "One-step prompt to queued video in the Quick Creates project.",
+        "description": "One-step prompt to queued photo (t2i) or video (t2v/i2v).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {"type": "string"},
+                "task": {"type": "string", "enum": ["t2v", "i2v", "t2i"]},
                 "style": {"type": "string"},
-                "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1"]},
+                "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1", "4:3"]},
                 "duration_sec": {"type": "number"},
             },
             "required": ["prompt"],

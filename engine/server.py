@@ -189,17 +189,29 @@ class MythicStudio:
         self,
         prompt: str,
         *,
+        task: str = "t2v",
         style: str = "Cinematic",
         aspect: str = "16:9",
         duration_sec: float = 2.0,
         backend: str = "auto",
         recipe_id: str | None = None,
         accel_profile: str = "balanced",
+        negative_prompt: str = "",
+        seed: int | None = None,
+        start_image: str | None = None,
+        project_name: str | None = None,
     ) -> dict:
         clean_prompt = prompt.strip()
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty")
-        dims = {"16:9": (640, 360), "9:16": (360, 640), "1:1": (480, 480)}.get(aspect, (640, 360))
+        if task not in ("t2v", "i2v", "t2i"):
+            raise ValueError(f"Unsupported task '{task}'. Expected t2v, i2v, or t2i.")
+        dims = {
+            "16:9": (640, 360),
+            "9:16": (360, 640),
+            "1:1": (480, 480),
+            "4:3": (640, 480),
+        }.get(aspect, (640, 360))
         model_name = None
         if recipe_id:
             rcp = self.db.get_recipe(recipe_id)
@@ -208,22 +220,35 @@ class MythicStudio:
                 model_name = rdata.get("model")
                 if aspect == "16:9" and rdata.get("width") and rdata.get("height"):
                     dims = (int(rdata["width"]), int(rdata["height"]))
-        proj = self.db.get_or_create_project("Quick Creates", "One-step clips created from Quick Create.")
-        styled_prompt = f"{clean_prompt}. Style: {style}. Accel: {accel_profile}." if style.strip() else clean_prompt
-        title = clean_prompt[:32].strip() or "Quick Clip"
+        default_proj = "Photo Studio" if task == "t2i" else "Video Studio"
+        pname = project_name.strip() if project_name and project_name.strip() else default_proj
+        pdesc = "Standalone still images created in Photo Studio." if task == "t2i" else "Standalone clips created in Video Studio."
+        proj = self.db.get_or_create_project(pname, pdesc)
+        parts = [clean_prompt]
+        if style.strip():
+            parts.append(f"Style: {style.strip()}")
+        if task != "t2i":
+            parts.append(f"Accel: {accel_profile}")
+        if negative_prompt.strip():
+            parts.append(f"Avoid: {negative_prompt.strip()}")
+        if start_image:
+            parts.append(f"StartFrame: {Path(start_image).name}")
+        styled_prompt = ". ".join(parts) + "."
+        title = clean_prompt[:32].strip() or ("Photo" if task == "t2i" else "Video Clip")
+        chosen_seed = int(seed) if seed is not None else int(time.time() * 1000) % 100000
         shot = self.db.add_shot(
             proj["id"],
             title,
             styled_prompt,
-            task="t2v",
-            duration_sec=max(0.5, min(float(duration_sec), 15.0)),
+            task=task,
+            duration_sec=0.0 if task == "t2i" else max(0.5, min(float(duration_sec), 15.0)),
             width=dims[0],
             height=dims[1],
-            seed=int(time.time()) % 100000,
+            seed=chosen_seed,
             model_name=model_name,
         )
         job = self.enqueue_shot(shot["id"], backend=backend)
-        return {"project_id": proj["id"], "shot": shot, "job": job, "accel_profile": accel_profile}
+        return {"project_id": proj["id"], "shot": shot, "job": job, "task": task, "accel_profile": accel_profile}
 
     def save_reference_image(self, project_id: str, filename: str, data_base64: str) -> dict:
         if not self.db.get_project(project_id):
@@ -472,11 +497,12 @@ class MythicStudio:
         if name == "quick_create":
             res = self.quick_create(
                 str(args["prompt"]),
+                task=str(args.get("task", "t2v")),
                 style=str(args.get("style", "Cinematic")),
                 aspect=str(args.get("aspect", "16:9")),
                 duration_sec=float(args.get("duration_sec", 2.0)),
             )
-            return {"project_id": res["project_id"], "shot_id": res["shot"]["id"], "job_id": res["job"]["id"]}
+            return {"project_id": res["project_id"], "shot_id": res["shot"]["id"], "job_id": res["job"]["id"], "task": res["task"]}
         if name == "delete_shot":
             return {"deleted": self.db.delete_shot(str(args["shot_id"])), "shot_id": str(args["shot_id"])}
         if name == "scan_models_folder":
@@ -670,14 +696,21 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     return
 
                 if p == "/api/quick-create":
+                    raw_seed = body.get("seed")
+                    seed_val = int(raw_seed) if raw_seed not in (None, "") else None
                     res = studio.quick_create(
                         str(body.get("prompt", "")),
+                        task=str(body.get("task", "t2v")),
                         style=str(body.get("style", "Cinematic")),
                         aspect=str(body.get("aspect", "16:9")),
                         duration_sec=float(body.get("duration_sec", 2.0)),
                         backend=str(body.get("backend", "auto")),
                         recipe_id=body.get("recipe_id") or None,
                         accel_profile=str(body.get("accel_profile", "balanced")),
+                        negative_prompt=str(body.get("negative_prompt", "")),
+                        seed=seed_val,
+                        start_image=body.get("start_image") or None,
+                        project_name=body.get("project_name") or None,
                     )
                     self._send_json(202, res)
                     return

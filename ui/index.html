@@ -45,8 +45,12 @@
       <div class="rail-section">
         <div class="rail-label">Workspace</div>
         <button class="nav-btn active" data-view="quick" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8h6.1l-4.9 3.6 1.9 5.8L12 14.6l-5 3.6 1.9-5.8-4.9-3.6h6.1z"/></svg>
-          <span>Create Studio</span>
+          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="17 9 22 6 22 18 17 15 17 9"/></svg>
+          <span>Video Studio</span>
+        </button>
+        <button class="nav-btn" data-view="photo" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+          <span>Photo Studio</span>
         </button>
         <button class="nav-btn" data-view="drop" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -92,12 +96,12 @@
     </aside>
 
     <main class="workspace">
-      <!-- View 0: Create Studio (Default) -->
+      <!-- View 0: Video Studio (Standalone t2v / i2v) -->
       <section class="view" id="view-quick">
         <div class="page-head">
           <div>
-            <h1>Create Studio</h1>
-            <p class="subtitle">Direct a scene, choose a cinematic look, and render locally in one click.</p>
+            <h1>Video Studio</h1>
+            <p class="subtitle">Generate standalone clips from text or animate any still frame from Photo Studio.</p>
           </div>
           <span class="shortcut-hint mono">Ctrl + Enter to generate</span>
         </div>
@@ -152,6 +156,22 @@
 
           <!-- Floating Studio Control Dock -->
           <div class="card dock-panel">
+            <div class="dock-group">
+              <div class="dock-label">Mode</div>
+              <div class="segmented full" id="video-mode-pills">
+                <button type="button" class="seg active" data-mode="t2v">Text to Video</button>
+                <button type="button" class="seg" data-mode="i2v">Image to Video</button>
+              </div>
+              <input type="hidden" id="video-mode" value="t2v" />
+            </div>
+
+            <div class="dock-group hidden" id="start-frame-group">
+              <div class="dock-label">Start Frame</div>
+              <div id="start-frame-chip" class="start-frame-chip">
+                <span class="muted tiny">Generate a photo in Photo Studio and click “Animate in Video Studio”.</span>
+              </div>
+            </div>
+
             <div class="dock-group">
               <div class="dock-label-row">
                 <label for="quick-prompt-input" class="dock-label">Prompt</label>
@@ -230,7 +250,134 @@
 
             <button id="quick-create-btn" type="button" class="btn-primary lg full">
               <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
-              <span>Create Video</span>
+              <span>Generate Video</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- View 0b: Photo Studio (Standalone t2i) -->
+      <section class="view hidden" id="view-photo">
+        <div class="page-head">
+          <div>
+            <h1>Photo Studio</h1>
+            <p class="subtitle">Generate high-resolution local stills and send any frame straight to Video Studio.</p>
+          </div>
+          <span class="shortcut-hint mono">Ctrl + Enter to generate</span>
+        </div>
+
+        <div class="studio-stage-grid">
+          <div class="stage-column">
+            <div class="cinema-stage" id="photo-stage">
+              <div class="stage-glow"></div>
+              <div class="stage-empty" id="photo-empty">
+                <div class="stage-emblem">
+                  <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="7" y="9" width="34" height="30" rx="4"/>
+                    <circle cx="17" cy="19" r="3"/>
+                    <path d="M9 35l10-10 7 7 5-5 8 8"/>
+                  </svg>
+                </div>
+                <div class="stage-empty-title">Your photo stage is ready</div>
+                <div class="stage-empty-sub">Pick a starter prompt below or describe your still frame to generate a local PNG.</div>
+                <div class="starter-cards">
+                  <button type="button" class="starter-card photo-starter" data-sample="Editorial studio portrait in dramatic warm key light, crisp 85mm lens bokeh">
+                    <span class="starter-swatch swatch-cine"></span>
+                    <span class="starter-title">Editorial Portrait</span>
+                    <span class="starter-meta">85mm · Warm key</span>
+                  </button>
+                  <button type="button" class="starter-card photo-starter" data-sample="Macro hardware photograph of matte anodized aluminum dial on dark slate">
+                    <span class="starter-swatch swatch-studio"></span>
+                    <span class="starter-title">Macro Hardware</span>
+                    <span class="starter-meta">Studio · Clean rim</span>
+                  </button>
+                  <button type="button" class="starter-card photo-starter" data-sample="Minimalist concrete house overlooking calm fjord at dusk, warm interior glow">
+                    <span class="starter-swatch swatch-forest"></span>
+                    <span class="starter-title">Architectural Dusk</span>
+                    <span class="starter-meta">Wide · Twilight</span>
+                  </button>
+                </div>
+              </div>
+              <div id="photo-preview" class="stage-player hidden"></div>
+              <div id="photo-rendering" class="stage-rendering hidden">
+                <div class="shimmer-bar"></div>
+                <div class="rendering-pill">
+                  <span class="spinner"></span>
+                  <span id="photo-status">Rendering photo…</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="filmstrip-bar hidden" id="recent-photos">
+              <div class="filmstrip-label">Recent Photos</div>
+              <div class="filmstrip-track" id="photo-strip-track"></div>
+            </div>
+          </div>
+
+          <div class="card dock-panel">
+            <div class="dock-group">
+              <div class="dock-label-row">
+                <label for="photo-prompt-input" class="dock-label">Prompt</label>
+                <span class="muted tiny" id="photo-char-count">0 chars</span>
+              </div>
+              <textarea id="photo-prompt-input" rows="4" placeholder="Describe subject, framing, lens, lighting, and texture…"></textarea>
+            </div>
+
+            <div class="dock-group">
+              <label for="photo-neg-input" class="dock-label">Negative Prompt</label>
+              <input id="photo-neg-input" type="text" placeholder="blurry, watermark, low detail…" />
+            </div>
+
+            <div class="dock-group">
+              <div class="dock-label">Photo Style</div>
+              <div class="style-grid" id="photo-style-cards">
+                <button type="button" class="style-card active" data-style="Photoreal">
+                  <span class="style-dot swatch-cine"></span>
+                  <span>Photoreal</span>
+                </button>
+                <button type="button" class="style-card" data-style="Product">
+                  <span class="style-dot swatch-studio"></span>
+                  <span>Product</span>
+                </button>
+                <button type="button" class="style-card" data-style="Editorial">
+                  <span class="style-dot swatch-forest"></span>
+                  <span>Editorial</span>
+                </button>
+                <button type="button" class="style-card" data-style="Concept Art">
+                  <span class="style-dot swatch-neon"></span>
+                  <span>Concept</span>
+                </button>
+              </div>
+              <input type="hidden" id="photo-style" value="Photoreal" />
+            </div>
+
+            <div class="dock-group">
+              <div class="dock-label">Aspect</div>
+              <div class="segmented full" id="photo-aspect-pills">
+                <button type="button" class="seg active" data-aspect="1:1">1:1</button>
+                <button type="button" class="seg" data-aspect="16:9">16:9</button>
+                <button type="button" class="seg" data-aspect="9:16">9:16</button>
+                <button type="button" class="seg" data-aspect="4:3">4:3</button>
+              </div>
+              <input type="hidden" id="photo-aspect" value="1:1" />
+            </div>
+
+            <div class="dock-row-2">
+              <div class="dock-group">
+                <label for="photo-seed-input" class="dock-label">Seed</label>
+                <input id="photo-seed-input" type="number" placeholder="random" />
+              </div>
+              <div class="dock-group">
+                <label for="photo-recipe" class="dock-label">Preset</label>
+                <select id="photo-recipe">
+                  <option value="">Default Engine</option>
+                </select>
+              </div>
+            </div>
+
+            <button id="photo-create-btn" type="button" class="btn-primary lg full">
+              <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span>Generate Photo</span>
             </button>
           </div>
         </div>

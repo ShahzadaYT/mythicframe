@@ -121,11 +121,36 @@ class TestEndToEndPipeline(unittest.TestCase):
                 cuts_hist = _http_json(f"{base}/api/projects/{pid}/cuts")["cuts"]
                 self.assertEqual(len(cuts_hist), 1)
 
-                # 6. Quick Create + Shot edit/move/delete + Reference upload + Project delete
+                # 6. Quick Create (Photo t2i + Video i2v) + Shot edit/move/delete + Reference upload + Project delete
+                p_qc = _http_json(
+                    f"{base}/api/quick-create",
+                    "POST",
+                    {"task": "t2i", "prompt": "Editorial studio portrait", "style": "Photoreal", "aspect": "4:3", "seed": 77},
+                )
+                self.assertEqual(p_qc["shot"]["width"], 640)
+                self.assertEqual(p_qc["shot"]["height"], 480)
+                deadline = time.time() + 20
+                while time.time() < deadline:
+                    pcur = _http_json(f"{base}/api/jobs/{p_qc['job']['id']}")
+                    if pcur["state"] in ("done", "failed"):
+                        break
+                    time.sleep(0.15)
+                self.assertEqual(pcur["state"], "done")
+                photo_proj = _http_json(f"{base}/api/projects/{p_qc['project_id']}")
+                photo_take = next(t for t in photo_proj["takes"] if t["id"] == pcur["take_id"])
+                self.assertTrue(photo_take["media_url"].endswith(".png"))
+
                 qc = _http_json(
                     f"{base}/api/quick-create",
                     "POST",
-                    {"prompt": "Golden hour ridge", "style": "Cinematic", "aspect": "9:16", "duration_sec": 1.0},
+                    {
+                        "task": "i2v",
+                        "prompt": "Golden hour ridge",
+                        "style": "Cinematic",
+                        "aspect": "9:16",
+                        "duration_sec": 1.0,
+                        "start_image": photo_take["media_url"],
+                    },
                 )
                 self.assertEqual(qc["shot"]["width"], 360)
                 self.assertEqual(qc["shot"]["height"], 640)
