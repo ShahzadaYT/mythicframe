@@ -70,6 +70,7 @@ document.querySelectorAll("#aspect-pills .seg").forEach((btn) => {
     document.querySelectorAll("#aspect-pills .seg").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     document.getElementById("quick-aspect").value = btn.dataset.aspect;
+    updateVideoResUI();
   };
 });
 
@@ -81,11 +82,76 @@ document.querySelectorAll("#duration-pills .seg").forEach((btn) => {
   };
 });
 
+const RES_SHORT_SIDE = { "360p": 360, "480p": 480, "720p": 720, "1080p": 1080, "1440p": 1440, "2160p": 2160 };
+const PROFILE_DEFAULT_STEPS = { turbo: 4, fast: 8, balanced: 12, quality: 20 };
+
+function computeDims(aspect, resolution, customW, customH) {
+  if (resolution === "custom") {
+    return `${Math.max(256, Number(customW || 640))}×${Math.max(256, Number(customH || 360))}`;
+  }
+  const s = RES_SHORT_SIDE[resolution] || 360;
+  let w = Math.round((s * 16) / 9), h = s;
+  if (aspect === "9:16") { w = s; h = Math.round((s * 16) / 9); }
+  else if (aspect === "1:1") { w = s; h = s; }
+  else if (aspect === "4:3") { w = Math.round((s * 4) / 3); h = s; }
+  w = Math.floor(Math.max(256, w) / 2) * 2;
+  h = Math.floor(Math.max(256, h) / 2) * 2;
+  return `${w}×${h}`;
+}
+
+function updateVideoResUI() {
+  const res = document.getElementById("video-resolution").value;
+  const aspect = document.getElementById("quick-aspect").value;
+  document.getElementById("video-custom-dims").classList.toggle("hidden", res !== "custom");
+  document.getElementById("video-res-readout").textContent = computeDims(
+    aspect, res, document.getElementById("video-width").value, document.getElementById("video-height").value
+  );
+}
+
+function updatePhotoResUI() {
+  const res = document.getElementById("photo-resolution").value;
+  const aspect = document.getElementById("photo-aspect").value;
+  document.getElementById("photo-custom-dims").classList.toggle("hidden", res !== "custom");
+  document.getElementById("photo-res-readout").textContent = computeDims(
+    aspect, res, document.getElementById("photo-width").value, document.getElementById("photo-height").value
+  );
+}
+
+document.getElementById("video-resolution").addEventListener("change", updateVideoResUI);
+document.getElementById("video-width").addEventListener("input", updateVideoResUI);
+document.getElementById("video-height").addEventListener("input", updateVideoResUI);
+document.getElementById("photo-resolution").addEventListener("change", updatePhotoResUI);
+document.getElementById("photo-width").addEventListener("input", updatePhotoResUI);
+document.getElementById("photo-height").addEventListener("input", updatePhotoResUI);
+
+document.getElementById("video-steps").addEventListener("input", (e) => {
+  document.getElementById("video-steps-val").textContent = e.target.value;
+});
+document.getElementById("photo-steps").addEventListener("input", (e) => {
+  document.getElementById("photo-steps-val").textContent = e.target.value;
+});
+
 document.querySelectorAll("#accel-pills .seg").forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll("#accel-pills .seg").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
-    document.getElementById("quick-accel").value = btn.dataset.accel;
+    const prof = btn.dataset.accel;
+    document.getElementById("quick-accel").value = prof;
+    const defSteps = PROFILE_DEFAULT_STEPS[prof] || 12;
+    document.getElementById("video-steps").value = String(defSteps);
+    document.getElementById("video-steps-val").textContent = String(defSteps);
+  };
+});
+
+document.querySelectorAll("#photo-accel-pills .seg").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("#photo-accel-pills .seg").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    const prof = btn.dataset.accel;
+    document.getElementById("photo-accel").value = prof;
+    const defSteps = PROFILE_DEFAULT_STEPS[prof] || 12;
+    document.getElementById("photo-steps").value = String(defSteps);
+    document.getElementById("photo-steps-val").textContent = String(defSteps);
   };
 });
 
@@ -140,6 +206,7 @@ document.querySelectorAll("#photo-aspect-pills .seg").forEach((btn) => {
     document.querySelectorAll("#photo-aspect-pills .seg").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     document.getElementById("photo-aspect").value = btn.dataset.aspect;
+    updatePhotoResUI();
   };
 });
 
@@ -269,8 +336,40 @@ document.getElementById("gate-toggle-btn").onclick = async () => {
 };
 
 // Models & Recipes
+const BUILTIN_VIDEO_MODELS = [
+  ["auto", "Auto (Best Available)"],
+  ["ltx-2.5", "LTX 2.5 (Local Default)"],
+  ["minimax-h3-turbo", "MiniMax H3 Turbo"],
+  ["wan-2.2", "Wan 2.2"],
+  ["hunyuan-video", "HunyuanVideo"],
+];
+const BUILTIN_PHOTO_MODELS = [
+  ["auto", "Auto (Best Available)"],
+  ["z-image-turbo", "Z-Image Turbo"],
+  ["flux-1-dev", "FLUX.1 Dev"],
+  ["flux-1-schnell", "FLUX.1 Schnell"],
+  ["sdxl", "SDXL"],
+  ["qwen-image", "Qwen-Image"],
+];
+
+function syncModelDropdown(selectId, builtins, scannedModels) {
+  const sel = document.getElementById(selectId);
+  if (!sel) return;
+  const prev = sel.value;
+  let html = builtins.map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
+  if (scannedModels.length) {
+    html += `<optgroup label="Scanned Local Models">`;
+    html += scannedModels.map((m) => `<option value="${m.path}">${m.name} (${m.architecture})</option>`).join("");
+    html += `</optgroup>`;
+  }
+  sel.innerHTML = html;
+  if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+}
+
 async function refreshModels() {
   const { models } = await api("/api/models");
+  syncModelDropdown("video-model", BUILTIN_VIDEO_MODELS, models);
+  syncModelDropdown("photo-model", BUILTIN_PHOTO_MODELS, models);
   const el = document.getElementById("models-list");
   if (!models.length) {
     el.innerHTML = `<div class="muted tiny">No local models scanned yet. Drop a workflow or scan a models folder above.</div>`;
@@ -824,6 +923,11 @@ document.getElementById("quick-create-btn").onclick = async () => {
   }
   const style = document.getElementById("quick-style").value;
   const aspect = document.getElementById("quick-aspect").value;
+  const resolution = document.getElementById("video-resolution").value;
+  const width = resolution === "custom" ? Number(document.getElementById("video-width").value || 1280) : null;
+  const height = resolution === "custom" ? Number(document.getElementById("video-height").value || 720) : null;
+  const steps = Number(document.getElementById("video-steps").value || 12);
+  const model_name = document.getElementById("video-model").value || "auto";
   const duration_sec = Number(document.getElementById("quick-duration").value || 2);
   const accel_profile = document.getElementById("quick-accel").value || "balanced";
   const recipe_id = document.getElementById("quick-recipe").value || null;
@@ -841,7 +945,7 @@ document.getElementById("quick-create-btn").onclick = async () => {
   try {
     const res = await api("/api/quick-create", {
       method: "POST",
-      body: JSON.stringify({ task, prompt, style, aspect, duration_sec, accel_profile, recipe_id, start_image }),
+      body: JSON.stringify({ task, prompt, style, aspect, resolution, width, height, steps, model_name, duration_sec, accel_profile, recipe_id, start_image }),
     });
     activeProjectId = res.project_id;
     await refreshProjects();
@@ -886,6 +990,12 @@ document.getElementById("photo-create-btn").onclick = async () => {
   const negative_prompt = document.getElementById("photo-neg-input").value.trim();
   const style = document.getElementById("photo-style").value;
   const aspect = document.getElementById("photo-aspect").value;
+  const resolution = document.getElementById("photo-resolution").value;
+  const width = resolution === "custom" ? Number(document.getElementById("photo-width").value || 1024) : null;
+  const height = resolution === "custom" ? Number(document.getElementById("photo-height").value || 1024) : null;
+  const steps = Number(document.getElementById("photo-steps").value || 12);
+  const model_name = document.getElementById("photo-model").value || "auto";
+  const accel_profile = document.getElementById("photo-accel").value || "balanced";
   const seedRaw = document.getElementById("photo-seed-input").value.trim();
   const seed = seedRaw ? Number(seedRaw) : null;
   const recipe_id = document.getElementById("photo-recipe").value || null;
@@ -901,7 +1011,7 @@ document.getElementById("photo-create-btn").onclick = async () => {
   try {
     const res = await api("/api/quick-create", {
       method: "POST",
-      body: JSON.stringify({ task: "t2i", prompt, negative_prompt, style, aspect, seed, recipe_id }),
+      body: JSON.stringify({ task: "t2i", prompt, negative_prompt, style, aspect, resolution, width, height, steps, model_name, accel_profile, seed, recipe_id }),
     });
     activeProjectId = res.project_id;
     await refreshProjects();
@@ -1215,4 +1325,6 @@ dropZone.addEventListener("drop", async (e) => {
   await handleWorkflowFile(e.dataTransfer?.files?.[0]);
 });
 
+updateVideoResUI();
+updatePhotoResUI();
 Promise.all([refreshHealth(), refreshModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);

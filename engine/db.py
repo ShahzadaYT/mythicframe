@@ -55,6 +55,13 @@ class StudioDB:
         self._conn.execute("PRAGMA busy_timeout = 5000;")
         self.journal_mode = self._conn.execute("PRAGMA journal_mode;").fetchone()[0]
         self._init_schema()
+        self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        with self._lock, self._conn:
+            cols = {r[1] for r in self._conn.execute("PRAGMA table_info(shots)").fetchall()}
+            if "steps" not in cols:
+                self._conn.execute("ALTER TABLE shots ADD COLUMN steps INTEGER NOT NULL DEFAULT 12")
 
     def close(self) -> None:
         with self._lock:
@@ -92,6 +99,7 @@ class StudioDB:
                     width INTEGER NOT NULL DEFAULT 640,
                     height INTEGER NOT NULL DEFAULT 360,
                     fps INTEGER NOT NULL DEFAULT 24,
+                    steps INTEGER NOT NULL DEFAULT 12,
                     seed INTEGER NOT NULL DEFAULT 42,
                     model_name TEXT,
                     created_at TEXT NOT NULL
@@ -292,6 +300,7 @@ class StudioDB:
         width: int = 640,
         height: int = 360,
         fps: int = 24,
+        steps: int = 12,
         seed: int = 42,
         model_name: str | None = None,
     ) -> dict:
@@ -304,8 +313,8 @@ class StudioDB:
             ).fetchone()[0]
             self._conn.execute(
                 """
-                INSERT INTO shots (id, project_id, sort_order, title, prompt, task, duration_sec, width, height, fps, seed, model_name, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO shots (id, project_id, sort_order, title, prompt, task, duration_sec, width, height, fps, steps, seed, model_name, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sid,
@@ -318,6 +327,7 @@ class StudioDB:
                     int(width),
                     int(height),
                     int(fps),
+                    int(steps),
                     int(seed),
                     model_name,
                     ts,
@@ -331,7 +341,7 @@ class StudioDB:
         return dict(row) if row else None
 
     def update_shot(self, shot_id: str, **fields: object) -> dict | None:
-        allowed = {"title", "prompt", "duration_sec", "width", "height", "seed", "sort_order"}
+        allowed = {"title", "prompt", "duration_sec", "width", "height", "steps", "seed", "model_name", "sort_order"}
         updates: list[str] = []
         values: list[object] = []
         for k, v in fields.items():

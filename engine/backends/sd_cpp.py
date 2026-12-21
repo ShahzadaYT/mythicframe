@@ -84,7 +84,7 @@ class SdCppBackend(EngineBackend):
         output_dir.mkdir(parents=True, exist_ok=True)
         suffix = ".png" if req.task == "t2i" else ".mp4"
         out_path = output_dir / f"{req.job_id}{suffix}"
-        cmd = self.build_command(exe, req, out_path)
+        cmd = self.build_command(exe, req, out_path, steps=req.steps)
         t0 = time.perf_counter()
         if progress_cb:
             progress_cb(0.1)

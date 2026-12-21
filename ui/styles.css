@@ -780,4 +780,6 @@ a { color: var(--accent); }
 .shot-edit-row { display: grid; grid-template-columns: 140px 1fr 72px auto; gap: 8px; width: 100%; margin-top: 8px; }
 @media (max-width: 760px) { .shot-edit-row { grid-template-columns: 1fr; } }
 .review-note-input { font-size: 12px; padding: 6px 9px; }
+.slider-input { padding: 0; accent-color: var(--accent); cursor: pointer; height: 34px; background: transparent; border: none; }
+.slider-input:focus { box-shadow: none; }
 .hidden { display: none !important; }

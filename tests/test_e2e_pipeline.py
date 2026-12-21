@@ -121,14 +121,28 @@ class TestEndToEndPipeline(unittest.TestCase):
                 cuts_hist = _http_json(f"{base}/api/projects/{pid}/cuts")["cuts"]
                 self.assertEqual(len(cuts_hist), 1)
 
-                # 6. Quick Create (Photo t2i + Video i2v) + Shot edit/move/delete + Reference upload + Project delete
+                # 6. Quick Create (Photo t2i custom 512x768 + Video i2v 1080p + turbo + steps)
                 p_qc = _http_json(
                     f"{base}/api/quick-create",
                     "POST",
-                    {"task": "t2i", "prompt": "Editorial studio portrait", "style": "Photoreal", "aspect": "4:3", "seed": 77},
+                    {
+                        "task": "t2i",
+                        "prompt": "Editorial studio portrait",
+                        "style": "Photoreal",
+                        "resolution": "custom",
+                        "width": 512,
+                        "height": 768,
+                        "steps": 6,
+                        "accel_profile": "turbo",
+                        "model_name": "z-image-turbo",
+                        "seed": 77,
+                    },
                 )
-                self.assertEqual(p_qc["shot"]["width"], 640)
-                self.assertEqual(p_qc["shot"]["height"], 480)
+                self.assertEqual(p_qc["shot"]["width"], 512)
+                self.assertEqual(p_qc["shot"]["height"], 768)
+                self.assertEqual(p_qc["shot"]["steps"], 6)
+                self.assertEqual(p_qc["shot"]["model_name"], "z-image-turbo")
+                self.assertEqual(p_qc["accel_profile"], "turbo")
                 deadline = time.time() + 20
                 while time.time() < deadline:
                     pcur = _http_json(f"{base}/api/jobs/{p_qc['job']['id']}")
@@ -139,6 +153,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 photo_proj = _http_json(f"{base}/api/projects/{p_qc['project_id']}")
                 photo_take = next(t for t in photo_proj["takes"] if t["id"] == pcur["take_id"])
                 self.assertTrue(photo_take["media_url"].endswith(".png"))
+                self.assertEqual(photo_take["provenance"]["steps"], 6)
 
                 qc = _http_json(
                     f"{base}/api/quick-create",
@@ -147,13 +162,18 @@ class TestEndToEndPipeline(unittest.TestCase):
                         "task": "i2v",
                         "prompt": "Golden hour ridge",
                         "style": "Cinematic",
-                        "aspect": "9:16",
+                        "aspect": "16:9",
+                        "resolution": "1080p",
+                        "steps": 4,
+                        "accel_profile": "turbo",
+                        "model_name": "ltx-2.5",
                         "duration_sec": 1.0,
                         "start_image": photo_take["media_url"],
                     },
                 )
-                self.assertEqual(qc["shot"]["width"], 360)
-                self.assertEqual(qc["shot"]["height"], 640)
+                self.assertEqual(qc["shot"]["width"], 1920)
+                self.assertEqual(qc["shot"]["height"], 1080)
+                self.assertEqual(qc["shot"]["steps"], 4)
                 qc_job_id = qc["job"]["id"]
                 deadline = time.time() + 20
                 while time.time() < deadline:

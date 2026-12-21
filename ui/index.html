@@ -232,11 +232,59 @@
             </div>
 
             <div class="dock-group">
+              <label for="video-model" class="dock-label">Video Model</label>
+              <select id="video-model">
+                <option value="auto">Auto (Best Available)</option>
+                <option value="ltx-2.5">LTX 2.5 (Local Default)</option>
+                <option value="minimax-h3-turbo">MiniMax H3 Turbo</option>
+                <option value="wan-2.2">Wan 2.2</option>
+                <option value="hunyuan-video">HunyuanVideo</option>
+              </select>
+            </div>
+
+            <div class="dock-row-2">
+              <div class="dock-group">
+                <div class="dock-label-row">
+                  <label for="video-resolution" class="dock-label">Resolution</label>
+                  <span class="muted tiny mono" id="video-res-readout">640×360</span>
+                </div>
+                <select id="video-resolution">
+                  <option value="360p" selected>360p</option>
+                  <option value="480p">480p</option>
+                  <option value="720p">720p (HD)</option>
+                  <option value="1080p">1080p (FHD)</option>
+                  <option value="1440p">1440p (2K)</option>
+                  <option value="2160p">2160p (4K)</option>
+                  <option value="custom">Custom…</option>
+                </select>
+              </div>
+              <div class="dock-group">
+                <div class="dock-label-row">
+                  <label for="video-steps" class="dock-label">Steps</label>
+                  <span class="muted tiny mono" id="video-steps-val">12</span>
+                </div>
+                <input id="video-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
+              </div>
+            </div>
+
+            <div class="dock-row-2 hidden" id="video-custom-dims">
+              <div class="dock-group">
+                <label for="video-width" class="dock-label">Width (px)</label>
+                <input id="video-width" type="number" min="256" max="4096" step="2" value="1280" />
+              </div>
+              <div class="dock-group">
+                <label for="video-height" class="dock-label">Height (px)</label>
+                <input id="video-height" type="number" min="256" max="4096" step="2" value="720" />
+              </div>
+            </div>
+
+            <div class="dock-group">
               <div class="dock-label">Engine Profile</div>
               <div class="segmented full" id="accel-pills">
+                <button type="button" class="seg" data-accel="turbo">Turbo</button>
                 <button type="button" class="seg" data-accel="fast">Fast</button>
                 <button type="button" class="seg active" data-accel="balanced">Balanced</button>
-                <button type="button" class="seg" data-accel="quality">Max Quality</button>
+                <button type="button" class="seg" data-accel="quality">Quality</button>
               </div>
               <input type="hidden" id="quick-accel" value="balanced" />
             </div>
@@ -360,6 +408,65 @@
                 <button type="button" class="seg" data-aspect="4:3">4:3</button>
               </div>
               <input type="hidden" id="photo-aspect" value="1:1" />
+            </div>
+
+            <div class="dock-group">
+              <label for="photo-model" class="dock-label">Photo Model</label>
+              <select id="photo-model">
+                <option value="auto">Auto (Best Available)</option>
+                <option value="z-image-turbo">Z-Image Turbo</option>
+                <option value="flux-1-dev">FLUX.1 Dev</option>
+                <option value="flux-1-schnell">FLUX.1 Schnell</option>
+                <option value="sdxl">SDXL</option>
+                <option value="qwen-image">Qwen-Image</option>
+              </select>
+            </div>
+
+            <div class="dock-row-2">
+              <div class="dock-group">
+                <div class="dock-label-row">
+                  <label for="photo-resolution" class="dock-label">Resolution</label>
+                  <span class="muted tiny mono" id="photo-res-readout">360×360</span>
+                </div>
+                <select id="photo-resolution">
+                  <option value="360p">360p</option>
+                  <option value="480p" selected>480p</option>
+                  <option value="720p">720p (HD)</option>
+                  <option value="1080p">1080p (FHD)</option>
+                  <option value="1440p">1440p (2K)</option>
+                  <option value="2160p">2160p (4K)</option>
+                  <option value="custom">Custom…</option>
+                </select>
+              </div>
+              <div class="dock-group">
+                <div class="dock-label-row">
+                  <label for="photo-steps" class="dock-label">Steps</label>
+                  <span class="muted tiny mono" id="photo-steps-val">12</span>
+                </div>
+                <input id="photo-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
+              </div>
+            </div>
+
+            <div class="dock-row-2 hidden" id="photo-custom-dims">
+              <div class="dock-group">
+                <label for="photo-width" class="dock-label">Width (px)</label>
+                <input id="photo-width" type="number" min="256" max="4096" step="2" value="1024" />
+              </div>
+              <div class="dock-group">
+                <label for="photo-height" class="dock-label">Height (px)</label>
+                <input id="photo-height" type="number" min="256" max="4096" step="2" value="1024" />
+              </div>
+            </div>
+
+            <div class="dock-group">
+              <div class="dock-label">Engine Profile</div>
+              <div class="segmented full" id="photo-accel-pills">
+                <button type="button" class="seg" data-accel="turbo">Turbo</button>
+                <button type="button" class="seg" data-accel="fast">Fast</button>
+                <button type="button" class="seg active" data-accel="balanced">Balanced</button>
+                <button type="button" class="seg" data-accel="quality">Quality</button>
+              </div>
+              <input type="hidden" id="photo-accel" value="balanced" />
             </div>
 
             <div class="dock-row-2">

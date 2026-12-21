@@ -20,6 +20,7 @@ class GenerationRequest:
     height: int = 360
     duration_sec: float = 2.0
     fps: int = 24
+    steps: int = 12
     seed: int = 42
     model_path: str | None = None
     start_image: str | None = None

@@ -158,6 +158,7 @@ class FfmpegLocalBackend(EngineBackend):
                 "width": width,
                 "height": height,
                 "fps": req.fps,
+                "steps": req.steps,
                 "seed": req.seed,
                 "prompt": req.prompt,
                 "model_path": req.model_path,

@@ -38,6 +38,40 @@ from engine.timeline import render_project_cut
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
+RESOLUTION_SHORT_SIDE: dict[str, int] = {
+    "360p": 360,
+    "480p": 480,
+    "720p": 720,
+    "1080p": 1080,
+    "1440p": 1440,
+    "2160p": 2160,
+}
+
+
+def _resolve_dimensions(
+    aspect: str,
+    resolution: str | None,
+    custom_width: int | None,
+    custom_height: int | None,
+) -> tuple[int, int]:
+    """Compute even WxH dimensions from resolution preset + aspect ratio, or explicit custom WxH."""
+    if (resolution == "custom") or (custom_width and custom_height):
+        w = max(256, min(4096, int(custom_width or 640)))
+        h = max(256, min(4096, int(custom_height or 360)))
+        return (w // 2) * 2, (h // 2) * 2
+
+    res_key = (resolution or "360p").strip().lower()
+    short = RESOLUTION_SHORT_SIDE.get(res_key, 360)
+    if aspect == "9:16":
+        w, h = short, round(short * 16 / 9)
+    elif aspect == "1:1":
+        w, h = short, short
+    elif aspect == "4:3":
+        w, h = round(short * 4 / 3), short
+    else:  # 16:9
+        w, h = round(short * 16 / 9), short
+    return (max(256, w) // 2) * 2, (max(256, h) // 2) * 2
+
 
 class MythicStudio:
     """Core application service shared by REST API, MCP (HTTP/stdio), and background worker."""
@@ -214,8 +248,13 @@ class MythicStudio:
         task: str = "t2v",
         style: str = "Cinematic",
         aspect: str = "16:9",
+        resolution: str = "360p",
+        width: int | None = None,
+        height: int | None = None,
         duration_sec: float = 2.0,
+        steps: int = 12,
         backend: str = "auto",
+        model_name: str | None = None,
         recipe_id: str | None = None,
         accel_profile: str = "balanced",
         negative_prompt: str = "",
@@ -228,20 +267,19 @@ class MythicStudio:
             raise ValueError("Prompt cannot be empty")
         if task not in ("t2v", "i2v", "t2i"):
             raise ValueError(f"Unsupported task '{task}'. Expected t2v, i2v, or t2i.")
-        dims = {
-            "16:9": (640, 360),
-            "9:16": (360, 640),
-            "1:1": (480, 480),
-            "4:3": (640, 480),
-        }.get(aspect, (640, 360))
-        model_name = None
+        dims = _resolve_dimensions(aspect, resolution, width, height)
+        chosen_model = model_name.strip() if isinstance(model_name, str) and model_name.strip() else None
+        if chosen_model and chosen_model.lower() == "auto":
+            chosen_model = None
         if recipe_id:
             rcp = self.db.get_recipe(recipe_id)
             if rcp:
                 rdata = rcp["recipe"]
-                model_name = rdata.get("model")
-                if aspect == "16:9" and rdata.get("width") and rdata.get("height"):
+                if not chosen_model:
+                    chosen_model = rdata.get("model")
+                if resolution == "360p" and not (width and height) and aspect == "16:9" and rdata.get("width") and rdata.get("height"):
                     dims = (int(rdata["width"]), int(rdata["height"]))
+        clamped_steps = max(4, min(50, int(steps)))
         default_proj = "Photo Studio" if task == "t2i" else "Video Studio"
         pname = project_name.strip() if project_name and project_name.strip() else default_proj
         pdesc = "Standalone still images created in Photo Studio." if task == "t2i" else "Standalone clips created in Video Studio."
@@ -249,8 +287,10 @@ class MythicStudio:
         parts = [clean_prompt]
         if style.strip():
             parts.append(f"Style: {style.strip()}")
-        if task != "t2i":
-            parts.append(f"Accel: {accel_profile}")
+        parts.append(f"Accel: {accel_profile}")
+        parts.append(f"Steps: {clamped_steps}")
+        if chosen_model:
+            parts.append(f"Model: {chosen_model}")
         if negative_prompt.strip():
             parts.append(f"Avoid: {negative_prompt.strip()}")
         if start_image:
@@ -266,11 +306,20 @@ class MythicStudio:
             duration_sec=0.0 if task == "t2i" else max(0.5, min(float(duration_sec), 15.0)),
             width=dims[0],
             height=dims[1],
+            steps=clamped_steps,
             seed=chosen_seed,
-            model_name=model_name,
+            model_name=chosen_model,
         )
         job = self.enqueue_shot(shot["id"], backend=backend)
-        return {"project_id": proj["id"], "shot": shot, "job": job, "task": task, "accel_profile": accel_profile}
+        return {
+            "project_id": proj["id"],
+            "shot": shot,
+            "job": job,
+            "task": task,
+            "accel_profile": accel_profile,
+            "steps": clamped_steps,
+            "model_name": chosen_model,
+        }
 
     def save_reference_image(self, project_id: str, filename: str, data_base64: str) -> dict:
         if not self.db.get_project(project_id):
@@ -393,6 +442,7 @@ class MythicStudio:
                 height=shot["height"],
                 duration_sec=shot["duration_sec"],
                 fps=shot["fps"],
+                steps=shot.get("steps", 12),
                 seed=shot["seed"],
                 model_path=shot.get("model_name"),
                 title=shot["title"],
@@ -720,13 +770,20 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 if p == "/api/quick-create":
                     raw_seed = body.get("seed")
                     seed_val = int(raw_seed) if raw_seed not in (None, "") else None
+                    raw_w = body.get("width")
+                    raw_h = body.get("height")
                     res = studio.quick_create(
                         str(body.get("prompt", "")),
                         task=str(body.get("task", "t2v")),
                         style=str(body.get("style", "Cinematic")),
                         aspect=str(body.get("aspect", "16:9")),
+                        resolution=str(body.get("resolution", "360p")),
+                        width=int(raw_w) if raw_w not in (None, "") else None,
+                        height=int(raw_h) if raw_h not in (None, "") else None,
                         duration_sec=float(body.get("duration_sec", 2.0)),
+                        steps=int(body.get("steps", 12)),
                         backend=str(body.get("backend", "auto")),
+                        model_name=body.get("model_name") or None,
                         recipe_id=body.get("recipe_id") or None,
                         accel_profile=str(body.get("accel_profile", "balanced")),
                         negative_prompt=str(body.get("negative_prompt", "")),

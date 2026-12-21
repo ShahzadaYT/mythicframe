@@ -22,9 +22,10 @@ VRAM_PROFILES: dict[str, dict] = {
 }
 
 ACCEL_PROFILES: dict[str, dict] = {
-    "quality": {"use_sage": False, "use_cache_dit": False, "cache_steps": 0},
-    "balanced": {"use_sage": True, "use_cache_dit": True, "cache_steps": 2},
+    "turbo": {"use_sage": True, "use_cache_dit": True, "cache_steps": 6},
     "fast": {"use_sage": True, "use_cache_dit": True, "cache_steps": 4},
+    "balanced": {"use_sage": True, "use_cache_dit": True, "cache_steps": 2},
+    "quality": {"use_sage": False, "use_cache_dit": False, "cache_steps": 0},
 }
 
 
@@ -215,6 +216,7 @@ class TorchCudaBackend(EngineBackend):
                     negative_prompt=req.negative_prompt or None,
                     width=req.width,
                     height=req.height,
+                    num_inference_steps=max(4, int(req.steps)),
                     generator=gen,
                     callback_on_step_end=_step_cb,
                 )
@@ -230,6 +232,7 @@ class TorchCudaBackend(EngineBackend):
                     width=req.width,
                     height=req.height,
                     num_frames=num_frames,
+                    num_inference_steps=max(4, int(req.steps)),
                     generator=gen,
                     callback_on_step_end=_step_cb,
                 )
