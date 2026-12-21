@@ -47,6 +47,8 @@ class ModelInfo:
     estimated_vram_gb: float = 0.0
     recommended_backends: list[str] = field(default_factory=list)
     quantization: str | None = None
+    role: str = "unknown"  # "diffusion", "vae", "text_encoder", "audio_vae", "lora", "unknown"
+    component_type: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -84,6 +86,82 @@ def _recommended_backends(fmt: str) -> list[str]:
     return ["torch_cuda", "sd_cpp"]
 
 
+_DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan"})
+
+
+def classify_component_role(arch: str, stem: str, keys: list[str] | None = None) -> tuple[str, str | None]:
+    """Classify a scanned model file into (role, component_type) for automatic stack pairing."""
+    lower_stem = stem.lower()
+    lower_arch = (arch or "").lower()
+    lower_keys = [k.lower() for k in (keys or [])]
+
+    if lower_arch == "lora" or "lora" in lower_stem:
+        return "lora", None
+
+    # Audio VAE (e.g., LTX 2.5 audio VAE) must be checked before generic VAE.
+    if ("audio" in lower_stem and "vae" in lower_stem) or lower_arch == "audio_vae":
+        return "audio_vae", "audio-vae-ltx"
+
+    # Text encoders
+    is_text_enc = (
+        lower_arch == "text-encoder"
+        or any(tok in lower_stem for tok in ("umt5", "t5xxl", "t5_xxl", "t5-xxl", "google_t5", "clip_l", "clip-l", "clip_g", "clip-g", "openclip", "qwen", "gemma", "text_encoder", "text-encoder"))
+        or (
+            bool(lower_keys)
+            and all(
+                k.startswith(("text_model.", "encoder.block.", "model.embed_tokens.", "model.layers."))
+                for k in lower_keys
+            )
+        )
+    )
+    if is_text_enc:
+        if "umt5" in lower_stem:
+            return "text_encoder", "umt5"
+        if "t5" in lower_stem:
+            return "text_encoder", "t5xxl"
+        if "clip_g" in lower_stem or "clip-g" in lower_stem or "openclip" in lower_stem:
+            return "text_encoder", "clip_g"
+        if "clip_l" in lower_stem or "clip-l" in lower_stem:
+            return "text_encoder", "clip_l"
+        if "qwen" in lower_stem:
+            return "text_encoder", "qwen"
+        if "gemma" in lower_stem:
+            return "text_encoder", "gemma"
+        return "text_encoder", "text-encoder"
+
+    # VAEs
+    is_vae = (
+        lower_arch == "vae"
+        or lower_stem in ("ae", "vae")
+        or lower_stem.endswith(("_ae", "-ae", "_vae", "-vae"))
+        or "vae" in lower_stem
+        or (
+            bool(lower_keys)
+            and all(
+                k.startswith(("encoder.", "decoder.", "quant_conv.", "post_quant_conv.", "first_stage_model."))
+                for k in lower_keys
+            )
+        )
+    )
+    if is_vae:
+        if "ltx" in lower_stem:
+            return "vae", "vae-ltx"
+        if "wan" in lower_stem:
+            return "vae", "vae-wan"
+        if "h3" in lower_stem or "minimax" in lower_stem:
+            return "vae", "vae-h3"
+        if "sdxl" in lower_stem:
+            return "vae", "vae-sdxl"
+        if "flux" in lower_stem or lower_stem == "ae" or lower_stem.endswith(("_ae", "-ae")):
+            return "vae", "vae-flux"
+        return "vae", "vae-generic"
+
+    if lower_arch in _DIFFUSION_ARCHS:
+        return "diffusion", lower_arch
+
+    return "unknown", None
+
+
 def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
     """Heuristic architecture classification inspired by InvokeAI's model scanner."""
     lower_keys = [k.lower() for k in keys]
@@ -92,12 +170,18 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
 
     if any("lora_up" in k or "lora_down" in k or "lora_a." in k or "lora_b." in k for k in lower_keys):
         return "lora"
+    if any(tok in lower_stem for tok in ("umt5", "t5xxl", "t5_xxl", "t5-xxl", "clip_l", "clip-l", "clip_g", "clip-g", "openclip", "qwen", "gemma", "text_encoder", "text-encoder")):
+        return "text-encoder"
+    if ("vae" in lower_stem) or lower_stem in ("ae", "vae") or lower_stem.endswith(("_ae", "-ae")):
+        return "vae"
     if "ltx" in lower_stem or "ltx" in meta_text or any("transformer_blocks" in k and "audio" in k for k in lower_keys):
         return "ltx"
     if "minimax" in lower_stem or "h3" in lower_stem or "minimax" in meta_text:
         return "minimax-h3"
     if "wan" in lower_stem or "wan" in meta_text or any("blocks." in k and "cross_attn.k_img" in k for k in lower_keys):
         return "wan"
+    if "hunyuan" in lower_stem or "hunyuan" in meta_text:
+        return "hunyuan"
     if "z-image" in lower_stem or "z_image" in lower_stem or "zimage" in lower_stem:
         return "z-image"
     if "flux" in lower_stem or "flux" in meta_text or any("double_blocks." in k or "single_blocks." in k for k in lower_keys):
@@ -179,6 +263,7 @@ def inspect_safetensors(path: Path) -> ModelInfo:
     metadata = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
     tensor_keys = [k for k in header.keys() if k != "__metadata__"]
     arch = _classify_tensor_keys(tensor_keys, metadata, path.stem)
+    role, comp_type = classify_component_role(arch, path.stem, tensor_keys)
     lic = metadata.get("license") or metadata.get("modelspec.license")
     lic_str = str(lic) if lic is not None else None
 
@@ -195,6 +280,8 @@ def inspect_safetensors(path: Path) -> ModelInfo:
         estimated_vram_gb=_estimate_vram_gb(size_bytes, arch, "safetensors"),
         recommended_backends=_recommended_backends("safetensors"),
         quantization=metadata.get("quantization") if isinstance(metadata.get("quantization"), str) else None,
+        role=role,
+        component_type=comp_type,
     )
 
 
@@ -235,6 +322,7 @@ def inspect_gguf(path: Path) -> ModelInfo:
     lic = str(kv_meta.get("general.license")).strip() if kv_meta.get("general.license") else None
     file_type = kv_meta.get("general.file_type")
     quant = f"ftype-{file_type}" if isinstance(file_type, int) else None
+    role, comp_type = classify_component_role(arch, path.stem, [])
 
     return ModelInfo(
         name=name or path.stem,
@@ -249,6 +337,8 @@ def inspect_gguf(path: Path) -> ModelInfo:
         estimated_vram_gb=_estimate_vram_gb(size_bytes, arch, "gguf"),
         recommended_backends=_recommended_backends("gguf"),
         quantization=quant,
+        role=role,
+        component_type=comp_type,
     )
 
 

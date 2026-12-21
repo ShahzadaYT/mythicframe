@@ -78,6 +78,9 @@ class TorchCudaBackend(EngineBackend):
     license = "Apache-2.0"
     required_vram_mib = 12000
 
+    def __init__(self, pipeline_manager: object | None = None) -> None:
+        self.pipeline_manager = pipeline_manager
+
     def probe(self) -> dict:
         has_torch = _has("torch")
         cuda_ok = False
@@ -132,6 +135,8 @@ class TorchCudaBackend(EngineBackend):
         *,
         accel_profile: str = "balanced",
         vram_profile: str | None = None,
+        pipeline_manager: object | None = None,
+        stack_key: str | None = None,
     ) -> GenerationResult:
         info = self.probe()
         if not info["available"]:
@@ -154,35 +159,62 @@ class TorchCudaBackend(EngineBackend):
             progress_cb(0.08)
 
         torch.cuda.reset_peak_memory_stats()
-        pipe = None
+        pm = pipeline_manager or self.pipeline_manager
+        eff_key = stack_key or f"{req.model_path}|{req.vae_path or ''}|{sorted((req.text_encoders or {}).items())}|{sorted(req.lora_paths or [])}"
+        pipe = pm.get_pipe_handle(eff_key) if pm is not None and hasattr(pm, "get_pipe_handle") else None
+        cache_hit = pipe is not None
         applied_accel: list[str] = []
         sage_patched = False
 
         try:
-            # Architecture-aware pipeline selection.
-            lower_m = req.model_path.lower()
-            loader_cls = diffusers.DiffusionPipeline
-            if "ltx" in lower_m and hasattr(diffusers, "LTXPipeline"):
-                loader_cls = diffusers.LTXPipeline
-            elif "wan" in lower_m and hasattr(diffusers, "WanPipeline"):
-                loader_cls = diffusers.WanPipeline
-            elif "flux" in lower_m and hasattr(diffusers, "FluxPipeline"):
-                loader_cls = diffusers.FluxPipeline
+            if pipe is None:
+                # Architecture-aware pipeline selection.
+                lower_m = f"{req.architecture or ''} {req.model_path}".lower()
+                loader_cls = diffusers.DiffusionPipeline
+                if "ltx" in lower_m and hasattr(diffusers, "LTXPipeline"):
+                    loader_cls = diffusers.LTXPipeline
+                elif "wan" in lower_m and hasattr(diffusers, "WanPipeline"):
+                    loader_cls = diffusers.WanPipeline
+                elif "flux" in lower_m and hasattr(diffusers, "FluxPipeline"):
+                    loader_cls = diffusers.FluxPipeline
+                elif "sdxl" in lower_m and hasattr(diffusers, "StableDiffusionXLPipeline"):
+                    loader_cls = diffusers.StableDiffusionXLPipeline
 
-            pipe = loader_cls.from_pretrained(req.model_path, torch_dtype=torch.bfloat16)
+                model_p = Path(req.model_path)
+                if model_p.is_file() and hasattr(loader_cls, "from_single_file"):
+                    pipe = loader_cls.from_single_file(str(model_p), torch_dtype=torch.bfloat16)
+                else:
+                    pipe = loader_cls.from_pretrained(req.model_path, torch_dtype=torch.bfloat16)
 
-            if vcfg["offload"] == "sequential" and hasattr(pipe, "enable_sequential_cpu_offload"):
-                pipe.enable_sequential_cpu_offload()
-            elif vcfg["offload"] == "model" and hasattr(pipe, "enable_model_cpu_offload"):
-                pipe.enable_model_cpu_offload()
-            else:
-                pipe = pipe.to("cuda")
+                if req.vae_path and hasattr(diffusers, "AutoencoderKL") and Path(req.vae_path).is_file():
+                    try:
+                        pipe.vae = diffusers.AutoencoderKL.from_single_file(req.vae_path, torch_dtype=torch.bfloat16)
+                    except Exception:
+                        pass
 
-            if hasattr(pipe, "vae"):
-                if vcfg["vae_tiling"] and hasattr(pipe.vae, "enable_tiling"):
-                    pipe.vae.enable_tiling()
-                if vcfg["vae_slicing"] and hasattr(pipe.vae, "enable_slicing"):
-                    pipe.vae.enable_slicing()
+                if req.lora_paths and hasattr(pipe, "load_lora_weights"):
+                    for lp in req.lora_paths:
+                        if Path(lp).is_file():
+                            try:
+                                pipe.load_lora_weights(lp)
+                            except Exception:
+                                pass
+
+                if vcfg["offload"] == "sequential" and hasattr(pipe, "enable_sequential_cpu_offload"):
+                    pipe.enable_sequential_cpu_offload()
+                elif vcfg["offload"] == "model" and hasattr(pipe, "enable_model_cpu_offload"):
+                    pipe.enable_model_cpu_offload()
+                else:
+                    pipe = pipe.to("cuda")
+
+                if hasattr(pipe, "vae"):
+                    if vcfg["vae_tiling"] and hasattr(pipe.vae, "enable_tiling"):
+                        pipe.vae.enable_tiling()
+                    if vcfg["vae_slicing"] and hasattr(pipe.vae, "enable_slicing"):
+                        pipe.vae.enable_slicing()
+
+                if pm is not None and hasattr(pm, "set_pipe_handle"):
+                    pm.set_pipe_handle(eff_key, pipe)
 
             if acfg["use_sage"] and info["accelerators"]["sageattention"]:
                 sage_patched = _apply_sage_attention(pipe)
@@ -261,11 +293,16 @@ class TorchCudaBackend(EngineBackend):
                     "accelerators": applied_accel,
                     "seed": req.seed,
                     "model_path": req.model_path,
+                    "vae_path": req.vae_path,
+                    "text_encoders": req.text_encoders or {},
+                    "lora_paths": req.lora_paths or [],
+                    "cache_hit": cache_hit,
                 },
             )
         finally:
             if sage_patched:
                 _restore_attention()
-            if pipe is not None:
-                del pipe
-            torch.cuda.empty_cache()
+            if pm is None:
+                if pipe is not None:
+                    del pipe
+                torch.cuda.empty_cache()

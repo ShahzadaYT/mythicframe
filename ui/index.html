@@ -30,7 +30,7 @@
         <span id="gate-label">gate: …</span>
       </button>
       <span class="status-pill" id="vram-pill">gpu lock: free</span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 30 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 34 tools</button>
     </div>
 
     <div id="global-progress" class="global-progress hidden" aria-hidden="true">
@@ -165,6 +165,7 @@
               <div class="segmented full" id="video-mode-pills">
                 <button type="button" class="seg active" data-mode="t2v">Text to Video</button>
                 <button type="button" class="seg" data-mode="i2v">Image to Video</button>
+                <button type="button" class="seg" data-mode="swap">Character Swap</button>
               </div>
               <input type="hidden" id="video-mode" value="t2v" />
             </div>
@@ -175,6 +176,84 @@
                 <span class="muted tiny">Generate a photo in Photo Studio and click “Animate in Video Studio”.</span>
               </div>
             </div>
+
+            <!-- Character Swap / Long Video Auto-Chaining Panel -->
+            <div id="swap-controls-panel" class="swap-panel hidden">
+              <div class="dock-group">
+                <div class="dock-label-row">
+                  <label for="swap-source-path" class="dock-label">Source Video</label>
+                  <button type="button" class="btn-secondary btn-sm" id="swap-sample-btn">Use 14s Sample Clip</button>
+                </div>
+                <input id="swap-source-path" type="text" placeholder="Path to .mp4 / .mov or upload below…" />
+                <div class="row-gap" style="margin-top:6px">
+                  <label class="btn-secondary btn-sm file-btn">
+                    Upload Video
+                    <input id="swap-source-file" type="file" accept="video/*" hidden />
+                  </label>
+                  <span id="swap-plan-readout" class="muted tiny mono">No clip loaded</span>
+                </div>
+              </div>
+
+              <div class="dock-group">
+                <div class="dock-label-row">
+                  <label for="swap-sheet-select" class="dock-label">Character Sheet</label>
+                  <label class="btn-secondary btn-sm file-btn">
+                    Upload Sheet
+                    <input id="swap-sheet-file" type="file" accept="image/*" hidden />
+                  </label>
+                </div>
+                <select id="swap-sheet-select">
+                  <option value="">Optional — use saved Persona / Sheet</option>
+                </select>
+                <div id="swap-sheet-status" class="muted tiny"></div>
+              </div>
+
+              <div class="dock-group">
+                <div class="dock-label">6-Section Swap Prompt (no timestamps)</div>
+                <div class="swap-prompt-grid">
+                  <input id="swap-src-subject" type="text" placeholder="1. Source subject (e.g. dancer in red hoodie)" />
+                  <input id="swap-target-char" type="text" placeholder="2. Target character (e.g. stylized caveman in fur tunic)" />
+                  <input id="swap-motion" type="text" placeholder="3. Motion &amp; action (keep exact choreography)" />
+                  <input id="swap-keep" type="text" placeholder="4. Keep unchanged (background, props, camera)" />
+                  <input id="swap-exclude" type="text" placeholder="5. Exclude original details (original face, hoodie)" />
+                  <input id="swap-env" type="text" placeholder="6. Environment &amp; lighting (match daylight)" />
+                </div>
+              </div>
+
+              <div class="dock-row-2">
+                <div class="dock-group">
+                  <label for="swap-chunk-frames" class="dock-label">Chunk Frames</label>
+                  <input id="swap-chunk-frames" type="number" min="48" max="320" step="2" value="158" />
+                </div>
+                <div class="dock-group">
+                  <label for="swap-overlap-frames" class="dock-label">Overlap Frames</label>
+                  <input id="swap-overlap-frames" type="number" min="0" max="64" step="2" value="22" />
+                </div>
+              </div>
+
+              <div class="swap-toggles">
+                <label class="switch-row" style="margin-top:0">
+                  <input id="swap-color-anchor" type="checkbox" checked />
+                  <span>Color-Drift Lock (Chunk-1 Anchor)</span>
+                </label>
+                <label class="switch-row" style="margin-top:4px">
+                  <input id="swap-seam-blend" type="checkbox" checked />
+                  <span>Seam Micro-Blend (4 frames)</span>
+                </label>
+              </div>
+
+              <div id="swap-status-box" class="muted tiny mono hidden"></div>
+
+              <div class="row-gap">
+                <button id="swap-run-btn" type="button" class="btn-primary lg full">
+                  <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
+                  <span>Run Character Swap</span>
+                </button>
+                <button id="swap-resume-btn" type="button" class="btn-secondary hidden">Resume</button>
+              </div>
+            </div>
+
+            <div id="standard-video-controls">
 
             <div class="dock-group">
               <div class="dock-label-row">
@@ -304,6 +383,7 @@
               <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
               <span>Generate Video</span>
             </button>
+            </div>
           </div>
         </div>
       </section>
@@ -802,6 +882,20 @@
           <div class="model-grid" id="starter-models-grid"></div>
         </div>
 
+        <div class="card" id="pipeline-card">
+          <div class="row-between" style="margin-bottom:8px">
+            <div>
+              <h3>Model Pipeline &amp; Component Stacks</h3>
+              <p class="muted tiny">Auto-pairs Diffusion models with matching VAEs, Text Encoders (T5-XXL, UMT5, CLIP-L/G, Qwen), and LoRAs for smooth hot-switching.</p>
+            </div>
+            <div class="row-gap">
+              <span class="badge-status" id="pipeline-state-pill">Idle · VRAM Free</span>
+              <button id="pipeline-unload-btn" type="button" class="btn-secondary btn-sm">Unload VRAM</button>
+            </div>
+          </div>
+          <div id="pipeline-stacks-list" class="list-compact"></div>
+        </div>
+
         <div class="card">
           <h3>Registered Local Models</h3>
           <div class="model-grid" id="models-list"></div>
@@ -971,7 +1065,7 @@
         <div class="page-head">
           <div>
             <h1>Agents &amp; MCP</h1>
-            <p class="subtitle">Connect cloud or local AI agents to the exact same 30 token-lean tools with automatic GPU lock handoff.</p>
+            <p class="subtitle">Connect cloud or local AI agents to the exact same 34 token-lean tools with automatic GPU lock handoff.</p>
           </div>
         </div>
 

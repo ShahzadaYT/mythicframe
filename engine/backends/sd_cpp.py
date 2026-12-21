@@ -66,10 +66,26 @@ class SdCppBackend(EngineBackend):
         ]
         if req.negative_prompt:
             cmd.extend(["-n", req.negative_prompt])
+        if req.vae_path:
+            cmd.extend(["--vae", req.vae_path])
+        if req.text_encoders:
+            for slot, enc_path in sorted(req.text_encoders.items()):
+                if not enc_path:
+                    continue
+                if slot in ("t5xxl", "umt5"):
+                    cmd.extend(["--t5xxl", enc_path])
+                elif slot == "clip_l":
+                    cmd.extend(["--clip_l", enc_path])
+                elif slot == "clip_g":
+                    cmd.extend(["--clip_g", enc_path])
+                elif slot in ("qwen", "gemma", "llm"):
+                    cmd.extend(["--llm", enc_path])
         if low_vram:
             cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"])
         if lora_dir:
             cmd.extend(["--lora-model-dir", lora_dir])
+        elif req.lora_paths:
+            cmd.extend(["--lora-model-dir", str(Path(req.lora_paths[0]).parent)])
         return cmd
 
     def generate(

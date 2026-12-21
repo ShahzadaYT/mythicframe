@@ -19,11 +19,23 @@ from urllib.parse import urlparse
 from engine import __version__
 from engine.backends.base import GenerationRequest
 from engine.backends.registry import BackendRegistry
+from engine.chainer import (
+    DEFAULT_CHUNK_FRAMES,
+    DEFAULT_FPS,
+    DEFAULT_OVERLAP_FRAMES,
+    DEFAULT_SEAM_BLEND_FRAMES,
+    compile_swap_prompt,
+    generate_sample_source_video,
+    plan_chunks,
+    probe_video,
+    run_swap_chain,
+)
 from engine.compiler import compile_comfy_workflow
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher
 from engine.models import inspect_model_file, scan_models_folder
+from engine.pipeline import PipelineManager, resolve_model_stacks, resolve_stack_for_request
 from engine.safety import (
     AdmissionPolicy,
     LicenseGuard,
@@ -90,6 +102,10 @@ class MythicStudio:
         self.config.ensure_dirs()
         self.db = StudioDB(self.config.db_path)
         self.registry = BackendRegistry()
+        self.pipeline = PipelineManager()
+        cuda_be = self.registry._by_name.get("torch_cuda")
+        if cuda_be is not None and hasattr(cuda_be, "pipeline_manager"):
+            cuda_be.pipeline_manager = self.pipeline
         self.downloader = ModelDownloader()
         self.vram = VramCoordinator(
             lock_file=self.config.lock_file,
@@ -115,6 +131,7 @@ class MythicStudio:
             "backends": self.registry.list_status(),
             "queue_depth": self._jobs.qsize(),
             "vram": self.vram.status(),
+            "pipeline": self.pipeline.status(),
             "gate_mode": self.config.gate_mode,
             "hardware": hw,
         }
@@ -145,6 +162,195 @@ class MythicStudio:
         out["cut_url"] = self._media_url(cut.get("cut_path"))
         out["fcpxml_url"] = self._media_url(cut.get("fcpxml_path"))
         return out
+
+    def _decorate_swap(self, swap: dict) -> dict:
+        out = dict(swap)
+        out["output_url"] = self._media_url(swap.get("output_path"))
+        out["contact_sheet_url"] = self._media_url(swap.get("contact_sheet_path"))
+        out["source_url"] = self._media_url(swap.get("source_video"))
+        out["sheet_url"] = self._media_url(swap.get("character_sheet"))
+        return out
+
+    def get_pipeline_overview(self) -> dict[str, Any]:
+        resolved = resolve_model_stacks(self.db.list_models(), self.db.list_model_overrides())
+        return {
+            "manager": self.pipeline.status(),
+            "stacks": resolved["stacks"],
+            "components": resolved["components"],
+        }
+
+    def switch_model_stack(self, model_ref: str) -> dict[str, Any]:
+        stack = resolve_stack_for_request(model_ref, self.db.list_models(), self.db.list_model_overrides())
+        if not stack:
+            raise KeyError(f"No matching local model stack for: {model_ref}")
+        transition = self.pipeline.prepare_transition(stack)
+        return {"transition": transition, "stack": stack.to_dict(), "manager": self.pipeline.status()}
+
+    def unload_pipeline(self) -> dict[str, Any]:
+        res = self.pipeline.unload_all()
+        return {**res, "manager": self.pipeline.status()}
+
+    def set_model_override(
+        self,
+        model_id: str,
+        *,
+        vae_path: str | None = None,
+        text_encoders: dict[str, str] | None = None,
+        lora_paths: list[str] | None = None,
+    ) -> dict[str, Any]:
+        ov = self.db.set_model_override(
+            model_id,
+            vae_path=self._clean_path_str(vae_path) or None,
+            text_encoders={str(k): self._clean_path_str(v) for k, v in (text_encoders or {}).items() if self._clean_path_str(v)},
+            lora_paths=[self._clean_path_str(x) for x in (lora_paths or []) if self._clean_path_str(x)],
+        )
+        return {"override": ov, "pipeline": self.get_pipeline_overview()}
+
+    def _clean_path_str(self, raw: str | None) -> str:
+        s = str(raw or "").strip()
+        if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+            s = s[1:-1].strip()
+        return s
+
+    def upload_swap_media(self, filename: str, data_base64: str, kind: str = "video") -> dict[str, Any]:
+        raw = data_base64.strip()
+        if "," in raw and raw.startswith("data:"):
+            raw = raw.split(",", 1)[1]
+        data = base64.b64decode(raw)
+        safe_name = "".join(c if c.isalnum() or c in "._-" else "_" for c in Path(filename).name) or (
+            "source.mp4" if kind == "video" else "sheet.png"
+        )
+        uploads_dir = self.config.media_dir / "swaps" / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        dest = uploads_dir / f"{int(time.time() * 1000)}_{safe_name}"
+        dest.write_bytes(data)
+        out: dict[str, Any] = {"path": str(dest), "url": self._media_url(str(dest)), "kind": kind}
+        if kind == "video":
+            info = probe_video(dest)
+            out["probe"] = info
+            out["plan"] = plan_chunks(info["total_frames"], fps=DEFAULT_FPS)
+        return out
+
+    def create_sample_swap_clip(self, duration_sec: float = 14.0) -> dict[str, Any]:
+        uploads_dir = self.config.media_dir / "swaps" / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        dur = max(2.0, min(60.0, float(duration_sec)))
+        dest = uploads_dir / f"sample_{int(round(dur))}s.mp4"
+        if not dest.is_file() or dest.stat().st_size == 0:
+            generate_sample_source_video(dest, duration_sec=dur, width=640, height=360, fps=DEFAULT_FPS)
+        info = probe_video(dest)
+        return {
+            "path": str(dest),
+            "url": self._media_url(str(dest)),
+            "probe": info,
+            "plan": plan_chunks(info["total_frames"], fps=DEFAULT_FPS),
+        }
+
+    def _spawn_swap_worker(self, swap: dict[str, Any]) -> None:
+        swap_id = swap["id"]
+        work_dir = self.config.media_dir / "swaps" / swap_id
+
+        def _worker() -> None:
+            if not self.vram.acquire_gpu(swap_id, 0):
+                self.db.update_swap_job(swap_id, status="failed", error="GPU currently held by another job")
+                return
+            try:
+                self.db.update_swap_job(swap_id, status="running", error=None)
+                res = run_swap_chain(
+                    swap_id=swap_id,
+                    source_video=Path(swap["source_video"]),
+                    work_dir=work_dir,
+                    character_sheet=Path(swap["character_sheet"]) if swap.get("character_sheet") else None,
+                    prompt_sections=swap.get("prompt_sections") or {},
+                    compiled_prompt=swap.get("compiled_prompt") or "",
+                    fps=int(swap.get("fps") or DEFAULT_FPS),
+                    chunk_frames=int(swap.get("chunk_frames") or DEFAULT_CHUNK_FRAMES),
+                    overlap_frames=int(swap.get("overlap_frames") or DEFAULT_OVERLAP_FRAMES),
+                    seam_blend_frames=int(swap.get("seam_blend_frames") if swap.get("seam_blend_frames") is not None else DEFAULT_SEAM_BLEND_FRAMES),
+                    color_anchor=bool(swap.get("color_anchor", True)),
+                    progress_cb=lambda done, total: self.db.update_swap_job(
+                        swap_id, completed_chunks=done, total_chunks=total
+                    ),
+                )
+                self.db.update_swap_job(
+                    swap_id,
+                    status="done",
+                    total_chunks=res["total_chunks"],
+                    completed_chunks=res["completed_chunks"],
+                    skipped_tail_frames=res["skipped_tail_frames"],
+                    output_path=res["output_path"],
+                    contact_sheet_path=res["contact_sheet_path"],
+                    render_ms=res["render_ms"],
+                    error=None,
+                )
+            except Exception as exc:
+                self.db.update_swap_job(swap_id, status="failed", error=str(exc))
+            finally:
+                self.vram.release_gpu(swap_id)
+
+        threading.Thread(target=_worker, daemon=True, name=f"mf-swap-{swap_id}").start()
+
+    def start_swap_job(
+        self,
+        *,
+        source_video: str,
+        title: str = "Character Swap",
+        character_sheet: str | None = None,
+        prompt_sections: dict[str, Any] | None = None,
+        model_name: str | None = None,
+        fps: int = DEFAULT_FPS,
+        chunk_frames: int = DEFAULT_CHUNK_FRAMES,
+        overlap_frames: int = DEFAULT_OVERLAP_FRAMES,
+        seam_blend_frames: int = DEFAULT_SEAM_BLEND_FRAMES,
+        color_anchor: bool = True,
+        project_id: str | None = None,
+    ) -> dict[str, Any]:
+        src_clean = self._clean_path_str(source_video)
+        if not src_clean:
+            raise ValueError("source_video path is required")
+        src_path = Path(src_clean)
+        if not src_path.is_file():
+            raise FileNotFoundError(f"Source video not found: {src_path}")
+
+        sheet_clean = self._clean_path_str(character_sheet) or None
+        if sheet_clean and sheet_clean.startswith("/media/"):
+            sheet_clean = str(safe_resolve_path(self.config.media_dir, sheet_clean[len("/media/") :]))
+
+        info = probe_video(src_path)
+        plan = plan_chunks(
+            max(1, int(round(info["duration_sec"] * max(1, int(fps))))),
+            fps=int(fps),
+            chunk_frames=int(chunk_frames),
+            overlap_frames=int(overlap_frames),
+        )
+        compiled = compile_swap_prompt(prompt_sections)
+        swap = self.db.create_swap_job(
+            source_video=str(src_path),
+            title=title,
+            character_sheet=sheet_clean,
+            prompt_json=prompt_sections or {},
+            compiled_prompt=compiled,
+            model_name=model_name,
+            fps=int(fps),
+            chunk_frames=int(chunk_frames),
+            overlap_frames=int(overlap_frames),
+            seam_blend_frames=int(seam_blend_frames),
+            color_anchor=bool(color_anchor),
+            project_id=project_id,
+            total_chunks=len(plan["chunks"]),
+            skipped_tail_frames=plan["skipped_tail_frames"],
+        )
+        self._spawn_swap_worker(swap)
+        return self._decorate_swap(swap)
+
+    def resume_swap_job(self, swap_id: str) -> dict[str, Any]:
+        swap = self.db.get_swap_job(swap_id)
+        if not swap:
+            raise KeyError(f"Swap job not found: {swap_id}")
+        self.db.update_swap_job(swap_id, status="queued", error=None)
+        refreshed = self.db.get_swap_job(swap_id) or swap
+        self._spawn_swap_worker(refreshed)
+        return self._decorate_swap(refreshed)
 
     def get_project(self, project_id: str) -> dict | None:
         proj = self.db.get_project(project_id)
@@ -551,6 +757,12 @@ class MythicStudio:
         try:
             bible_entries = self.db.list_bible(shot["project_id"])
             compiled_prompt = compile_shot_prompt(shot["prompt"], bible_entries)
+            resolved_stack = resolve_stack_for_request(
+                shot.get("model_name"),
+                self.db.list_models(),
+                self.db.list_model_overrides(),
+            )
+            transition = self.pipeline.prepare_transition(resolved_stack) if resolved_stack else None
             self.db.update_job(job_id, state="running", progress=0.05, backend=backend.name, admission=adm_dict)
             req = GenerationRequest(
                 job_id=job_id,
@@ -562,7 +774,11 @@ class MythicStudio:
                 fps=shot["fps"],
                 steps=shot.get("steps", 12),
                 seed=shot["seed"],
-                model_path=shot.get("model_name"),
+                model_path=resolved_stack.diffusion_path if resolved_stack else shot.get("model_name"),
+                architecture=resolved_stack.architecture if resolved_stack else None,
+                vae_path=resolved_stack.vae_path if resolved_stack else None,
+                text_encoders=resolved_stack.text_encoders if resolved_stack else None,
+                lora_paths=resolved_stack.lora_paths if resolved_stack else None,
                 title=shot["title"],
             )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
@@ -574,6 +790,8 @@ class MythicStudio:
             provenance = dict(res.provenance)
             provenance["prompt_hash"] = compiled_prompt["prompt_hash"]
             provenance["bible_entries"] = compiled_prompt["entries_used"]
+            if transition is not None:
+                provenance["pipeline_transition"] = transition
             take = self.db.create_take(
                 shot_id=shot["id"],
                 project_id=shot["project_id"],
@@ -749,6 +967,51 @@ class MythicStudio:
             return self.db.list_recipes()
         if name == "save_recipe":
             return self.db.save_recipe(str(args["name"]), dict(args["recipe"]), source=str(args.get("source", "mcp")))
+        if name == "start_character_swap":
+            sections = args.get("prompt_sections") or {
+                "source_subject": args.get("source_subject", ""),
+                "target_character": args.get("target_character", ""),
+                "motion_action": args.get("motion_action", ""),
+                "keep_unchanged": args.get("keep_unchanged", ""),
+                "exclude_original": args.get("exclude_original", ""),
+                "environment_lighting": args.get("environment_lighting", ""),
+            }
+            swap = self.start_swap_job(
+                source_video=str(args["source_video"]),
+                title=str(args.get("title", "Character Swap")),
+                character_sheet=args.get("character_sheet") or None,
+                prompt_sections=sections,
+                fps=int(args.get("fps", DEFAULT_FPS)),
+                chunk_frames=int(args.get("chunk_frames", DEFAULT_CHUNK_FRAMES)),
+                overlap_frames=int(args.get("overlap_frames", DEFAULT_OVERLAP_FRAMES)),
+                seam_blend_frames=int(args.get("seam_blend_frames", DEFAULT_SEAM_BLEND_FRAMES)),
+                color_anchor=bool(args.get("color_anchor", True)),
+            )
+            return {
+                "swap_id": swap["id"],
+                "status": swap["status"],
+                "total_chunks": swap["total_chunks"],
+                "skipped_tail_frames": swap["skipped_tail_frames"],
+            }
+        if name == "get_swap_status":
+            swap = self.db.get_swap_job(str(args["swap_id"]))
+            if not swap:
+                raise KeyError(f"Swap job not found: {args['swap_id']}")
+            dec = self._decorate_swap(swap)
+            return {
+                "id": dec["id"],
+                "status": dec["status"],
+                "completed_chunks": dec["completed_chunks"],
+                "total_chunks": dec["total_chunks"],
+                "skipped_tail_frames": dec["skipped_tail_frames"],
+                "output_url": dec["output_url"],
+                "contact_sheet_url": dec["contact_sheet_url"],
+                "error": dec["error"],
+            }
+        if name == "pipeline_status":
+            return self.get_pipeline_overview()
+        if name == "switch_model_stack":
+            return self.switch_model_stack(str(args["model_ref"]))
         raise ValueError(f"Unknown MCP tool: {name}")
 
 
@@ -819,6 +1082,20 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 return
             if p == "/api/models/downloads":
                 self._send_json(200, {"downloads": studio.downloader.status()})
+                return
+            if p == "/api/pipeline/status":
+                self._send_json(200, studio.get_pipeline_overview())
+                return
+            if p == "/api/swaps":
+                self._send_json(200, {"swaps": [studio._decorate_swap(s) for s in studio.db.list_swap_jobs()]})
+                return
+            if p.startswith("/api/swaps/"):
+                sid = p.split("/")[3]
+                swap = studio.db.get_swap_job(sid)
+                if not swap:
+                    self._send_json(404, {"error": "Swap job not found"})
+                    return
+                self._send_json(200, studio._decorate_swap(swap))
                 return
             if p == "/api/recipes":
                 self._send_json(200, {"recipes": studio.db.list_recipes()})
@@ -1007,6 +1284,79 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 if p == "/api/dialog/pick-folder":
                     res = studio.pick_folder_dialog()
                     self._send_json(200, res)
+                    return
+
+                if p == "/api/pipeline/switch":
+                    ref = str(body.get("model_ref") or body.get("model_id") or "")
+                    self._send_json(200, studio.switch_model_stack(ref))
+                    return
+
+                if p == "/api/pipeline/unload":
+                    self._send_json(200, studio.unload_pipeline())
+                    return
+
+                if p == "/api/pipeline/override":
+                    mid = str(body.get("model_id", "")).strip()
+                    if not mid:
+                        raise ValueError("model_id is required")
+                    res = studio.set_model_override(
+                        mid,
+                        vae_path=body.get("vae_path"),
+                        text_encoders=body.get("text_encoders") if isinstance(body.get("text_encoders"), dict) else None,
+                        lora_paths=body.get("lora_paths") if isinstance(body.get("lora_paths"), list) else None,
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if p == "/api/swaps/upload":
+                    res = studio.upload_swap_media(
+                        str(body.get("filename", "upload.mp4")),
+                        str(body.get("data_base64", "")),
+                        kind=str(body.get("kind", "video")),
+                    )
+                    self._send_json(201, res)
+                    return
+
+                if p == "/api/swaps/sample":
+                    res = studio.create_sample_swap_clip(float(body.get("duration_sec", 14.0)))
+                    self._send_json(201, res)
+                    return
+
+                if p == "/api/swaps/plan":
+                    fps_val = int(body.get("fps", DEFAULT_FPS))
+                    if body.get("total_frames") is not None:
+                        total_f = int(body["total_frames"])
+                    else:
+                        total_f = int(round(float(body.get("duration_sec", 0.0)) * fps_val))
+                    plan = plan_chunks(
+                        total_f,
+                        fps=fps_val,
+                        chunk_frames=int(body.get("chunk_frames", DEFAULT_CHUNK_FRAMES)),
+                        overlap_frames=int(body.get("overlap_frames", DEFAULT_OVERLAP_FRAMES)),
+                    )
+                    self._send_json(200, plan)
+                    return
+
+                if p == "/api/swaps":
+                    swap = studio.start_swap_job(
+                        source_video=str(body.get("source_video", "")),
+                        title=str(body.get("title", "Character Swap")),
+                        character_sheet=body.get("character_sheet") or None,
+                        prompt_sections=body.get("prompt_sections") if isinstance(body.get("prompt_sections"), dict) else {},
+                        model_name=body.get("model_name") or None,
+                        fps=int(body.get("fps", DEFAULT_FPS)),
+                        chunk_frames=int(body.get("chunk_frames", DEFAULT_CHUNK_FRAMES)),
+                        overlap_frames=int(body.get("overlap_frames", DEFAULT_OVERLAP_FRAMES)),
+                        seam_blend_frames=int(body.get("seam_blend_frames", DEFAULT_SEAM_BLEND_FRAMES)),
+                        color_anchor=bool(body.get("color_anchor", True)),
+                        project_id=body.get("project_id") or None,
+                    )
+                    self._send_json(202, swap)
+                    return
+
+                if p.startswith("/api/swaps/") and p.endswith("/resume"):
+                    sid = p.split("/")[3]
+                    self._send_json(202, studio.resume_swap_job(sid))
                     return
 
                 if p == "/api/sheets/compile":

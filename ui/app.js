@@ -165,6 +165,13 @@ function setVideoMode(mode) {
   document.querySelectorAll("#video-mode-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   document.getElementById("video-mode").value = mode;
   document.getElementById("start-frame-group").classList.toggle("hidden", mode !== "i2v");
+  const swapPanel = document.getElementById("swap-controls-panel");
+  const stdPanel = document.getElementById("standard-video-controls");
+  if (swapPanel) swapPanel.classList.toggle("hidden", mode !== "swap");
+  if (stdPanel) stdPanel.classList.toggle("hidden", mode === "swap");
+  if (mode === "swap") {
+    refreshSwapSheetChoices().catch(() => {});
+  }
 }
 
 function setStartFrame(url, promptHint = "") {
@@ -381,6 +388,7 @@ async function refreshModels() {
     ],
     models
   );
+  if (typeof refreshPipeline === "function") refreshPipeline().catch(() => {});
   const el = document.getElementById("models-list");
   if (!models.length) {
     el.innerHTML = `<div class="muted tiny">No local models scanned yet. Drop a workflow or scan a models folder above.</div>`;
@@ -1903,4 +1911,384 @@ function initPersonaStudio() {
     await selectProject(activeProjectId);
     showToast("Persona saved to Story Bible", "ok");
   };
+}
+
+// --- Long-Video Character Swap & Auto-Chaining ---
+let activeSwapId = null;
+let swapPollTimer = null;
+let uploadedSwapSheetPath = null;
+
+async function refreshSwapSheetChoices() {
+  const sel = document.getElementById("swap-sheet-select");
+  if (!sel) return;
+  try {
+    const { personas } = await api("/api/personas");
+    const opts = [`<option value="">Optional — use saved Persona / Sheet</option>`];
+    for (const p of personas || []) {
+      const media = p.sheet_url || p.face_url || p.body_url;
+      if (media) {
+        opts.push(`<option value="${media}">${p.name} (${p.trigger_word})</option>`);
+      }
+    }
+    sel.innerHTML = opts.join("");
+  } catch {
+    // ignore
+  }
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error || new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+function showSwapOnStage(swap) {
+  const emptyEl = document.getElementById("stage-empty");
+  const renderingEl = document.getElementById("stage-rendering");
+  const previewEl = document.getElementById("quick-preview");
+  const statusEl = document.getElementById("quick-status");
+  const statusBox = document.getElementById("swap-status-box");
+  const resumeBtn = document.getElementById("swap-resume-btn");
+
+  const done = swap.completed_chunks || 0;
+  const total = swap.total_chunks || 0;
+  const label = total > 0 ? `Chunk ${done} / ${total}` : swap.status;
+
+  if (statusBox) {
+    statusBox.classList.remove("hidden");
+    statusBox.textContent = swap.error
+      ? `Failed (${label}): ${swap.error}`
+      : `Swap ${swap.status}: ${label}${swap.skipped_tail_frames ? ` · skipped ${swap.skipped_tail_frames}f tail` : ""}`;
+  }
+  if (resumeBtn) {
+    resumeBtn.classList.toggle("hidden", swap.status !== "failed");
+  }
+
+  if (swap.status === "queued" || swap.status === "running") {
+    emptyEl.classList.add("hidden");
+    previewEl.classList.add("hidden");
+    renderingEl.classList.remove("hidden");
+    if (statusEl) statusEl.textContent = `Chaining ${label}…`;
+    return;
+  }
+
+  renderingEl.classList.add("hidden");
+  if (swap.status === "done" && swap.output_url) {
+    emptyEl.classList.add("hidden");
+    previewEl.classList.remove("hidden");
+    const sheetBtn = swap.contact_sheet_url
+      ? `<button type="button" class="btn-secondary btn-sm" id="swap-open-sheet-btn">4×3 Sheet</button>`
+      : "";
+    previewEl.innerHTML =
+      `<video src="${swap.output_url}" controls autoplay loop muted playsinline></video>` +
+      `<div class="stage-overlay-top">` +
+      `<span class="meta-chip mono">swap · ${swap.total_chunks} chunks · ${swap.render_ms}ms</span>` +
+      `<div class="row-gap">${sheetBtn}<a class="open-link" href="${swap.output_url}" target="_blank" rel="noopener">Open MP4</a></div>` +
+      `</div>`;
+    const sheetBtnEl = document.getElementById("swap-open-sheet-btn");
+    if (sheetBtnEl && swap.contact_sheet_url) {
+      sheetBtnEl.onclick = () => openLightbox(swap.contact_sheet_url);
+    }
+  }
+}
+
+function pollSwap(swapId) {
+  if (swapPollTimer) clearInterval(swapPollTimer);
+  swapPollTimer = setInterval(async () => {
+    try {
+      const swap = await api(`/api/swaps/${swapId}`);
+      showSwapOnStage(swap);
+      if (swap.status === "done") {
+        clearInterval(swapPollTimer);
+        swapPollTimer = null;
+        showToast(`Character swap complete (${swap.total_chunks} chunks)`, "ok");
+      } else if (swap.status === "failed") {
+        clearInterval(swapPollTimer);
+        swapPollTimer = null;
+        showToast(swap.error || "Character swap failed", "error");
+      }
+    } catch (err) {
+      clearInterval(swapPollTimer);
+      swapPollTimer = null;
+      showToast(err.message, "error");
+    }
+  }, 400);
+}
+
+function initCharacterSwap() {
+  const sampleBtn = document.getElementById("swap-sample-btn");
+  const srcInput = document.getElementById("swap-source-path");
+  const srcFile = document.getElementById("swap-source-file");
+  const sheetFile = document.getElementById("swap-sheet-file");
+  const sheetSel = document.getElementById("swap-sheet-select");
+  const sheetStatus = document.getElementById("swap-sheet-status");
+  const planReadout = document.getElementById("swap-plan-readout");
+  const runBtn = document.getElementById("swap-run-btn");
+  const resumeBtn = document.getElementById("swap-resume-btn");
+  if (!sampleBtn || !runBtn) return;
+
+  const updatePlanText = (probe, plan) => {
+    if (!planReadout) return;
+    const ch = (plan?.chunks || []).length;
+    const tail = plan?.skipped_tail_frames ? ` · skip ${plan.skipped_tail_frames}f tail` : "";
+    planReadout.textContent = `${probe.duration_sec}s · ${ch} chunk(s) @ ${plan.fps}fps · ${plan.overlap_frames}f overlap${tail}`;
+  };
+
+  sampleBtn.onclick = async () => {
+    sampleBtn.disabled = true;
+    try {
+      const res = await api("/api/swaps/sample", {
+        method: "POST",
+        body: JSON.stringify({ duration_sec: 14.0 }),
+      });
+      srcInput.value = res.path;
+      updatePlanText(res.probe, res.plan);
+      showToast("14s sample clip ready", "ok");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      sampleBtn.disabled = false;
+    }
+  };
+
+  srcFile.onchange = async () => {
+    const f = srcFile.files?.[0];
+    if (!f) return;
+    try {
+      planReadout.textContent = "Uploading…";
+      const data_base64 = await readFileAsBase64(f);
+      const res = await api("/api/swaps/upload", {
+        method: "POST",
+        body: JSON.stringify({ filename: f.name, data_base64, kind: "video" }),
+      });
+      srcInput.value = res.path;
+      updatePlanText(res.probe, res.plan);
+      showToast(`Loaded ${f.name}`, "ok");
+    } catch (err) {
+      planReadout.textContent = "Upload failed";
+      showToast(err.message, "error");
+    }
+  };
+
+  sheetFile.onchange = async () => {
+    const f = sheetFile.files?.[0];
+    if (!f) return;
+    try {
+      const data_base64 = await readFileAsBase64(f);
+      const res = await api("/api/swaps/upload", {
+        method: "POST",
+        body: JSON.stringify({ filename: f.name, data_base64, kind: "image" }),
+      });
+      uploadedSwapSheetPath = res.path;
+      if (sheetStatus) sheetStatus.textContent = `Uploaded sheet: ${f.name}`;
+      showToast("Character sheet ready", "ok");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  sheetSel.onchange = () => {
+    if (sheetSel.value) {
+      uploadedSwapSheetPath = null;
+      if (sheetStatus) sheetStatus.textContent = "Using selected persona sheet";
+    }
+  };
+
+  runBtn.onclick = async () => {
+    const source_video = srcInput.value.trim();
+    if (!source_video) {
+      showToast("Pick a source video or click Use 14s Sample Clip", "error");
+      return;
+    }
+    runBtn.disabled = true;
+    try {
+      const sheetRef = uploadedSwapSheetPath || sheetSel.value || null;
+      const swap = await api("/api/swaps", {
+        method: "POST",
+        body: JSON.stringify({
+          source_video,
+          character_sheet: sheetRef,
+          chunk_frames: Number(document.getElementById("swap-chunk-frames").value || 158),
+          overlap_frames: Number(document.getElementById("swap-overlap-frames").value || 22),
+          color_anchor: Boolean(document.getElementById("swap-color-anchor").checked),
+          seam_blend_frames: document.getElementById("swap-seam-blend").checked ? 4 : 0,
+          prompt_sections: {
+            source_subject: document.getElementById("swap-src-subject").value.trim(),
+            target_character: document.getElementById("swap-target-char").value.trim(),
+            motion_action: document.getElementById("swap-motion").value.trim(),
+            keep_unchanged: document.getElementById("swap-keep").value.trim(),
+            exclude_original: document.getElementById("swap-exclude").value.trim(),
+            environment_lighting: document.getElementById("swap-env").value.trim(),
+          },
+        }),
+      });
+      activeSwapId = swap.id;
+      showSwapOnStage(swap);
+      pollSwap(swap.id);
+      showToast(`Started swap (${swap.total_chunks} chunks)`, "info");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      runBtn.disabled = false;
+    }
+  };
+
+  resumeBtn.onclick = async () => {
+    if (!activeSwapId) return;
+    try {
+      const swap = await api(`/api/swaps/${activeSwapId}/resume`, { method: "POST", body: "{}" });
+      showSwapOnStage(swap);
+      pollSwap(swap.id);
+      showToast("Resuming character swap…", "info");
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  initCharacterSwap();
+  initPipelineUI();
+});
+
+// --- Unified Model Pipeline & Component Stacks ---
+async function refreshPipeline() {
+  const pill = document.getElementById("pipeline-state-pill");
+  const list = document.getElementById("pipeline-stacks-list");
+  if (!pill || !list) return;
+  try {
+    const data = await api("/api/pipeline/status");
+    const mgr = data.manager || {};
+    if (mgr.state === "loaded" && mgr.active_model) {
+      pill.textContent = `Loaded · ${mgr.active_model} · ${mgr.switch_count || 0} switches`;
+      pill.className = "badge-status status-done";
+    } else {
+      pill.textContent = `Idle · VRAM Free`;
+      pill.className = "badge-status";
+    }
+
+    const stacks = data.stacks || [];
+    const vaes = (data.components && data.components.vaes) || [];
+
+    // Sync local stacks into Video/Photo Studio model dropdowns
+    for (const selId of ["video-model", "photo-model"]) {
+      const sel = document.getElementById(selId);
+      if (!sel) continue;
+      const oldGroup = sel.querySelector('optgroup[data-local-stacks="1"]');
+      if (oldGroup) oldGroup.remove();
+      if (stacks.length) {
+        const og = document.createElement("optgroup");
+        og.label = "Local Scanned Stacks";
+        og.dataset.localStacks = "1";
+        for (const st of stacks) {
+          const opt = document.createElement("option");
+          opt.value = st.model_id;
+          opt.textContent = `${st.name} (${st.architecture}${st.ready ? "" : " · missing parts"})`;
+          og.appendChild(opt);
+        }
+        sel.appendChild(og);
+      }
+    }
+
+    if (!stacks.length) {
+      list.innerHTML = `<div class="muted tiny">No diffusion stacks detected yet. Scan a local models folder above to auto-pair Diffusion + VAE + Text Encoders.</div>`;
+      return;
+    }
+
+    list.innerHTML = "";
+    for (const st of stacks) {
+      const isActive = mgr.active_model_id === st.model_id;
+      const row = document.createElement("div");
+      row.className = `stack-row ${isActive ? "active-stack" : ""}`;
+
+      const badgeClass = st.ready ? "status-done" : "status-pending_review";
+      const badgeText = st.ready ? "Ready" : `Missing: ${(st.missing_roles || []).join(", ")}`;
+      const encEntries = Object.entries(st.text_encoders || {});
+      const encText = encEntries.length
+        ? encEntries.map(([slot, p]) => `${slot}: ${p.split(/[\\/]/).pop()}`).join(" · ")
+        : st.self_contained
+          ? "Bundled (self-contained)"
+          : "None paired";
+
+      row.innerHTML =
+        `<div class="row-between">` +
+        `<div class="stack-meta"><strong>${st.name}</strong><span class="badge-status">${st.architecture}</span><span class="badge-status ${badgeClass}">${badgeText}</span></div>` +
+        `</div>` +
+        `<div class="stack-controls">` +
+        `<div class="dock-group"><label class="dock-label">VAE</label><select class="stack-vae-select"></select></div>` +
+        `<div class="dock-group"><span class="dock-label">Text Encoders</span><div class="tiny mono muted">${encText}</div></div>` +
+        `<button type="button" class="btn-secondary btn-sm stack-switch-btn">${isActive ? "Loaded" : "Switch / Load"}</button>` +
+        `</div>`;
+
+      const vaeSel = row.querySelector(".stack-vae-select");
+      const autoOpt = document.createElement("option");
+      autoOpt.value = "";
+      autoOpt.textContent = st.vae_path ? `Auto (${st.vae_path.split(/[\\/]/).pop()})` : st.self_contained ? "Bundled VAE" : "Auto (none found)";
+      vaeSel.appendChild(autoOpt);
+      for (const v of vaes) {
+        const opt = document.createElement("option");
+        opt.value = v.path;
+        opt.textContent = `${v.name} (${v.component_type || "vae"})`;
+        if (st.vae_path === v.path) opt.selected = true;
+        vaeSel.appendChild(opt);
+      }
+      vaeSel.onchange = async () => {
+        try {
+          await api("/api/pipeline/override", {
+            method: "POST",
+            body: JSON.stringify({ model_id: st.model_id, vae_path: vaeSel.value || null }),
+          });
+          showToast(`Updated VAE for ${st.name}`, "ok");
+          await refreshPipeline();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+
+      const swBtn = row.querySelector(".stack-switch-btn");
+      swBtn.onclick = async () => {
+        swBtn.disabled = true;
+        try {
+          const res = await api("/api/pipeline/switch", {
+            method: "POST",
+            body: JSON.stringify({ model_ref: st.model_id }),
+          });
+          const tr = res.transition || {};
+          const reused = (tr.reused_components || []).length;
+          showToast(`Switched to ${st.name} (${tr.action}, ${reused} reused)`, "ok");
+          await refreshPipeline();
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          swBtn.disabled = false;
+        }
+      };
+
+      list.appendChild(row);
+    }
+  } catch {
+    // ignore transient load failures
+  }
+}
+
+function initPipelineUI() {
+  const unloadBtn = document.getElementById("pipeline-unload-btn");
+  if (unloadBtn) {
+    unloadBtn.onclick = async () => {
+      unloadBtn.disabled = true;
+      try {
+        const res = await api("/api/pipeline/unload", { method: "POST", body: "{}" });
+        showToast(res.unloaded ? `Unloaded (${(res.evicted_components || []).length} freed)` : "Pipeline already idle", "ok");
+        await refreshPipeline();
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        unloadBtn.disabled = false;
+      }
+    };
+  }
+  refreshPipeline();
 }

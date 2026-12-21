@@ -207,6 +207,40 @@ class StudioDB:
                     kept INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS swap_jobs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT,
+                    title TEXT NOT NULL DEFAULT 'Character Swap',
+                    source_video TEXT NOT NULL,
+                    character_sheet TEXT,
+                    prompt_json TEXT NOT NULL DEFAULT '{}',
+                    compiled_prompt TEXT NOT NULL DEFAULT '',
+                    model_name TEXT,
+                    fps INTEGER NOT NULL DEFAULT 24,
+                    chunk_frames INTEGER NOT NULL DEFAULT 158,
+                    overlap_frames INTEGER NOT NULL DEFAULT 22,
+                    seam_blend_frames INTEGER NOT NULL DEFAULT 4,
+                    color_anchor INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    total_chunks INTEGER NOT NULL DEFAULT 0,
+                    completed_chunks INTEGER NOT NULL DEFAULT 0,
+                    skipped_tail_frames INTEGER NOT NULL DEFAULT 0,
+                    output_path TEXT,
+                    contact_sheet_path TEXT,
+                    error TEXT,
+                    render_ms INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS model_overrides (
+                    model_id TEXT PRIMARY KEY,
+                    vae_path TEXT,
+                    text_encoders_json TEXT NOT NULL DEFAULT '{}',
+                    lora_paths_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -873,3 +907,171 @@ class StudioDB:
     def sync_dataset_item_media(self, job_id: str, media_path: str) -> None:
         with self._lock, self._conn:
             self._conn.execute("UPDATE dataset_items SET media_path = ? WHERE job_id = ?", (media_path, job_id))
+
+    # --- Long-Video Character Swap Jobs ---
+
+    def create_swap_job(
+        self,
+        *,
+        source_video: str,
+        title: str = "Character Swap",
+        character_sheet: str | None = None,
+        prompt_json: dict | None = None,
+        compiled_prompt: str = "",
+        model_name: str | None = None,
+        fps: int = 24,
+        chunk_frames: int = 158,
+        overlap_frames: int = 22,
+        seam_blend_frames: int = 4,
+        color_anchor: bool = True,
+        project_id: str | None = None,
+        total_chunks: int = 0,
+        skipped_tail_frames: int = 0,
+    ) -> dict:
+        sid = _new_id("swp")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO swap_jobs (
+                    id, project_id, title, source_video, character_sheet,
+                    prompt_json, compiled_prompt, model_name, fps,
+                    chunk_frames, overlap_frames, seam_blend_frames, color_anchor,
+                    status, total_chunks, completed_chunks, skipped_tail_frames,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 0, ?, ?, ?)
+                """,
+                (
+                    sid,
+                    project_id,
+                    title.strip() or "Character Swap",
+                    source_video,
+                    character_sheet,
+                    json.dumps(prompt_json or {}),
+                    compiled_prompt,
+                    model_name,
+                    int(fps),
+                    int(chunk_frames),
+                    int(overlap_frames),
+                    int(seam_blend_frames),
+                    1 if color_anchor else 0,
+                    int(total_chunks),
+                    int(skipped_tail_frames),
+                    ts,
+                    ts,
+                ),
+            )
+            row = self._conn.execute("SELECT * FROM swap_jobs WHERE id = ?", (sid,)).fetchone()
+        return self._decode_swap_row(row)
+
+    def _decode_swap_row(self, row: sqlite3.Row | None) -> dict | None:
+        if not row:
+            return None
+        d = dict(row)
+        try:
+            d["prompt_sections"] = json.loads(d.get("prompt_json") or "{}")
+        except json.JSONDecodeError:
+            d["prompt_sections"] = {}
+        d["color_anchor"] = bool(d.get("color_anchor"))
+        return d
+
+    def get_swap_job(self, swap_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM swap_jobs WHERE id = ?", (swap_id,)).fetchone()
+        return self._decode_swap_row(row)
+
+    def list_swap_jobs(self, project_id: str | None = None) -> list[dict]:
+        with self._lock:
+            if project_id:
+                rows = self._conn.execute(
+                    "SELECT * FROM swap_jobs WHERE project_id = ? ORDER BY created_at DESC",
+                    (project_id,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute("SELECT * FROM swap_jobs ORDER BY created_at DESC").fetchall()
+        return [self._decode_swap_row(r) for r in rows if r]
+
+    def update_swap_job(self, swap_id: str, **fields: object) -> dict | None:
+        allowed = {
+            "status",
+            "total_chunks",
+            "completed_chunks",
+            "skipped_tail_frames",
+            "output_path",
+            "contact_sheet_path",
+            "error",
+            "render_ms",
+        }
+        updates: list[str] = ["updated_at = ?"]
+        values: list[object] = [_now()]
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            updates.append(f"{k} = ?")
+            values.append(v)
+        values.append(swap_id)
+        with self._lock, self._conn:
+            self._conn.execute(f"UPDATE swap_jobs SET {', '.join(updates)} WHERE id = ?", values)
+            row = self._conn.execute("SELECT * FROM swap_jobs WHERE id = ?", (swap_id,)).fetchone()
+        return self._decode_swap_row(row)
+
+    # --- Model Component Overrides ---
+
+    def set_model_override(
+        self,
+        model_id: str,
+        *,
+        vae_path: str | None = None,
+        text_encoders: dict[str, str] | None = None,
+        lora_paths: list[str] | None = None,
+    ) -> dict:
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO model_overrides (model_id, vae_path, text_encoders_json, lora_paths_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(model_id) DO UPDATE SET
+                    vae_path = excluded.vae_path,
+                    text_encoders_json = excluded.text_encoders_json,
+                    lora_paths_json = excluded.lora_paths_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    model_id,
+                    vae_path,
+                    json.dumps(text_encoders or {}),
+                    json.dumps(lora_paths or []),
+                    ts,
+                ),
+            )
+        return {
+            "model_id": model_id,
+            "vae_path": vae_path,
+            "text_encoders": text_encoders or {},
+            "lora_paths": lora_paths or [],
+            "updated_at": ts,
+        }
+
+    def list_model_overrides(self) -> dict[str, dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM model_overrides").fetchall()
+        out: dict[str, dict] = {}
+        for r in rows:
+            try:
+                te = json.loads(r["text_encoders_json"] or "{}")
+            except json.JSONDecodeError:
+                te = {}
+            try:
+                lr = json.loads(r["lora_paths_json"] or "[]")
+            except json.JSONDecodeError:
+                lr = []
+            out[r["model_id"]] = {
+                "model_id": r["model_id"],
+                "vae_path": r["vae_path"],
+                "text_encoders": te,
+                "lora_paths": lr,
+                "updated_at": r["updated_at"],
+            }
+        return out

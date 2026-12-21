@@ -242,7 +242,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 self.assertTrue(Path(exp["zip_path"]).is_file())
 
                 tools_reply = _http_json(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-                self.assertEqual(len(tools_reply["result"]["tools"]), 30)
+                self.assertEqual(len(tools_reply["result"]["tools"]), 34)
                 call_reply = _http_json(
                     f"{base}/mcp",
                     "POST",

@@ -333,6 +333,48 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["persona_id"],
         },
     },
+    {
+        "name": "start_character_swap",
+        "description": "Start a resumable long-video character swap using overlap-context chunk chaining.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source_video": {"type": "string"},
+                "title": {"type": "string"},
+                "character_sheet": {"type": "string"},
+                "prompt_sections": {"type": "object"},
+                "fps": {"type": "integer"},
+                "chunk_frames": {"type": "integer"},
+                "overlap_frames": {"type": "integer"},
+                "seam_blend_frames": {"type": "integer"},
+                "color_anchor": {"type": "boolean"},
+            },
+            "required": ["source_video"],
+        },
+    },
+    {
+        "name": "get_swap_status",
+        "description": "Check progress and output URLs for a long-video character swap job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"swap_id": {"type": "string"}},
+            "required": ["swap_id"],
+        },
+    },
+    {
+        "name": "pipeline_status",
+        "description": "Show auto-paired Diffusion+VAE+Text Encoder stacks and active warm cache status.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "switch_model_stack",
+        "description": "Hot-switch the active model stack, reusing shared encoders and freeing stale VRAM.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"model_ref": {"type": "string"}},
+            "required": ["model_ref"],
+        },
+    },
 ]
 
 
