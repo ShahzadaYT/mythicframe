@@ -3,13 +3,22 @@ let currentGateMode = "report";
 let lastCompiledRecipe = null;
 let activePollTimer = null;
 
+const ICO = {
+  up: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>',
+  down: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>',
+  trash: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>',
+  play: '<svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>',
+  check: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>',
+  x: '<svg class="ico-sm" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>',
+};
+
 function showToast(msg, kind = "info") {
   const c = document.getElementById("toast-container");
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
   el.textContent = msg;
   c.appendChild(el);
-  setTimeout(() => el.remove(), 3500);
+  setTimeout(() => el.remove(), 3400);
 }
 
 async function api(url, opts = {}) {
@@ -30,35 +39,122 @@ function showBox(id, text) {
 
 function switchView(viewName) {
   document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
-  document.getElementById(`view-${viewName}`).classList.remove("hidden");
+  const target = document.getElementById(`view-${viewName}`);
+  if (target) target.classList.remove("hidden");
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === viewName);
   });
+  if (viewName === "cut" && activeProjectId) {
+    selectProject(activeProjectId).catch(console.error);
+  }
 }
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.onclick = () => switchView(btn.dataset.view);
 });
+document.getElementById("mcp-jump-btn").onclick = () => switchView("agents");
 
-document.querySelectorAll(".chip").forEach((chip) => {
-  chip.onclick = () => {
-    document.getElementById("quick-prompt-input").value = chip.dataset.sample || "";
+// Segmented controls & style cards
+document.querySelectorAll("#style-cards .style-card").forEach((card) => {
+  card.onclick = () => {
+    document.querySelectorAll("#style-cards .style-card").forEach((c) => c.classList.remove("active"));
+    card.classList.add("active");
+    document.getElementById("quick-style").value = card.dataset.style;
   };
 });
 
+document.querySelectorAll("#aspect-pills .seg").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("#aspect-pills .seg").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("quick-aspect").value = btn.dataset.aspect;
+  };
+});
+
+document.querySelectorAll("#duration-pills .seg").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("#duration-pills .seg").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("quick-duration").value = btn.dataset.duration;
+  };
+});
+
+document.querySelectorAll("#accel-pills .seg").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("#accel-pills .seg").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("quick-accel").value = btn.dataset.accel;
+  };
+});
+
+document.querySelectorAll("#look-swatches .look-btn").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll("#look-swatches .look-btn").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("cut-look").value = btn.dataset.look;
+  };
+});
+
+document.querySelectorAll(".starter-card").forEach((card) => {
+  card.onclick = () => {
+    const inp = document.getElementById("quick-prompt-input");
+    inp.value = card.dataset.sample || "";
+    document.getElementById("prompt-char-count").textContent = `${inp.value.length} chars`;
+    inp.focus();
+  };
+});
+
+document.getElementById("quick-prompt-input").addEventListener("input", (e) => {
+  document.getElementById("prompt-char-count").textContent = `${e.target.value.length} chars`;
+});
+document.getElementById("quick-prompt-input").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+    document.getElementById("quick-create-btn").click();
+  }
+});
+
+// Lightbox
+function openLightbox(src) {
+  document.getElementById("lightbox-img").src = src;
+  document.getElementById("lightbox").classList.remove("hidden");
+}
+document.getElementById("lightbox-close").onclick = () => document.getElementById("lightbox").classList.add("hidden");
+document.getElementById("lightbox").onclick = (e) => {
+  if (e.target.id === "lightbox") document.getElementById("lightbox").classList.add("hidden");
+};
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") document.getElementById("lightbox").classList.add("hidden");
+});
+
+// Copy helpers
+async function copyText(text, label) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(`Copied ${label}`, "ok");
+  } catch {
+    showToast(`Could not copy ${label}`, "error");
+  }
+}
+document.getElementById("copy-http-btn").onclick = () =>
+  copyText(document.getElementById("mcp-http-box").textContent.trim(), "HTTP MCP URL");
+document.getElementById("copy-stdio-btn").onclick = () =>
+  copyText(document.getElementById("mcp-stdio-box").textContent.trim(), "stdio config");
+
+// Health
 async function refreshHealth() {
   const h = await api("/api/health");
   currentGateMode = h.gate_mode;
   document.getElementById("gpu-badge").textContent = h.gpu_class;
   const active = h.backends.find((b) => b.available);
-  document.getElementById("backend-pill").textContent = `backend: ${active ? active.name : "none"}`;
-  document.getElementById("gate-toggle-btn").textContent = `gate: ${h.gate_mode}`;
+  document.getElementById("backend-label").textContent = `backend: ${active ? active.name : "none"}`;
+  document.getElementById("backend-dot").classList.toggle("off", !active);
+  document.getElementById("gate-label").textContent = `gate: ${h.gate_mode}`;
   document.getElementById("vram-pill").textContent = h.vram.busy ? `gpu lock: ${h.vram.holder}` : "gpu lock: free";
   document.getElementById("backends-list").innerHTML = h.backends
     .map(
       (b) =>
-        `<div class="item-row"><span><strong>${b.name}</strong> (${b.kind} · ${b.license})</span><span class="${
-          b.available ? "status-ok" : "muted"
+        `<div class="item-row"><span><strong>${b.name}</strong> <span class="muted">(${b.kind} · ${b.license})</span></span><span class="badge-status ${
+          b.available ? "status-done" : ""
         }">${b.available ? "ready" : b.reason}</span></div>`
     )
     .join("");
@@ -68,25 +164,33 @@ document.getElementById("gate-toggle-btn").onclick = async () => {
   try {
     const next = currentGateMode === "report" ? "enforce" : "report";
     await api("/api/settings/gate-mode", { method: "POST", body: JSON.stringify({ mode: next }) });
-    showToast(`Gate mode set to ${next}`, "ok");
+    showToast(`Safety gate set to ${next}`, "ok");
     await refreshHealth();
   } catch (err) {
     showToast(err.message, "error");
   }
 };
 
+// Models & Recipes
 async function refreshModels() {
   const { models } = await api("/api/models");
-  document.getElementById("models-list").innerHTML = models.length
-    ? models
-        .map(
-          (m) =>
-            `<div class="item-row"><span><strong>${m.name}</strong> · ${m.architecture} (${m.format}${
-              m.estimated_vram_gb ? ` · ~${m.estimated_vram_gb} GB` : ""
-            })</span><span class="muted">${m.license_tier}</span></div>`
-        )
-        .join("")
-    : `<div class="muted">No local models registered yet.</div>`;
+  const el = document.getElementById("models-list");
+  if (!models.length) {
+    el.innerHTML = `<div class="muted tiny">No local models scanned yet. Drop a workflow or scan a models folder above.</div>`;
+    return;
+  }
+  el.innerHTML = models
+    .map(
+      (m) => `
+      <div class="model-card">
+        <div class="row-between">
+          <strong>${m.name}</strong>
+          <span class="kind-tag">${m.architecture}</span>
+        </div>
+        <div class="muted tiny">${m.format}${m.estimated_vram_gb ? ` · ~${m.estimated_vram_gb} GB VRAM` : ""} · license: ${m.license_tier}</div>
+      </div>`
+    )
+    .join("");
 }
 
 async function refreshRecipes() {
@@ -94,15 +198,16 @@ async function refreshRecipes() {
   const listEl = document.getElementById("recipes-list");
   listEl.innerHTML = "";
   if (!recipes.length) {
-    listEl.innerHTML = `<div class="muted">No saved presets yet. Compile a ComfyUI workflow above and save it.</div>`;
+    listEl.innerHTML = `<div class="muted tiny">No saved presets yet. Compile a ComfyUI workflow above and save it.</div>`;
   } else {
     for (const r of recipes) {
       const row = document.createElement("div");
       row.className = "item-row";
-      row.innerHTML = `<span><strong>${r.name}</strong> · ${r.task} (${r.recipe?.width || "?"}×${r.recipe?.height || "?"})</span>`;
+      row.innerHTML = `<span><strong>${r.name}</strong> <span class="muted">· ${r.task} (${r.recipe?.width || "?"}×${r.recipe?.height || "?"})</span></span>`;
       const del = document.createElement("button");
-      del.className = "icon-btn bad";
-      del.textContent = "×";
+      del.className = "btn-icon danger";
+      del.innerHTML = ICO.trash;
+      del.title = "Delete preset";
       del.onclick = async () => {
         await api(`/api/recipes/${r.id}`, { method: "DELETE" });
         await refreshRecipes();
@@ -113,10 +218,32 @@ async function refreshRecipes() {
   }
   const sel = document.getElementById("quick-recipe");
   const prev = sel.value;
-  sel.innerHTML = `<option value="">Default</option>` + recipes.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
+  sel.innerHTML =
+    `<option value="">Default Engine</option>` +
+    recipes.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
   if (recipes.some((r) => r.id === prev)) sel.value = prev;
 }
 
+function showCompiledRecipe(recipe, label = "Compiled workflow") {
+  lastCompiledRecipe = recipe;
+  document.getElementById("compiled-card").classList.remove("hidden");
+  const chips = document.getElementById("recipe-chips");
+  chips.innerHTML = [
+    `<span class="stat-chip">Task: <strong>${recipe.task}</strong></span>`,
+    `<span class="stat-chip">Size: <strong>${recipe.width}×${recipe.height}</strong></span>`,
+    `<span class="stat-chip">Steps: <strong>${recipe.steps}</strong></span>`,
+    `<span class="stat-chip">Model: <strong>${recipe.model || "auto"}</strong></span>`,
+    `<span class="stat-chip">Native: <strong class="${recipe.native_compatible ? "status-done" : "status-failed"}">${recipe.native_compatible}</strong></span>`,
+  ].join("");
+  showBox(
+    "drop-result",
+    `${label} -> ${recipe.task} (${recipe.width}x${recipe.height}, ${recipe.steps} steps)\nModel: ${
+      recipe.model || "auto"
+    }\nNative: ${recipe.native_compatible}\nWarnings: ${recipe.warnings.join("; ") || "none"}`
+  );
+}
+
+// Templates
 async function refreshTemplates() {
   const { templates } = await api("/api/templates");
   const bar = document.getElementById("templates-bar");
@@ -124,8 +251,8 @@ async function refreshTemplates() {
   for (const t of templates) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.textContent = `+ ${t.name} (${t.shots.length} shots)`;
-    btn.title = t.description;
+    btn.className = "tpl-card";
+    btn.innerHTML = `<strong>${t.name}</strong><span class="muted tiny">${t.description}</span><span class="kind-tag" style="align-self:flex-start;margin-top:4px">${t.shots.length} shots</span>`;
     btn.onclick = async () => {
       if (!activeProjectId) {
         showToast("Create or select a project first", "error");
@@ -143,8 +270,10 @@ async function refreshTemplates() {
   }
 }
 
+// Projects
 async function refreshProjects() {
   const { projects } = await api("/api/projects");
+  document.getElementById("project-count").textContent = String(projects.length);
   const el = document.getElementById("projects-list");
   el.innerHTML = "";
   for (const p of projects) {
@@ -153,12 +282,12 @@ async function refreshProjects() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `proj-btn ${p.id === activeProjectId ? "active" : ""}`;
-    btn.textContent = `${p.name} (${p.shot_count}·${p.approved_takes}✓)`;
+    btn.innerHTML = `<span class="proj-name">${p.name}</span><span class="proj-meta">${p.shot_count}·${p.approved_takes}✓</span>`;
     btn.onclick = () => selectProject(p.id);
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "icon-btn bad";
-    del.textContent = "×";
+    del.className = "btn-icon danger";
+    del.innerHTML = ICO.x;
     del.title = `Delete ${p.name}`;
     del.onclick = async () => {
       await api(`/api/projects/${p.id}`, { method: "DELETE" });
@@ -174,6 +303,7 @@ async function refreshProjects() {
   }
 }
 
+// Progress & Jobs
 function updateGlobalProgress(jobs) {
   const bar = document.getElementById("global-progress");
   const fill = document.getElementById("global-progress-fill");
@@ -185,7 +315,7 @@ function updateGlobalProgress(jobs) {
   }
   bar.classList.remove("hidden");
   const avg = active.reduce((s, j) => s + Number(j.progress || 0), 0) / active.length;
-  fill.style.width = `${Math.max(8, Math.round(avg * 100))}%`;
+  fill.style.width = `${Math.max(10, Math.round(avg * 100))}%`;
 }
 
 async function refreshJobs() {
@@ -193,22 +323,27 @@ async function refreshJobs() {
   updateGlobalProgress(jobs);
   const el = document.getElementById("jobs-list");
   el.innerHTML = "";
-  for (const j of jobs.slice(0, 20)) {
-    const row = document.createElement("div");
-    row.className = "item-row";
-    row.innerHTML = `<span><strong>${j.id}</strong> · <span class="status-${j.state}">${j.state}</span> · ${Math.round(
-      j.progress * 100
-    )}% · ${j.backend}</span>`;
-    if (j.state === "queued") {
-      const cancel = document.createElement("button");
-      cancel.textContent = "Cancel";
-      cancel.onclick = async () => {
-        await api(`/api/jobs/${j.id}/cancel`, { method: "POST", body: "{}" });
-        await refreshJobs();
-      };
-      row.appendChild(cancel);
+  if (!jobs.length) {
+    el.innerHTML = `<div class="muted tiny">No jobs queued yet.</div>`;
+  } else {
+    for (const j of jobs.slice(0, 15)) {
+      const row = document.createElement("div");
+      row.className = "item-row";
+      row.innerHTML = `<span><strong class="mono">${j.id}</strong> · <span class="badge-status status-${j.state}">${j.state}</span> · ${Math.round(
+        j.progress * 100
+      )}% <span class="muted">· ${j.backend}</span></span>`;
+      if (j.state === "queued") {
+        const cancel = document.createElement("button");
+        cancel.className = "btn-secondary btn-sm";
+        cancel.textContent = "Cancel";
+        cancel.onclick = async () => {
+          await api(`/api/jobs/${j.id}/cancel`, { method: "POST", body: "{}" });
+          await refreshJobs();
+        };
+        row.appendChild(cancel);
+      }
+      el.appendChild(row);
     }
-    el.appendChild(row);
   }
   const hasActive = jobs.some((j) => j.state === "queued" || j.state === "running");
   if (hasActive && !activePollTimer) {
@@ -223,144 +358,249 @@ async function refreshJobs() {
   }
 }
 
+function renderFilmstrip(takes) {
+  const bar = document.getElementById("recent-filmstrip");
+  const track = document.getElementById("filmstrip-track");
+  if (!takes.length) {
+    bar.classList.add("hidden");
+    return;
+  }
+  bar.classList.remove("hidden");
+  track.innerHTML = "";
+  for (const t of takes.slice(0, 8)) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "film-thumb";
+    btn.innerHTML = `${t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="Take thumbnail"/>` : ""}<div class="film-thumb-cap">${t.backend} · ${t.render_ms}ms</div>`;
+    btn.onclick = () => {
+      const stageEmpty = document.getElementById("stage-empty");
+      const preview = document.getElementById("quick-preview");
+      stageEmpty.classList.add("hidden");
+      preview.innerHTML = `<video controls autoplay src="${t.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${t.backend} · ${t.render_ms}ms</span><span class="stage-meta-pill"><a href="${t.media_url}" target="_blank">Open MP4</a></span></div>`;
+      preview.classList.remove("hidden");
+    };
+    track.appendChild(btn);
+  }
+}
+
 async function selectProject(id) {
   activeProjectId = id;
   const proj = await api(`/api/projects/${id}`);
   document.getElementById("render-cut-btn").disabled = !proj.takes.some((t) => t.status === "approved");
+  renderFilmstrip(proj.takes);
 
   // Story Bible
   const bibleEl = document.getElementById("bible-list");
   bibleEl.innerHTML = "";
-  for (const e of proj.bible || []) {
-    const row = document.createElement("div");
-    row.className = "item-row";
-    row.innerHTML = `<span><strong>[${e.kind}] ${e.name}</strong> — ${e.description}</span>`;
-    const del = document.createElement("button");
-    del.className = "bad icon-btn";
-    del.textContent = "Remove";
-    del.onclick = async () => {
-      await api(`/api/bible/${e.id}`, { method: "DELETE" });
-      await selectProject(id);
-    };
-    row.appendChild(del);
-    bibleEl.appendChild(row);
+  if (!(proj.bible || []).length) {
+    bibleEl.innerHTML = `<div class="muted tiny">No Story Bible entries yet.</div>`;
+  } else {
+    for (const e of proj.bible) {
+      const card = document.createElement("div");
+      card.className = "bible-card";
+      card.innerHTML = `<div class="row-between"><span class="kind-tag">${e.kind}</span></div><strong>${e.name}</strong><div class="muted tiny">${e.description}</div>`;
+      const del = document.createElement("button");
+      del.className = "btn-secondary btn-sm";
+      del.style.alignSelf = "flex-start";
+      del.textContent = "Remove";
+      del.onclick = async () => {
+        await api(`/api/bible/${e.id}`, { method: "DELETE" });
+        await selectProject(id);
+      };
+      card.appendChild(del);
+      bibleEl.appendChild(card);
+    }
   }
 
-  // Director gates
+  // Director Gate Stepper
   const dirEl = document.getElementById("director-list");
   dirEl.innerHTML = "";
-  for (const t of proj.director_tasks || []) {
-    const row = document.createElement("div");
-    row.className = "item-row";
-    row.innerHTML = `<span><strong>${t.gate || t.capability}</strong> · <span class="status-${t.state}">${t.state}</span></span>`;
-    const acts = document.createElement("div");
-    acts.className = "item-actions";
-    if (t.state === "queued") {
-      const b = document.createElement("button");
-      b.textContent = "Start";
-      b.onclick = () => transitionTask(t.id, "running");
-      acts.appendChild(b);
-    } else if (t.state === "running") {
-      const next = t.requires_approval ? "awaiting_approval" : "done";
-      const b = document.createElement("button");
-      b.textContent = t.requires_approval ? "Request Approval" : "Complete";
-      b.onclick = () => transitionTask(t.id, next);
-      acts.appendChild(b);
-    } else if (t.state === "awaiting_approval") {
-      const b = document.createElement("button");
-      b.className = "ok";
-      b.textContent = "Approve Gate";
-      b.onclick = () => transitionTask(t.id, "done");
-      acts.appendChild(b);
+  if (!(proj.director_tasks || []).length) {
+    dirEl.innerHTML = `<div class="muted tiny">Plan a film from a script below to generate the 3 mandatory approval gates.</div>`;
+  } else {
+    for (const t of proj.director_tasks) {
+      const card = document.createElement("div");
+      card.className = `gate-card ${t.state}`;
+      card.innerHTML = `<div class="row-between"><strong>${t.gate || t.capability}</strong><span class="badge-status status-${t.state}">${t.state}</span></div><div class="muted tiny">${t.capability}</div>`;
+      if (t.state === "queued") {
+        const b = document.createElement("button");
+        b.className = "btn-secondary btn-sm";
+        b.textContent = "Start Gate";
+        b.onclick = () => transitionTask(t.id, "running");
+        card.appendChild(b);
+      } else if (t.state === "running") {
+        const next = t.requires_approval ? "awaiting_approval" : "done";
+        const b = document.createElement("button");
+        b.className = "btn-primary btn-sm";
+        b.textContent = t.requires_approval ? "Request Approval" : "Complete";
+        b.onclick = () => transitionTask(t.id, next);
+        card.appendChild(b);
+      } else if (t.state === "awaiting_approval") {
+        const b = document.createElement("button");
+        b.className = "btn-approve";
+        b.innerHTML = `${ICO.check} Approve Gate`;
+        b.onclick = () => transitionTask(t.id, "done");
+        card.appendChild(b);
+      }
+      dirEl.appendChild(card);
     }
-    row.appendChild(acts);
-    dirEl.appendChild(row);
   }
 
   // Shots
   const shotsEl = document.getElementById("shots-list");
   shotsEl.innerHTML = "";
-  for (const s of proj.shots) {
-    const row = document.createElement("div");
-    row.className = "item-row";
-    row.innerHTML = `<span><strong>${s.title}</strong> — ${s.prompt} (${s.duration_sec}s · ${s.width}×${s.height})</span>`;
-    const acts = document.createElement("div");
-    acts.className = "item-actions";
-    const up = document.createElement("button");
-    up.className = "icon-btn";
-    up.textContent = "↑";
-    up.onclick = async () => {
-      await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "up" }) });
-      await selectProject(id);
-    };
-    const dn = document.createElement("button");
-    dn.className = "icon-btn";
-    dn.textContent = "↓";
-    dn.onclick = async () => {
-      await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "down" }) });
-      await selectProject(id);
-    };
-    const gen = document.createElement("button");
-    gen.textContent = "Generate";
-    gen.onclick = async () => {
-      await api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: s.id }) });
-      showToast(`Queued ${s.title}`, "info");
-      await refreshJobs();
-    };
-    const del = document.createElement("button");
-    del.className = "icon-btn bad";
-    del.textContent = "×";
-    del.onclick = async () => {
-      await api(`/api/shots/${s.id}`, { method: "DELETE" });
-      await selectProject(id);
-      await refreshProjects();
-    };
-    acts.append(up, dn, gen, del);
-    row.appendChild(acts);
-    shotsEl.appendChild(row);
+  if (!proj.shots.length) {
+    shotsEl.innerHTML = `<div class="muted tiny">No shots yet. Apply a template or add one above.</div>`;
+  } else {
+    proj.shots.forEach((s, i) => {
+      const row = document.createElement("div");
+      row.className = "item-row";
+      row.innerHTML = `<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1"><span class="shot-index">${String(
+        i + 1
+      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${s.title}</strong> <span class="muted">(${s.duration_sec}s · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.prompt}</div></div></div>`;
+      const acts = document.createElement("div");
+      acts.className = "item-actions";
+      const up = document.createElement("button");
+      up.className = "btn-icon";
+      up.innerHTML = ICO.up;
+      up.title = "Move up";
+      up.onclick = async () => {
+        await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "up" }) });
+        await selectProject(id);
+      };
+      const dn = document.createElement("button");
+      dn.className = "btn-icon";
+      dn.innerHTML = ICO.down;
+      dn.title = "Move down";
+      dn.onclick = async () => {
+        await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "down" }) });
+        await selectProject(id);
+      };
+      const gen = document.createElement("button");
+      gen.className = "btn-secondary btn-sm";
+      gen.innerHTML = `${ICO.play} Generate`;
+      gen.onclick = async () => {
+        await api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: s.id }) });
+        showToast(`Queued ${s.title}`, "info");
+        await refreshJobs();
+      };
+      const del = document.createElement("button");
+      del.className = "btn-icon danger";
+      del.innerHTML = ICO.trash;
+      del.title = "Delete shot";
+      del.onclick = async () => {
+        await api(`/api/shots/${s.id}`, { method: "DELETE" });
+        await selectProject(id);
+        await refreshProjects();
+      };
+      acts.append(up, dn, gen, del);
+      row.appendChild(acts);
+      shotsEl.appendChild(row);
+    });
   }
 
   // Takes & QC
   const takesEl = document.getElementById("takes-list");
   takesEl.innerHTML = "";
-  for (const t of proj.takes) {
-    const card = document.createElement("div");
-    card.className = "take-card";
-    const media = t.media_url ? `<video controls src="${t.media_url}"></video>` : `<div class="muted">No media</div>`;
-    const sheet = t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="4x3 QC sheet" />` : "";
-    const hash = t.provenance?.prompt_hash ? ` · #${t.provenance.prompt_hash}` : "";
-    card.dataset.takeId = t.id;
-    card.innerHTML = `
-      ${media}
-      ${sheet}
-      <div class="row-between">
-        <span class="take-status status-${t.status}">${t.status}</span>
-        <span class="muted">${t.backend} · ${t.render_ms}ms${hash}</span>
-      </div>
-    `;
-    const actions = document.createElement("div");
-    actions.className = "take-actions";
-    const okBtn = document.createElement("button");
-    okBtn.className = "ok";
-    okBtn.textContent = "Approve";
-    okBtn.onclick = () => reviewTake(t.id, "approved");
-    const badBtn = document.createElement("button");
-    badBtn.className = "bad";
-    badBtn.textContent = "Reject";
-    badBtn.onclick = () => reviewTake(t.id, "rejected");
-    actions.append(okBtn, badBtn);
-    card.appendChild(actions);
-    takesEl.appendChild(card);
+  if (!proj.takes.length) {
+    takesEl.innerHTML = `<div class="card muted tiny">No takes rendered yet for this project.</div>`;
+  } else {
+    for (const t of proj.takes) {
+      const card = document.createElement("div");
+      card.className = "take-card";
+      card.dataset.takeId = t.id;
+      const hash = t.provenance?.prompt_hash ? ` · #${t.provenance.prompt_hash}` : "";
+
+      const mediaWrap = document.createElement("div");
+      mediaWrap.className = "take-media";
+      const vid = document.createElement("video");
+      vid.controls = true;
+      vid.src = t.media_url || "";
+      const img = document.createElement("img");
+      img.src = t.contact_sheet_url || "";
+      img.alt = "4x3 QC sheet";
+      img.className = "hidden";
+      img.onclick = () => openLightbox(t.contact_sheet_url);
+      mediaWrap.append(vid, img);
+
+      const body = document.createElement("div");
+      body.className = "take-body";
+      const metaRow = document.createElement("div");
+      metaRow.className = "row-between";
+      metaRow.innerHTML = `<span class="take-status badge-status status-${t.status}">${t.status}</span>`;
+
+      if (t.contact_sheet_url) {
+        const toggle = document.createElement("div");
+        toggle.className = "media-toggle";
+        const bVid = document.createElement("button");
+        bVid.textContent = "Video";
+        bVid.className = "active";
+        const bSheet = document.createElement("button");
+        bSheet.textContent = "4×3 Sheet";
+        bVid.onclick = () => {
+          vid.classList.remove("hidden");
+          img.classList.add("hidden");
+          bVid.classList.add("active");
+          bSheet.classList.remove("active");
+        };
+        bSheet.onclick = () => {
+          vid.classList.add("hidden");
+          img.classList.remove("hidden");
+          bSheet.classList.add("active");
+          bVid.classList.remove("active");
+        };
+        toggle.append(bVid, bSheet);
+        metaRow.appendChild(toggle);
+      }
+
+      const prov = document.createElement("div");
+      prov.className = "muted tiny mono";
+      prov.textContent = `${t.backend} · ${t.render_ms}ms${hash}`;
+
+      const actions = document.createElement("div");
+      actions.className = "take-actions";
+      const okBtn = document.createElement("button");
+      okBtn.className = "btn-approve";
+      okBtn.innerHTML = `${ICO.check} Approve`;
+      okBtn.onclick = () => reviewTake(t.id, "approved");
+      const badBtn = document.createElement("button");
+      badBtn.className = "btn-reject";
+      badBtn.innerHTML = `${ICO.x} Reject`;
+      badBtn.onclick = () => reviewTake(t.id, "rejected");
+      actions.append(okBtn, badBtn);
+
+      body.append(metaRow, prov, actions);
+      card.append(mediaWrap, body);
+      takesEl.appendChild(card);
+    }
+  }
+
+  // Visual Timeline Track
+  const tl = document.getElementById("timeline-track");
+  const approved = proj.takes.filter((t) => t.status === "approved");
+  if (!approved.length) {
+    tl.innerHTML = `<div class="muted tiny" style="align-self:center">Approve takes in Takes &amp; QC to populate the timeline.</div>`;
+  } else {
+    tl.innerHTML = approved
+      .map(
+        (t, idx) =>
+          `<div class="tl-clip" style="flex:${Math.max(1, Number(t.duration_sec || 2))}"><span class="tl-clip-title">Clip ${
+            idx + 1
+          }</span><span class="tl-clip-dur">${Number(t.duration_sec || 2).toFixed(1)}s</span></div>`
+      )
+      .join("");
   }
 
   // Cuts history
   const cutsEl = document.getElementById("cuts-list");
-  cutsEl.innerHTML = (proj.cuts || [])
-    .map(
-      (c) =>
-        `<div class="item-row"><span><strong>${c.clip_count} clips</strong> · ${c.total_duration_sec}s · ${c.settings?.transition}/${c.settings?.look}</span><span><a href="${c.cut_url}" target="_blank">MP4</a> · <a href="${c.fcpxml_url}" target="_blank">FCPXML</a></span></div>`
-    )
-    .join("");
+  cutsEl.innerHTML = (proj.cuts || []).length
+    ? proj.cuts
+        .map(
+          (c) =>
+            `<div class="item-row"><span><strong>${c.clip_count} clips</strong> · ${c.total_duration_sec}s <span class="muted">· ${c.settings?.transition} / ${c.settings?.look}</span></span><span class="item-actions"><a href="${c.cut_url}" target="_blank">MP4</a> · <a href="${c.fcpxml_url}" target="_blank">FCPXML</a></span></div>`
+        )
+        .join("")
+    : `<div class="muted tiny">No mastered cuts rendered yet.</div>`;
 }
 
 async function transitionTask(taskId, state) {
@@ -374,12 +614,11 @@ async function transitionTask(taskId, state) {
 
 async function reviewTake(takeId, status) {
   await api(`/api/takes/${takeId}/review`, { method: "POST", body: JSON.stringify({ status }) });
-  // Update status badge in-place so existing <video> elements do not abort range requests.
   const card = document.querySelector(`.take-card[data-take-id="${takeId}"]`);
   if (card) {
     const badge = card.querySelector(".take-status");
     if (badge) {
-      badge.className = `take-status status-${status}`;
+      badge.className = `take-status badge-status status-${status}`;
       badge.textContent = status;
     }
   }
@@ -401,10 +640,13 @@ document.getElementById("quick-create-btn").onclick = async () => {
   const accel_profile = document.getElementById("quick-accel").value || "balanced";
   const recipe_id = document.getElementById("quick-recipe").value || null;
   const statusEl = document.getElementById("quick-status");
+  const renderingEl = document.getElementById("stage-rendering");
+  const emptyEl = document.getElementById("stage-empty");
   const previewEl = document.getElementById("quick-preview");
-  statusEl.textContent = "Generating…";
-  statusEl.classList.remove("hidden");
-  previewEl.classList.add("hidden");
+
+  statusEl.textContent = "Rendering…";
+  renderingEl.classList.remove("hidden");
+  emptyEl.classList.add("hidden");
 
   try {
     const res = await api("/api/quick-create", {
@@ -419,29 +661,32 @@ document.getElementById("quick-create-btn").onclick = async () => {
       const j = await api(`/api/jobs/${jobId}`);
       if (j.state === "done") {
         clearInterval(poll);
+        renderingEl.classList.add("hidden");
         const proj = await api(`/api/projects/${res.project_id}`);
         const take = proj.takes.find((t) => t.id === j.take_id);
         statusEl.textContent = `Done in ${take ? take.render_ms : 0} ms (${j.backend})`;
         if (take && take.media_url) {
-          previewEl.innerHTML = `<video controls src="${take.media_url}"></video><div class="muted"><a href="${take.media_url}" target="_blank">Open MP4</a> · 4×3 sheet in Takes & QC</div>`;
+          previewEl.innerHTML = `<video controls autoplay src="${take.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${j.backend} · ${take.render_ms}ms</span><span class="stage-meta-pill"><a href="${take.media_url}" target="_blank">Open MP4</a></span></div>`;
           previewEl.classList.remove("hidden");
         }
         await selectProject(res.project_id);
         await refreshJobs();
-        showToast("Quick Create video ready", "ok");
+        showToast("Video rendered cleanly", "ok");
       } else if (j.state === "failed" || j.state === "cancelled") {
         clearInterval(poll);
-        statusEl.textContent = `Failed: ${j.error || j.state}`;
+        renderingEl.classList.add("hidden");
+        emptyEl.classList.remove("hidden");
         showToast(j.error || "Render failed", "error");
       }
-    }, 350);
+    }, 320);
   } catch (err) {
-    statusEl.textContent = `Error: ${err.message}`;
+    renderingEl.classList.add("hidden");
+    emptyEl.classList.remove("hidden");
     showToast(err.message, "error");
   }
 };
 
-// Sample ComfyUI Workflow compiler button
+// Workflow compiler
 document.getElementById("sample-workflow-btn").onclick = async () => {
   const sample = {
     "1": { class_type: "UNETLoader", inputs: { unet_name: "ltx_25_distilled.safetensors" } },
@@ -456,13 +701,34 @@ document.getElementById("sample-workflow-btn").onclick = async () => {
       method: "POST",
       body: JSON.stringify({ workflow: sample }),
     });
-    lastCompiledRecipe = recipe;
-    showBox(
-      "drop-result",
-      `Compiled sample workflow -> ${recipe.task} (${recipe.width}x${recipe.height}, ${recipe.steps} steps)\nModel: ${recipe.model}\nNative: ${recipe.native_compatible}\nWarnings: ${recipe.warnings.join("; ") || "none"}`
-    );
-    document.getElementById("compiled-actions").classList.remove("hidden");
+    showCompiledRecipe(recipe, "Sample workflow");
     showToast("Sample workflow compiled", "ok");
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+};
+
+document.getElementById("save-compiled-recipe-btn").onclick = async () => {
+  if (!lastCompiledRecipe) return;
+  const label = `${lastCompiledRecipe.task.toUpperCase()} ${lastCompiledRecipe.width}x${lastCompiledRecipe.height}`;
+  await api("/api/recipes", {
+    method: "POST",
+    body: JSON.stringify({ name: label, recipe: lastCompiledRecipe, source: "compiled" }),
+  });
+  await refreshRecipes();
+  showToast(`Saved preset: ${label}`, "ok");
+};
+
+document.getElementById("scan-folder-btn").onclick = async () => {
+  const path = document.getElementById("model-folder-input").value.trim();
+  if (!path) return;
+  try {
+    const res = await api("/api/models/scan-folder", {
+      method: "POST",
+      body: JSON.stringify({ path, recursive: true }),
+    });
+    await refreshModels();
+    showToast(`Scanned ${res.scanned_count} model(s)`, "ok");
   } catch (err) {
     showToast(err.message, "error");
   }
@@ -473,12 +739,9 @@ document.getElementById("import-model-btn").onclick = async () => {
   if (!path) return;
   try {
     const m = await api("/api/models/import", { method: "POST", body: JSON.stringify({ path }) });
-    showBox("drop-result", `Registered: ${m.name}\nArch: ${m.architecture} (${m.format})\nLicense: ${m.license_tier}`);
-    document.getElementById("compiled-actions").classList.add("hidden");
     await refreshModels();
-    showToast(`Scanned ${m.name}`, "ok");
+    showToast(`Scanned ${m.name} (${m.architecture})`, "ok");
   } catch (err) {
-    showBox("drop-result", `Error: ${err.message}`);
     showToast(err.message, "error");
   }
 };
@@ -583,8 +846,7 @@ document.getElementById("render-cut-btn").onclick = async () => {
     body: JSON.stringify({ transition, look, normalize_lufs }),
   });
   const preview = document.getElementById("cut-preview");
-  preview.innerHTML = `<video controls src="${res.cut_url}"></video><div class="muted">${res.clip_count} clips · ${res.total_duration_sec}s · <a href="${res.cut_url}" target="_blank">Download MP4</a> · <a href="${res.fcpxml_url}" target="_blank">Download FCPXML 1.9</a></div>`;
-  preview.classList.remove("hidden");
+  preview.innerHTML = `<video controls src="${res.cut_url}"></video><div class="row-between"><span class="muted tiny">${res.clip_count} clips · ${res.total_duration_sec}s</span><span class="item-actions"><a class="btn-secondary btn-sm" href="${res.cut_url}" target="_blank">Download MP4</a><a class="btn-secondary btn-sm" href="${res.fcpxml_url}" target="_blank">FCPXML 1.9</a></span></div>`;
   await selectProject(activeProjectId);
   showToast("Master cut rendered", "ok");
 };
@@ -607,44 +869,14 @@ dropZone.addEventListener("drop", async (e) => {
         method: "POST",
         body: JSON.stringify({ workflow: wf }),
       });
-      lastCompiledRecipe = recipe;
-      showBox(
-        "drop-result",
-        `Compiled ${file.name} -> ${recipe.task} (${recipe.width}x${recipe.height}, ${recipe.steps} steps)\nNative: ${recipe.native_compatible}\nWarnings: ${recipe.warnings.join("; ") || "none"}`
-      );
-      document.getElementById("compiled-actions").classList.remove("hidden");
+      showCompiledRecipe(recipe, file.name);
+      showToast(`Compiled ${file.name}`, "ok");
     } catch (err) {
-      showBox("drop-result", `Compile error: ${err.message}`);
+      showToast(err.message, "error");
     }
   } else {
-    showBox("drop-result", `Dropped ${file.name}. Paste its local path above to inspect headers without uploading gigabytes.`);
+    showToast(`Paste full path for ${file.name} below to scan headers`, "info");
   }
 });
-
-document.getElementById("save-compiled-recipe-btn").onclick = async () => {
-  if (!lastCompiledRecipe) return;
-  const label = `${lastCompiledRecipe.task.toUpperCase()} ${lastCompiledRecipe.width}x${lastCompiledRecipe.height}`;
-  await api("/api/recipes", {
-    method: "POST",
-    body: JSON.stringify({ name: label, recipe: lastCompiledRecipe, source: "compiled" }),
-  });
-  await refreshRecipes();
-  showToast(`Saved preset: ${label}`, "ok");
-};
-
-document.getElementById("scan-folder-btn").onclick = async () => {
-  const path = document.getElementById("model-folder-input").value.trim();
-  if (!path) return;
-  try {
-    const res = await api("/api/models/scan-folder", {
-      method: "POST",
-      body: JSON.stringify({ path, recursive: true }),
-    });
-    await refreshModels();
-    showToast(`Scanned ${res.scanned_count} model(s)`, "ok");
-  } catch (err) {
-    showToast(err.message, "error");
-  }
-};
 
 Promise.all([refreshHealth(), refreshModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);

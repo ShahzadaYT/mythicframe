@@ -9,152 +9,322 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="dot"></span>
-      <strong>MythicFrame</strong>
-      <span class="badge" id="gpu-badge">probing…</span>
+      <svg class="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="#13151b" stroke="#e2b659" stroke-width="2"/>
+        <path d="M8.5 22.5V9.5L16 18.5L23.5 9.5V22.5" fill="none" stroke="#e2b659" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div class="brand-text">
+        <strong>MythicFrame</strong>
+        <span class="version-tag">v2.0</span>
+      </div>
+      <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
+
     <div class="status-row">
-      <span class="pill" id="backend-pill">backend: …</span>
-      <button class="pill clickable" id="gate-toggle-btn" type="button" title="Toggle safety admission gate mode">gate: …</button>
-      <span class="pill" id="vram-pill">gpu lock: free</span>
-      <span class="pill mono">/mcp · 26 tools</span>
+      <span class="status-pill" id="backend-pill">
+        <span class="live-dot" id="backend-dot"></span>
+        <span id="backend-label">backend: …</span>
+      </span>
+      <button class="status-pill clickable" id="gate-toggle-btn" type="button" title="Click to toggle memory admission gate between report and enforce">
+        <svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span id="gate-label">gate: …</span>
+      </button>
+      <span class="status-pill" id="vram-pill">gpu lock: free</span>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 26 tools</button>
     </div>
-    <div id="global-progress" class="global-progress hidden"><div id="global-progress-fill"></div></div>
+
+    <div id="global-progress" class="global-progress hidden" aria-hidden="true">
+      <div id="global-progress-fill"></div>
+    </div>
   </header>
 
-  <div id="toast-container" class="toast-container"></div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <div class="shell">
-    <nav class="rail">
+    <aside class="rail">
       <div class="rail-section">
-        <div class="rail-label">Projects</div>
-        <div class="inline-form compact">
-          <input id="project-name-input" type="text" placeholder="New project…" />
-          <button id="create-project-btn" type="button" class="accent">+</button>
+        <div class="rail-label">Workspace</div>
+        <button class="nav-btn active" data-view="quick" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M12 3l1.9 5.8h6.1l-4.9 3.6 1.9 5.8L12 14.6l-5 3.6 1.9-5.8-4.9-3.6h6.1z"/></svg>
+          <span>Create Studio</span>
+        </button>
+        <button class="nav-btn" data-view="drop" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          <span>Drop &amp; Models</span>
+        </button>
+        <button class="nav-btn" data-view="bible" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+          <span>Bible &amp; Director</span>
+        </button>
+        <button class="nav-btn" data-view="shots" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20"/><path d="M8 4v4"/><path d="M16 4v4"/></svg>
+          <span>Shots &amp; Queue</span>
+        </button>
+        <button class="nav-btn" data-view="takes" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          <span>Takes &amp; QC</span>
+        </button>
+        <button class="nav-btn" data-view="cut" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          <span>Cut &amp; Export</span>
+        </button>
+        <button class="nav-btn" data-view="agents" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          <span>Agents / MCP</span>
+        </button>
+      </div>
+
+      <div class="rail-divider"></div>
+
+      <div class="rail-section rail-projects">
+        <div class="rail-label-row">
+          <span class="rail-label">Projects</span>
+          <span class="rail-count" id="project-count">0</span>
+        </div>
+        <div class="new-proj-row">
+          <input id="project-name-input" type="text" placeholder="New project…" aria-label="New project name" />
+          <button id="create-project-btn" type="button" class="btn-icon accent" title="Create project" aria-label="Create project">
+            <svg class="ico-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
         </div>
         <div id="projects-list" class="project-list"></div>
       </div>
-
-      <div class="rail-section">
-        <div class="rail-label">Workspace</div>
-        <button class="nav-btn active" data-view="quick" type="button">Quick Create</button>
-        <button class="nav-btn" data-view="drop" type="button">Drop &amp; Models</button>
-        <button class="nav-btn" data-view="bible" type="button">Story Bible &amp; Director</button>
-        <button class="nav-btn" data-view="shots" type="button">Shots &amp; Queue</button>
-        <button class="nav-btn" data-view="takes" type="button">Takes &amp; QC</button>
-        <button class="nav-btn" data-view="cut" type="button">Cut &amp; Export</button>
-        <button class="nav-btn" data-view="agents" type="button">Agents / MCP</button>
-      </div>
-    </nav>
+    </aside>
 
     <main class="workspace">
-      <!-- View 0: Quick Create (Default) -->
+      <!-- View 0: Create Studio (Default) -->
       <section class="view" id="view-quick">
-        <div class="card hero-card">
-          <h2>Quick Create</h2>
-          <p class="muted">Describe a scene, pick a style and aspect, and generate a real video clip in one click.</p>
-          <textarea id="quick-prompt-input" rows="3" placeholder="e.g. Golden hour drone shot over misty pine forest, calm slow push-in…"></textarea>
-          <div class="sample-chips">
-            <button type="button" class="chip" data-sample="Golden hour drone shot over misty pine forest">Misty pine forest</button>
-            <button type="button" class="chip" data-sample="Sleek studio reveal of matte-black camera lens with warm rim light">Studio lens reveal</button>
-            <button type="button" class="chip" data-sample="Rain-slicked neon alley at midnight with calm reflections">Neon rain alley</button>
+        <div class="page-head">
+          <div>
+            <h1>Create Studio</h1>
+            <p class="subtitle">Direct a scene, choose a cinematic look, and render locally in one click.</p>
           </div>
-          <div class="quick-controls">
-            <label>Style
-              <select id="quick-style">
-                <option value="Cinematic">Cinematic</option>
-                <option value="Product Studio">Product Studio</option>
-                <option value="Documentary">Documentary</option>
-                <option value="Social Energy">Social Energy</option>
-              </select>
-            </label>
-            <label>Aspect
-              <select id="quick-aspect">
-                <option value="16:9">16:9 (Landscape)</option>
-                <option value="9:16">9:16 (Vertical)</option>
-                <option value="1:1">1:1 (Square)</option>
-              </select>
-            </label>
-            <label>Duration
-              <select id="quick-duration">
-                <option value="2">2 s</option>
-                <option value="4">4 s</option>
-                <option value="5">5 s</option>
-              </select>
-            </label>
-            <label>Speed / Quality
-              <select id="quick-accel">
-                <option value="balanced">Balanced (Sage + Cache)</option>
-                <option value="fast">Fast</option>
-                <option value="quality">Max Quality</option>
-              </select>
-            </label>
-            <label>Preset
+          <span class="shortcut-hint mono">Ctrl + Enter to generate</span>
+        </div>
+
+        <div class="studio-stage-grid">
+          <!-- Cinema Monitor Stage -->
+          <div class="stage-column">
+            <div class="cinema-stage" id="cinema-stage">
+              <div class="stage-glow"></div>
+              <div class="stage-empty" id="stage-empty">
+                <div class="stage-emblem">
+                  <svg viewBox="0 0 48 48" width="44" height="44" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <rect x="6" y="10" width="36" height="28" rx="4"/>
+                    <polygon points="20,18 32,24 20,30" fill="currentColor" stroke="none" opacity="0.85"/>
+                  </svg>
+                </div>
+                <div class="stage-empty-title">Your monitor is ready</div>
+                <div class="stage-empty-sub">Pick a starter scene below or write your own prompt to render your first clip.</div>
+                <div class="starter-cards">
+                  <button type="button" class="starter-card" data-sample="Golden hour drone shot over misty pine forest, calm slow push-in">
+                    <span class="starter-swatch swatch-forest"></span>
+                    <span class="starter-title">Misty Pine Forest</span>
+                    <span class="starter-meta">Drone · Golden hour</span>
+                  </button>
+                  <button type="button" class="starter-card" data-sample="Sleek studio reveal of matte-black camera lens with warm brass rim light">
+                    <span class="starter-swatch swatch-studio"></span>
+                    <span class="starter-title">Studio Lens Reveal</span>
+                    <span class="starter-meta">Macro · Rim light</span>
+                  </button>
+                  <button type="button" class="starter-card" data-sample="Rain-slicked neon alley at midnight with calm reflections and drifting fog">
+                    <span class="starter-swatch swatch-neon"></span>
+                    <span class="starter-title">Neon Rain Alley</span>
+                    <span class="starter-meta">Noir · Reflections</span>
+                  </button>
+                </div>
+              </div>
+              <div id="quick-preview" class="stage-player hidden"></div>
+              <div id="stage-rendering" class="stage-rendering hidden">
+                <div class="shimmer-bar"></div>
+                <div class="rendering-pill">
+                  <span class="spinner"></span>
+                  <span id="quick-status">Rendering…</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="filmstrip-bar hidden" id="recent-filmstrip">
+              <div class="filmstrip-label">Recent Renders</div>
+              <div class="filmstrip-track" id="filmstrip-track"></div>
+            </div>
+          </div>
+
+          <!-- Floating Studio Control Dock -->
+          <div class="card dock-panel">
+            <div class="dock-group">
+              <div class="dock-label-row">
+                <label for="quick-prompt-input" class="dock-label">Prompt</label>
+                <span class="muted tiny" id="prompt-char-count">0 chars</span>
+              </div>
+              <textarea id="quick-prompt-input" rows="4" placeholder="Describe camera motion, subject, lighting, and atmosphere…"></textarea>
+            </div>
+
+            <div class="dock-group">
+              <div class="dock-label">Visual Style</div>
+              <div class="style-grid" id="style-cards">
+                <button type="button" class="style-card active" data-style="Cinematic">
+                  <span class="style-dot swatch-cine"></span>
+                  <span>Cinematic</span>
+                </button>
+                <button type="button" class="style-card" data-style="Product Studio">
+                  <span class="style-dot swatch-studio"></span>
+                  <span>Product</span>
+                </button>
+                <button type="button" class="style-card" data-style="Documentary">
+                  <span class="style-dot swatch-forest"></span>
+                  <span>Docu</span>
+                </button>
+                <button type="button" class="style-card" data-style="Social Energy">
+                  <span class="style-dot swatch-neon"></span>
+                  <span>Social</span>
+                </button>
+              </div>
+              <input type="hidden" id="quick-style" value="Cinematic" />
+            </div>
+
+            <div class="dock-row-2">
+              <div class="dock-group">
+                <div class="dock-label">Aspect</div>
+                <div class="segmented" id="aspect-pills">
+                  <button type="button" class="seg active" data-aspect="16:9">
+                    <span class="ar-box ar-169"></span>16:9
+                  </button>
+                  <button type="button" class="seg" data-aspect="9:16">
+                    <span class="ar-box ar-916"></span>9:16
+                  </button>
+                  <button type="button" class="seg" data-aspect="1:1">
+                    <span class="ar-box ar-11"></span>1:1
+                  </button>
+                </div>
+                <input type="hidden" id="quick-aspect" value="16:9" />
+              </div>
+
+              <div class="dock-group">
+                <div class="dock-label">Duration</div>
+                <div class="segmented" id="duration-pills">
+                  <button type="button" class="seg active" data-duration="2">2s</button>
+                  <button type="button" class="seg" data-duration="4">4s</button>
+                  <button type="button" class="seg" data-duration="5">5s</button>
+                </div>
+                <input type="hidden" id="quick-duration" value="2" />
+              </div>
+            </div>
+
+            <div class="dock-group">
+              <div class="dock-label">Engine Profile</div>
+              <div class="segmented full" id="accel-pills">
+                <button type="button" class="seg" data-accel="fast">Fast</button>
+                <button type="button" class="seg active" data-accel="balanced">Balanced</button>
+                <button type="button" class="seg" data-accel="quality">Max Quality</button>
+              </div>
+              <input type="hidden" id="quick-accel" value="balanced" />
+            </div>
+
+            <div class="dock-group">
+              <label for="quick-recipe" class="dock-label">Workflow Preset</label>
               <select id="quick-recipe">
-                <option value="">Default</option>
+                <option value="">Default Engine</option>
               </select>
-            </label>
-            <button id="quick-create-btn" type="button" class="accent lg">Create Video</button>
+            </div>
+
+            <button id="quick-create-btn" type="button" class="btn-primary lg full">
+              <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
+              <span>Create Video</span>
+            </button>
           </div>
-          <div id="quick-status" class="muted hidden"></div>
-          <div id="quick-preview" class="quick-preview hidden"></div>
         </div>
       </section>
 
       <!-- View 1: Drop & Models -->
       <section class="view hidden" id="view-drop">
-        <div class="card drop-card" id="drop-zone">
+        <div class="page-head">
+          <div>
+            <h1>Drop &amp; Models</h1>
+            <p class="subtitle">Import local weights header-only or compile ComfyUI API workflows into reusable native presets.</p>
+          </div>
+          <button id="sample-workflow-btn" type="button" class="btn-secondary">
+            <svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            <span>Try Sample ComfyUI Workflow</span>
+          </button>
+        </div>
+
+        <div class="drop-hero" id="drop-zone">
+          <div class="drop-icon">
+            <svg viewBox="0 0 24 24" width="28" height="28"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+          </div>
+          <div class="drop-title">Drop a ComfyUI API <code>.json</code> workflow here</div>
+          <div class="muted">We compile nodes into a clean, engine-neutral recipe — zero ComfyUI server needed.</div>
+        </div>
+
+        <div id="compiled-card" class="card hidden">
           <div class="row-between">
-            <h2>Drop Model or ComfyUI Workflow</h2>
-            <button id="sample-workflow-btn" type="button">Try Sample ComfyUI Workflow</button>
+            <h3>Compiled Recipe Inspector</h3>
+            <div class="item-actions">
+              <button id="save-compiled-recipe-btn" type="button" class="btn-secondary">Save as Reusable Preset</button>
+              <button id="add-compiled-shot-btn" type="button" class="btn-primary">Add as Shot</button>
+            </div>
           </div>
-          <p class="muted">
-            Drop any ComfyUI API <code>.json</code> workflow to compile it into a native recipe
-            (and add it straight to your active project), or scan a local <code>.safetensors</code> / <code>.gguf</code>
-            file path to auto-detect architecture and license without loading weights.
-          </p>
-          <div class="inline-form">
-            <input id="model-path-input" type="text" placeholder="Full or relative path to .safetensors or .gguf" />
-            <button id="import-model-btn" type="button" class="accent">Scan Model</button>
-          </div>
+          <div id="recipe-chips" class="stat-chips"></div>
           <div id="drop-result" class="result-box hidden"></div>
-          <div id="compiled-actions" class="inline-actions hidden">
-            <button id="add-compiled-shot-btn" type="button" class="accent">Add Compiled Recipe as Shot</button>
-            <button id="save-compiled-recipe-btn" type="button">Save as Reusable Preset</button>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>Scan Existing Models Folder</h3>
+            <p class="muted tiny">Recursively reads <code>.safetensors</code> and <code>.gguf</code> headers without copying weights.</p>
+            <div class="inline-form">
+              <input id="model-folder-input" type="text" placeholder="D:\Models or Y:\AI\models" />
+              <button id="scan-folder-btn" type="button" class="btn-secondary">Scan Folder</button>
+            </div>
+            <h3>Scan Single Model File</h3>
+            <div class="inline-form">
+              <input id="model-path-input" type="text" placeholder="Path to .safetensors or .gguf" />
+              <button id="import-model-btn" type="button" class="btn-primary">Scan</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Saved Reusable Presets</h3>
+            <div class="list-compact" id="recipes-list"></div>
           </div>
         </div>
-        <div class="card">
-          <h3>Scan Existing Models Folder</h3>
-          <p class="muted">Recursively scan any local or ComfyUI models directory header-only — zero file copying.</p>
-          <div class="inline-form">
-            <input id="model-folder-input" type="text" placeholder="Path to folder containing .safetensors or .gguf" />
-            <button id="scan-folder-btn" type="button">Scan Folder</button>
-          </div>
-        </div>
-        <div class="card">
-          <h3>Saved Reusable Presets</h3>
-          <div class="list-compact" id="recipes-list"></div>
-        </div>
+
         <div class="card">
           <h3>Registered Local Models</h3>
-          <div class="list-compact" id="models-list"></div>
+          <div class="model-grid" id="models-list"></div>
         </div>
       </section>
 
       <!-- View 2: Story Bible & Director -->
       <section class="view hidden" id="view-bible">
-        <div class="card">
-          <h2>Plan Film from Script</h2>
-          <p class="muted">Paste a brief or script to deterministically generate Story Bible starters, ordered shots, and mandatory Director gates.</p>
-          <textarea id="script-input" rows="4" placeholder="Paste your scene description or script…"></textarea>
-          <div class="inline-actions">
-            <button id="plan-script-btn" type="button" class="accent">Plan Film from Script</button>
-            <span class="muted" id="plan-status"></span>
+        <div class="page-head">
+          <div>
+            <h1>Story Bible &amp; Director</h1>
+            <p class="subtitle">Maintain visual continuity across every shot and enforce mandatory human approval gates.</p>
           </div>
         </div>
 
         <div class="card">
-          <h3>Story Bible Continuity</h3>
+          <div class="row-between">
+            <h3>Director Approval Gates</h3>
+            <span class="muted tiny">Mandatory checkpoints before final cut</span>
+          </div>
+          <div id="director-list" class="gate-stepper"></div>
+        </div>
+
+        <div class="card">
+          <h3>Plan Film from Script</h3>
+          <p class="muted tiny">Paste a brief or script to deterministically build Story Bible entries, ordered shots, and gates.</p>
+          <textarea id="script-input" rows="4" placeholder="Character: Sam - weathered explorer in dark coat&#10;&#10;Sam walks across a wet coastal bridge at dusk."></textarea>
+          <div class="inline-actions">
+            <button id="plan-script-btn" type="button" class="btn-primary">Plan Film from Script</button>
+            <span class="muted tiny" id="plan-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Story Bible Entries</h3>
           <div class="grid-bible">
             <select id="bible-kind-select">
               <option value="character">character</option>
@@ -163,81 +333,107 @@
               <option value="style">style</option>
             </select>
             <input id="bible-name-input" type="text" placeholder="Name" />
-            <input id="bible-desc-input" type="text" placeholder="Visual description merged into every shot…" />
-            <button id="add-bible-btn" type="button">Add</button>
+            <input id="bible-desc-input" type="text" placeholder="Visual traits merged into every shot…" />
+            <button id="add-bible-btn" type="button" class="btn-secondary">Add Entry</button>
           </div>
-          <div id="bible-list" class="list-compact"></div>
-        </div>
-
-        <div class="card">
-          <h3>Director Gate Board</h3>
-          <div id="director-list" class="list-compact"></div>
+          <div id="bible-list" class="bible-grid"></div>
         </div>
       </section>
 
       <!-- View 3: Shots & Queue -->
       <section class="view hidden" id="view-shots">
-        <div class="card">
-          <div class="row-between">
-            <h2>Starter Templates</h2>
-            <button id="generate-all-btn" type="button" class="accent">Generate All Pending</button>
+        <div class="page-head">
+          <div>
+            <h1>Shots &amp; Queue</h1>
+            <p class="subtitle">Build your shot sequence manually or from a starter template, then batch-generate.</p>
           </div>
-          <div id="templates-bar" class="template-row"></div>
+          <button id="generate-all-btn" type="button" class="btn-primary">Generate All Pending</button>
         </div>
 
         <div class="card">
-          <h3>Add Shot</h3>
+          <h3>Starter Templates</h3>
+          <div id="templates-bar" class="template-grid"></div>
+        </div>
+
+        <div class="card">
+          <h3>Storyboard Shots</h3>
           <div class="grid-form">
             <input id="shot-title-input" type="text" placeholder="Shot title" />
-            <input id="shot-prompt-input" type="text" placeholder="Describe the shot…" />
-            <input id="shot-dur-input" type="number" step="0.5" min="0.5" max="15" value="2" />
-            <button id="add-shot-btn" type="button">Add Shot</button>
+            <input id="shot-prompt-input" type="text" placeholder="Describe camera, subject, and motion…" />
+            <input id="shot-dur-input" type="number" step="0.5" min="0.5" max="15" value="2" aria-label="Duration seconds" />
+            <button id="add-shot-btn" type="button" class="btn-secondary">Add Shot</button>
           </div>
-          <h3>Shots</h3>
           <div id="shots-list" class="list-compact"></div>
         </div>
 
         <div class="card">
-          <h3>Job Queue</h3>
+          <h3>Live Job Queue</h3>
           <div id="jobs-list" class="list-compact"></div>
         </div>
       </section>
 
       <!-- View 4: Takes & QC -->
       <section class="view hidden" id="view-takes">
-        <div class="card">
-          <h2>Takes &amp; 4×3 QC Contact Sheets</h2>
-          <div id="takes-list" class="takes-grid"></div>
+        <div class="page-head">
+          <div>
+            <h1>Takes &amp; QC</h1>
+            <p class="subtitle">Inspect rendered clips, switch to 4×3 contact sheets, and approve takes in-place.</p>
+          </div>
         </div>
+        <div id="takes-list" class="takes-grid"></div>
       </section>
 
       <!-- View 5: Cut & Export -->
       <section class="view hidden" id="view-cut">
+        <div class="page-head">
+          <div>
+            <h1>Cut &amp; Export</h1>
+            <p class="subtitle">Assemble approved takes with transitions, color looks, loudness mastering, and FCPXML 1.9.</p>
+          </div>
+          <button id="render-cut-btn" type="button" class="btn-primary">Render Master Cut</button>
+        </div>
+
         <div class="card">
-          <h2>Master Cut &amp; Export</h2>
-          <div class="cut-controls">
-            <label>Transition
+          <h3>Visual Timeline</h3>
+          <div id="timeline-track" class="timeline-track"></div>
+        </div>
+
+        <div class="two-col cut-layout">
+          <div class="card">
+            <h3>Mastering Controls</h3>
+            <div class="dock-group">
+              <label for="cut-transition" class="dock-label">Transition</label>
               <select id="cut-transition">
                 <option value="cut">Hard Cut</option>
                 <option value="crossfade">Crossfade</option>
               </select>
-            </label>
-            <label>Look
-              <select id="cut-look">
-                <option value="none">None</option>
-                <option value="cinematic">Cinematic</option>
-                <option value="noir">Noir</option>
-                <option value="vivid">Vivid</option>
-                <option value="warm_film">Warm Film</option>
-              </select>
-            </label>
-            <label class="checkbox-label">
+            </div>
+            <div class="dock-group">
+              <div class="dock-label">Color Look</div>
+              <div class="look-swatches" id="look-swatches">
+                <button type="button" class="look-btn active" data-look="none"><span class="look-dot look-none"></span>None</button>
+                <button type="button" class="look-btn" data-look="cinematic"><span class="look-dot look-cinematic"></span>Cinematic</button>
+                <button type="button" class="look-btn" data-look="noir"><span class="look-dot look-noir"></span>Noir</button>
+                <button type="button" class="look-btn" data-look="vivid"><span class="look-dot look-vivid"></span>Vivid</button>
+                <button type="button" class="look-btn" data-look="warm_film"><span class="look-dot look-warm"></span>Warm</button>
+              </div>
+              <input type="hidden" id="cut-look" value="none" />
+            </div>
+            <label class="switch-row">
               <input id="cut-lufs" type="checkbox" checked />
-              Normalize -14 LUFS
+              <span>Normalize audio to -14 LUFS</span>
             </label>
-            <button id="render-cut-btn" type="button" class="accent">Render Cut</button>
           </div>
-          <div id="cut-preview" class="cut-preview hidden"></div>
+
+          <div class="card">
+            <h3>Master Preview</h3>
+            <div id="cut-preview" class="cut-preview">
+              <div class="muted tiny">Approve takes and click Render Master Cut to preview your final video here.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
           <h3>Cut History</h3>
           <div id="cuts-list" class="list-compact"></div>
         </div>
@@ -245,13 +441,28 @@
 
       <!-- View 6: Agents / MCP -->
       <section class="view hidden" id="view-agents">
-        <div class="card">
-          <h2>Agents &amp; MCP Connections</h2>
-          <p class="muted">Both cloud and local agents share the exact same 26 token-lean tools with automatic GPU lock handoff.</p>
-          <h3>HTTP Streamable Endpoint</h3>
-          <pre class="result-box mono" id="mcp-http-box">http://127.0.0.1:4200/mcp</pre>
-          <h3>stdio Config</h3>
-          <pre class="result-box mono" id="mcp-stdio-box">{
+        <div class="page-head">
+          <div>
+            <h1>Agents &amp; MCP</h1>
+            <p class="subtitle">Connect cloud or local AI agents to the exact same 26 token-lean tools with automatic GPU lock handoff.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <div class="row-between">
+              <h3>HTTP Streamable Endpoint</h3>
+              <button type="button" class="btn-secondary btn-sm" id="copy-http-btn">Copy</button>
+            </div>
+            <pre class="code-box mono" id="mcp-http-box">http://127.0.0.1:4200/mcp</pre>
+          </div>
+
+          <div class="card">
+            <div class="row-between">
+              <h3>stdio MCP Config</h3>
+              <button type="button" class="btn-secondary btn-sm" id="copy-stdio-btn">Copy</button>
+            </div>
+            <pre class="code-box mono" id="mcp-stdio-box">{
   "mcpServers": {
     "mythicframe": {
       "command": "python",
@@ -259,11 +470,23 @@
     }
   }
 }</pre>
+          </div>
+        </div>
+
+        <div class="card">
           <h3>Backends &amp; Hardware</h3>
           <div id="backends-list" class="list-compact"></div>
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- Full-size Contact Sheet Lightbox -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+    <button id="lightbox-close" class="lightbox-close" type="button" aria-label="Close preview">
+      <svg class="ico" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+    <img id="lightbox-img" src="" alt="Expanded QC sheet" />
   </div>
 
   <script src="/app.js"></script>
