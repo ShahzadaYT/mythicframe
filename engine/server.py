@@ -9,6 +9,7 @@ import mimetypes
 from pathlib import Path
 import queue
 import threading
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -28,6 +29,8 @@ from engine.safety import (
     evaluate_admission,
     safe_resolve_path,
 )
+from engine.story import compile_shot_prompt, plan_film_from_script
+from engine.templates import get_template, list_templates
 from engine.timeline import render_project_cut
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -68,6 +71,12 @@ class MythicStudio:
             "hardware": hw,
         }
 
+    def set_gate_mode(self, mode: str) -> str:
+        if mode not in ("report", "enforce"):
+            raise ValueError(f"Invalid gate mode: {mode}. Expected 'report' or 'enforce'.")
+        self.config.gate_mode = mode
+        return self.config.gate_mode
+
     def _media_url(self, path: str | None) -> str | None:
         if not path:
             return None
@@ -83,20 +92,84 @@ class MythicStudio:
         out["contact_sheet_url"] = self._media_url(take.get("contact_sheet_path"))
         return out
 
+    def _decorate_cut(self, cut: dict) -> dict:
+        out = dict(cut)
+        out["cut_url"] = self._media_url(cut.get("cut_path"))
+        out["fcpxml_url"] = self._media_url(cut.get("fcpxml_path"))
+        return out
+
     def get_project(self, project_id: str) -> dict | None:
         proj = self.db.get_project(project_id)
         if not proj:
             return None
         proj["takes"] = [self._decorate_take(t) for t in proj["takes"]]
+        proj["cuts"] = [self._decorate_cut(c) for c in proj["cuts"]]
         return proj
 
     def import_model_path(self, raw_path: str) -> dict:
-        # Allow absolute path or path relative to configured models_dir.
         candidate = Path(raw_path)
         if not candidate.is_absolute():
             candidate = safe_resolve_path(self.config.models_dir, raw_path)
         info = inspect_model_file(candidate)
         return self.db.upsert_model(info.to_dict())
+
+    def apply_template(self, project_id: str, template_id: str) -> dict:
+        if not self.db.get_project(project_id):
+            raise KeyError(f"Project not found: {project_id}")
+        tpl = get_template(template_id)
+        created = []
+        for idx, s in enumerate(tpl["shots"], start=1):
+            created.append(
+                self.db.add_shot(
+                    project_id,
+                    s["title"],
+                    s["prompt"],
+                    task=s.get("task", "t2v"),
+                    duration_sec=s.get("duration_sec", 2.0),
+                    width=s.get("width", 640),
+                    height=s.get("height", 360),
+                    seed=100 + idx * 13,
+                )
+            )
+        return {"template_id": template_id, "shots_added": len(created), "shots": created}
+
+    def plan_from_script(self, project_id: str, script: str) -> dict:
+        proj = self.db.get_project(project_id)
+        if not proj:
+            raise KeyError(f"Project not found: {project_id}")
+        plan = plan_film_from_script(script, project_name=proj["name"])
+        bible_created = [
+            self.db.add_bible_entry(project_id, b["kind"], b["name"], b["description"])
+            for b in plan["bible"]
+        ]
+        shots_created = [
+            self.db.add_shot(
+                project_id,
+                s["title"],
+                s["prompt"],
+                task=s["task"],
+                duration_sec=s["duration_sec"],
+                width=s["width"],
+                height=s["height"],
+                seed=s["seed"],
+            )
+            for s in plan["shots"]
+        ]
+        existing_gates = {t["gate"] for t in proj["director_tasks"] if t.get("gate")}
+        gates_created = []
+        for gate_name in plan["gates"]:
+            if gate_name not in existing_gates:
+                cap = {
+                    "story-bible": "visual-consistency",
+                    "shot-plan": "production-planning",
+                    "final-cut": "assembly",
+                }[gate_name]
+                gates_created.append(self.db.create_director_task(project_id, cap, gate=gate_name))
+        return {
+            "bible_added": len(bible_created),
+            "shots_added": len(shots_created),
+            "gates_added": len(gates_created),
+        }
 
     def enqueue_shot(self, shot_id: str, backend: str = "auto") -> dict:
         shot = self.db.get_shot(shot_id)
@@ -106,16 +179,44 @@ class MythicStudio:
         self._jobs.put(job["id"])
         return job
 
-    def render_cut(self, project_id: str) -> dict:
+    def generate_all_pending(self, project_id: str, backend: str = "auto") -> dict:
+        proj = self.db.get_project(project_id)
+        if not proj:
+            raise KeyError(f"Project not found: {project_id}")
+        approved_shot_ids = {t["shot_id"] for t in proj["takes"] if t["status"] == "approved"}
+        queued = []
+        for shot in proj["shots"]:
+            if shot["id"] in approved_shot_ids:
+                continue
+            queued.append(self.enqueue_shot(shot["id"], backend=backend))
+        return {"queued_count": len(queued), "jobs": queued}
+
+    def render_cut(
+        self,
+        project_id: str,
+        *,
+        transition: str = "cut",
+        transition_sec: float = 0.35,
+        look: str = "none",
+        normalize_lufs: bool = False,
+    ) -> dict:
         proj = self.db.get_project(project_id)
         if not proj:
             raise KeyError(f"Project not found: {project_id}")
         approved = self.db.approved_takes_for_project(project_id)
-        out_mp4 = self.config.media_dir / "cuts" / f"{project_id}_cut.mp4"
-        res = render_project_cut(proj["name"], approved, out_mp4)
-        res["cut_url"] = self._media_url(res["cut_path"])
-        res["fcpxml_url"] = self._media_url(res["fcpxml_path"])
-        return res
+        stamp = int(time.time() * 1000)
+        out_mp4 = self.config.media_dir / "cuts" / f"{project_id}_cut_{stamp}.mp4"
+        res = render_project_cut(
+            proj["name"],
+            approved,
+            out_mp4,
+            transition=transition,
+            transition_sec=transition_sec,
+            look=look,
+            normalize_lufs=normalize_lufs,
+        )
+        saved = self.db.save_cut(project_id, res, res["settings"])
+        return self._decorate_cut(saved)
 
     def _run_worker(self) -> None:
         while True:
@@ -129,7 +230,7 @@ class MythicStudio:
 
     def _execute_job(self, job_id: str) -> None:
         job = self.db.get_job(job_id)
-        if not job:
+        if not job or job["state"] == "cancelled":
             return
         shot = self.db.get_shot(job["shot_id"])
         if not shot:
@@ -170,11 +271,13 @@ class MythicStudio:
             return
 
         try:
+            bible_entries = self.db.list_bible(shot["project_id"])
+            compiled_prompt = compile_shot_prompt(shot["prompt"], bible_entries)
             self.db.update_job(job_id, state="running", progress=0.05, backend=backend.name, admission=adm_dict)
             req = GenerationRequest(
                 job_id=job_id,
                 task=shot["task"],
-                prompt=shot["prompt"],
+                prompt=compiled_prompt["prompt"],
                 width=shot["width"],
                 height=shot["height"],
                 duration_sec=shot["duration_sec"],
@@ -189,6 +292,9 @@ class MythicStudio:
                 out_dir,
                 progress_cb=lambda p: self.db.update_job(job_id, progress=p),
             )
+            provenance = dict(res.provenance)
+            provenance["prompt_hash"] = compiled_prompt["prompt_hash"]
+            provenance["bible_entries"] = compiled_prompt["entries_used"]
             take = self.db.create_take(
                 shot_id=shot["id"],
                 project_id=shot["project_id"],
@@ -199,7 +305,7 @@ class MythicStudio:
                 duration_sec=res.duration_sec,
                 render_ms=res.render_ms,
                 seed=shot["seed"],
-                provenance=res.provenance,
+                provenance=provenance,
             )
             self.db.update_job(job_id, state="done", progress=1.0, take_id=take["id"])
         finally:
@@ -212,7 +318,9 @@ class MythicStudio:
             h = self.health()
             return {
                 "app": h["app"],
+                "version": h["version"],
                 "gpu_class": h["gpu_class"],
+                "gate_mode": h["gate_mode"],
                 "backends": [{k: b[k] for k in ("name", "available", "kind")} for b in h["backends"]],
                 "queue_depth": h["queue_depth"],
                 "vram_busy": h["vram"]["busy"],
@@ -225,10 +333,33 @@ class MythicStudio:
             return self.import_model_path(str(args["path"]))
         if name == "compile_workflow":
             return compile_comfy_workflow(args["workflow"]).to_dict()
+        if name == "list_templates":
+            return [{"id": t["id"], "name": t["name"], "shots": len(t["shots"])} for t in list_templates()]
+        if name == "apply_template":
+            return self.apply_template(str(args["project_id"]), str(args["template_id"]))
         if name == "create_project":
             return self.db.create_project(str(args["name"]), str(args.get("description", "")))
         if name == "list_projects":
             return self.db.list_projects()
+        if name == "add_bible_entry":
+            return self.db.add_bible_entry(
+                str(args["project_id"]),
+                str(args["kind"]),
+                str(args["name"]),
+                str(args.get("description", "")),
+            )
+        if name == "list_bible":
+            return self.db.list_bible(str(args["project_id"]))
+        if name == "plan_from_script":
+            return self.plan_from_script(str(args["project_id"]), str(args["script"]))
+        if name == "list_director_tasks":
+            return self.db.list_director_tasks(str(args["project_id"]))
+        if name == "transition_director_task":
+            return self.db.transition_director_task(
+                str(args["task_id"]),
+                str(args["state"]),
+                str(args.get("note", "")),
+            )
         if name == "add_shot":
             return self.db.add_shot(
                 str(args["project_id"]),
@@ -255,13 +386,25 @@ class MythicStudio:
                 "take_id": job["take_id"],
                 "error": job["error"],
             }
+        if name == "cancel_job":
+            job = self.db.cancel_job(str(args["job_id"]))
+            if not job:
+                raise KeyError(f"Job not found: {args['job_id']}")
+            return {"id": job["id"], "state": job["state"]}
         if name == "review_take":
             take = self.db.review_take(str(args["take_id"]), str(args["status"]), str(args.get("note", "")))
             if not take:
                 raise KeyError(f"Take not found: {args['take_id']}")
             return {"id": take["id"], "status": take["status"], "note": take["note"]}
         if name == "render_cut":
-            return self.render_cut(str(args["project_id"]))
+            return self.render_cut(
+                str(args["project_id"]),
+                transition=str(args.get("transition", "cut")),
+                look=str(args.get("look", "none")),
+                normalize_lufs=bool(args.get("normalize_lufs", False)),
+            )
+        if name == "list_cuts":
+            return [self._decorate_cut(c) for c in self.db.list_cuts(str(args["project_id"]))]
         raise ValueError(f"Unknown MCP tool: {name}")
 
 
@@ -271,7 +414,7 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-            return  # Keep stdout clean for MCP and tests.
+            return
 
         def _send_json(self, code: int, payload: Any) -> None:
             raw = json.dumps(payload).encode("utf-8")
@@ -299,11 +442,13 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             self.wfile.write(data)
 
         def do_GET(self) -> None:  # noqa: N802
-            parsed = urlparse(self.path)
-            p = parsed.path
+            p = urlparse(self.path).path
 
             if p == "/api/health":
                 self._send_json(200, studio.health())
+                return
+            if p == "/api/templates":
+                self._send_json(200, {"templates": list_templates()})
                 return
             if p == "/api/models":
                 self._send_json(200, {"models": studio.db.list_models()})
@@ -312,13 +457,24 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 self._send_json(200, {"projects": studio.db.list_projects()})
                 return
             if p.startswith("/api/projects/"):
-                pid = p.split("/")[3]
-                proj = studio.get_project(pid)
-                if not proj:
-                    self._send_json(404, {"error": "Project not found"})
+                parts = p.split("/")
+                pid = parts[3]
+                if len(parts) == 4:
+                    proj = studio.get_project(pid)
+                    if not proj:
+                        self._send_json(404, {"error": "Project not found"})
+                        return
+                    self._send_json(200, proj)
                     return
-                self._send_json(200, proj)
-                return
+                if parts[4] == "bible":
+                    self._send_json(200, {"entries": studio.db.list_bible(pid)})
+                    return
+                if parts[4] == "director":
+                    self._send_json(200, {"tasks": studio.db.list_director_tasks(pid)})
+                    return
+                if parts[4] == "cuts":
+                    self._send_json(200, {"cuts": [studio._decorate_cut(c) for c in studio.db.list_cuts(pid)]})
+                    return
             if p == "/api/jobs":
                 self._send_json(200, {"jobs": studio.db.list_jobs()})
                 return
@@ -339,7 +495,6 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 self._serve_file(target)
                 return
 
-            # Static Studio UI
             if p == "/" or p == "/index.html":
                 self._serve_file(UI_DIR / "index.html")
                 return
@@ -350,9 +505,20 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                 return
             self._serve_file(target)
 
+        def do_DELETE(self) -> None:  # noqa: N802
+            p = urlparse(self.path).path
+            if p.startswith("/api/bible/"):
+                eid = p.split("/")[3]
+                deleted = studio.db.delete_bible_entry(eid)
+                if not deleted:
+                    self._send_json(404, {"error": "Entry not found"})
+                    return
+                self._send_json(200, {"deleted": True, "id": eid})
+                return
+            self._send_json(404, {"error": f"Unknown endpoint: {p}"})
+
         def do_POST(self) -> None:  # noqa: N802
-            parsed = urlparse(self.path)
-            p = parsed.path
+            p = urlparse(self.path).path
             try:
                 body = self._read_json()
             except Exception as exc:
@@ -367,6 +533,11 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         self.end_headers()
                     else:
                         self._send_json(200, reply)
+                    return
+
+                if p == "/api/settings/gate-mode":
+                    mode = studio.set_gate_mode(str(body.get("mode", "")))
+                    self._send_json(200, {"gate_mode": mode})
                     return
 
                 if p == "/api/models/import":
@@ -384,30 +555,74 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self._send_json(201, proj)
                     return
 
-                if p.startswith("/api/projects/") and p.endswith("/shots"):
-                    pid = p.split("/")[3]
-                    shot = studio.db.add_shot(
-                        pid,
-                        str(body.get("title", "Shot")),
-                        str(body.get("prompt", "")),
-                        task=str(body.get("task", "t2v")),
-                        duration_sec=float(body.get("duration_sec", 2.0)),
-                        width=int(body.get("width", 640)),
-                        height=int(body.get("height", 360)),
-                        seed=int(body.get("seed", 42)),
-                        model_name=body.get("model_name"),
-                    )
-                    self._send_json(201, shot)
-                    return
+                if p.startswith("/api/projects/"):
+                    parts = p.split("/")
+                    pid = parts[3]
+                    action = parts[4] if len(parts) > 4 else ""
+                    if action == "shots":
+                        shot = studio.db.add_shot(
+                            pid,
+                            str(body.get("title", "Shot")),
+                            str(body.get("prompt", "")),
+                            task=str(body.get("task", "t2v")),
+                            duration_sec=float(body.get("duration_sec", 2.0)),
+                            width=int(body.get("width", 640)),
+                            height=int(body.get("height", 360)),
+                            seed=int(body.get("seed", 42)),
+                            model_name=body.get("model_name"),
+                        )
+                        self._send_json(201, shot)
+                        return
+                    if action == "bible":
+                        entry = studio.db.add_bible_entry(
+                            pid,
+                            str(body.get("kind", "style")),
+                            str(body.get("name", "")),
+                            str(body.get("description", "")),
+                        )
+                        self._send_json(201, entry)
+                        return
+                    if action == "apply-template":
+                        res = studio.apply_template(pid, str(body["template_id"]))
+                        self._send_json(201, res)
+                        return
+                    if action == "plan-from-script":
+                        res = studio.plan_from_script(pid, str(body.get("script", "")))
+                        self._send_json(201, res)
+                        return
+                    if action == "generate-all":
+                        res = studio.generate_all_pending(pid, str(body.get("backend", "auto")))
+                        self._send_json(202, res)
+                        return
+                    if action == "cut":
+                        res = studio.render_cut(
+                            pid,
+                            transition=str(body.get("transition", "cut")),
+                            transition_sec=float(body.get("transition_sec", 0.35)),
+                            look=str(body.get("look", "none")),
+                            normalize_lufs=bool(body.get("normalize_lufs", False)),
+                        )
+                        self._send_json(200, res)
+                        return
 
-                if p.startswith("/api/projects/") and p.endswith("/cut"):
-                    pid = p.split("/")[3]
-                    self._send_json(200, studio.render_cut(pid))
+                if p.startswith("/api/director/tasks/") and p.endswith("/transition"):
+                    tid = p.split("/")[4]
+                    task = studio.db.transition_director_task(tid, str(body["state"]), str(body.get("note", "")))
+                    self._send_json(200, task)
                     return
 
                 if p == "/api/jobs":
                     job = studio.enqueue_shot(str(body["shot_id"]), str(body.get("backend", "auto")))
                     self._send_json(202, job)
+                    return
+
+                if p.startswith("/api/jobs/") and p.endswith("/cancel"):
+                    jid = p.split("/")[3]
+                    job = studio.db.cancel_job(jid)
+                    if not job:
+                        self._send_json(404, {"error": "Job not found"})
+                        return
+                    self._send_json(200, job)
                     return
 
                 if p.startswith("/api/takes/") and p.endswith("/review"):

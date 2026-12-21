@@ -1,4 +1,4 @@
-"""Embedded SQLite store (zero MongoDB) + Director task state machine."""
+"""Embedded SQLite store (zero MongoDB) + Story Bible + Cuts + Director task state machine."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def _new_id(prefix: str) -> str:
 
 
 class StudioDB:
-    """Thread-safe SQLite database for projects, shots, takes, models, jobs, and director tasks."""
+    """Thread-safe SQLite database for projects, story bible, shots, takes, cuts, models, jobs, and director tasks."""
 
     def __init__(self, db_path: Path) -> None:
         self.db_path = Path(db_path)
@@ -48,7 +48,6 @@ class StudioDB:
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON;")
-        # Try WAL for local SSD speed; fall back cleanly to DELETE on SMB shares that reject WAL shm.
         try:
             self._conn.execute("PRAGMA journal_mode = WAL;")
         except sqlite3.OperationalError:
@@ -112,6 +111,17 @@ class StudioDB:
                     seed INTEGER NOT NULL DEFAULT 42,
                     note TEXT NOT NULL DEFAULT '',
                     provenance_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS cuts (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    cut_path TEXT NOT NULL,
+                    fcpxml_path TEXT NOT NULL,
+                    clip_count INTEGER NOT NULL DEFAULT 0,
+                    total_duration_sec REAL NOT NULL DEFAULT 0,
+                    settings_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
 
@@ -203,7 +213,49 @@ class StudioDB:
         proj = dict(row)
         proj["shots"] = shots
         proj["takes"] = takes
+        proj["bible"] = self.list_bible(project_id)
+        proj["director_tasks"] = self.list_director_tasks(project_id)
+        proj["cuts"] = self.list_cuts(project_id)
         return proj
+
+    # --- Story Bible ---
+
+    def add_bible_entry(
+        self,
+        project_id: str,
+        kind: str,
+        name: str,
+        description: str = "",
+        ref_media: str | None = None,
+    ) -> dict:
+        k = kind.strip().lower()
+        if k not in ("character", "location", "prop", "style"):
+            raise ValueError(f"Invalid Story Bible kind: {kind}")
+        eid = _new_id("bib")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO story_bible (id, project_id, kind, name, description, ref_media, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (eid, project_id, k, name.strip(), description.strip(), ref_media, ts),
+            )
+            row = self._conn.execute("SELECT * FROM story_bible WHERE id = ?", (eid,)).fetchone()
+        return dict(row)
+
+    def list_bible(self, project_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM story_bible WHERE project_id = ? ORDER BY kind ASC, created_at ASC",
+                (project_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def delete_bible_entry(self, entry_id: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM story_bible WHERE id = ?", (entry_id,))
+        return cur.rowcount > 0
 
     # --- Shots ---
 
@@ -364,6 +416,18 @@ class StudioDB:
             self._conn.execute(f"UPDATE jobs SET {', '.join(fields)} WHERE id = ?", values)
         return self.get_job(job_id)
 
+    def cancel_job(self, job_id: str) -> dict | None:
+        with self._lock, self._conn:
+            row = self._conn.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()
+            if not row:
+                return None
+            if row["state"] == "queued":
+                self._conn.execute(
+                    "UPDATE jobs SET state = 'cancelled', updated_at = ? WHERE id = ?",
+                    (_now(), job_id),
+                )
+        return self.get_job(job_id)
+
     def get_job(self, job_id: str) -> dict | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
@@ -458,7 +522,6 @@ class StudioDB:
                 """,
                 (project_id,),
             ).fetchall()
-        # Keep the newest approved take per shot.
         seen_shots: set[str] = set()
         ordered: list[dict] = []
         for r in rows:
@@ -468,6 +531,46 @@ class StudioDB:
             seen_shots.add(d["shot_id"])
             ordered.append(d)
         return ordered
+
+    # --- Cuts History ---
+
+    def save_cut(self, project_id: str, cut_info: dict, settings: dict) -> dict:
+        cid = _new_id("cut")
+        ts = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO cuts (id, project_id, cut_path, fcpxml_path, clip_count, total_duration_sec, settings_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    project_id,
+                    cut_info["cut_path"],
+                    cut_info["fcpxml_path"],
+                    int(cut_info["clip_count"]),
+                    float(cut_info["total_duration_sec"]),
+                    json.dumps(settings),
+                    ts,
+                ),
+            )
+            row = self._conn.execute("SELECT * FROM cuts WHERE id = ?", (cid,)).fetchone()
+        d = dict(row)
+        d["settings"] = json.loads(d.pop("settings_json") or "{}")
+        return d
+
+    def list_cuts(self, project_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM cuts WHERE project_id = ? ORDER BY created_at DESC LIMIT 20",
+                (project_id,),
+            ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["settings"] = json.loads(d.pop("settings_json") or "{}")
+            out.append(d)
+        return out
 
     # --- Director State Machine ---
 
@@ -485,9 +588,16 @@ class StudioDB:
                 """,
                 (tid, project_id, capability, gate, requires_approval, ts),
             )
-        with self._lock:
             row = self._conn.execute("SELECT * FROM director_tasks WHERE id = ?", (tid,)).fetchone()
         return dict(row)
+
+    def list_director_tasks(self, project_id: str) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM director_tasks WHERE project_id = ? ORDER BY updated_at ASC",
+                (project_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     def transition_director_task(self, task_id: str, target_state: str, note: str = "") -> dict:
         if target_state not in DIRECTOR_STATES:

@@ -1,16 +1,23 @@
-"""Timeline assembly: concatenates approved takes into an MP4 cut + FCPXML 1.9 export."""
+"""Native timeline mastering: cuts, crossfades, color looks, -14 LUFS loudness, and FCPXML 1.9."""
 
 from __future__ import annotations
 
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
 from xml.sax.saxutils import escape
+
+LOOK_FILTERS: dict[str, str] = {
+    "none": "",
+    "cinematic": "eq=contrast=1.08:saturation=1.12,curves=vintage",
+    "noir": "hue=s=0,eq=contrast=1.25",
+    "vivid": "eq=saturation=1.30:contrast=1.05",
+    "warm_film": "colorbalance=rs=0.08:gs=0.02:bs=-0.06,eq=contrast=1.06",
+}
 
 
 def write_fcpxml(project_name: str, clips: list[dict], out_xml: Path) -> Path:
-    """Write a minimal valid FCPXML 1.9 sequence referencing the approved takes."""
+    """Write a valid FCPXML 1.9 sequence referencing the approved takes."""
     resources = []
     spine_items = []
     offset_sec = 0.0
@@ -56,31 +63,88 @@ def write_fcpxml(project_name: str, clips: list[dict], out_xml: Path) -> Path:
     return out_xml
 
 
-def render_project_cut(project_name: str, approved_takes: list[dict], output_mp4: Path) -> dict:
-    """Assemble approved video takes into a single H.264/AAC MP4 plus FCPXML 1.9."""
+def render_project_cut(
+    project_name: str,
+    approved_takes: list[dict],
+    output_mp4: Path,
+    *,
+    transition: str = "cut",
+    transition_sec: float = 0.35,
+    look: str = "none",
+    normalize_lufs: bool = False,
+) -> dict:
+    """Assemble approved video takes into a mastered H.264/AAC MP4 plus FCPXML 1.9."""
     if not approved_takes:
         raise ValueError("No approved takes found for this project")
+    if transition not in ("cut", "crossfade"):
+        raise ValueError(f"Unsupported transition: {transition}")
+    if look not in LOOK_FILTERS:
+        raise ValueError(f"Unsupported look: {look}")
+
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("ffmpeg is required to render the cut")
 
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
-        concat_file = Path(f.name)
-        for take in approved_takes:
-            p = Path(take["media_path"]).resolve().as_posix().replace("'", "'\\''")
-            f.write(f"file '{p}'\n")
 
-    try:
-        cmd = [
-            ffmpeg,
-            "-y",
-            "-f",
-            "concat",
-            "-safe",
-            "0",
-            "-i",
-            str(concat_file),
+    # Normalize every input to identical timebase/pix_fmt/audio rate so concat & xfade never fail.
+    cmd: list[str] = [ffmpeg, "-y"]
+    durations: list[float] = []
+    for take in approved_takes:
+        cmd.extend(["-i", str(Path(take["media_path"]).resolve())])
+        durations.append(max(0.5, float(take.get("duration_sec") or 2.0)))
+
+    n = len(approved_takes)
+    filters: list[str] = []
+    for i in range(n):
+        filters.append(f"[{i}:v]fps=24,format=yuv420p,settb=AVTB,setsar=1[v{i}]")
+        filters.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
+
+    if transition == "crossfade" and n >= 2:
+        t_dur = min(float(transition_sec), min(durations) * 0.45)
+        cur_v = "v0"
+        cur_a = "a0"
+        cur_len = durations[0]
+        for i in range(1, n):
+            offset = max(0.05, cur_len - t_dur)
+            next_v = f"xv{i}"
+            next_a = f"xa{i}"
+            filters.append(f"[{cur_v}][v{i}]xfade=transition=fade:duration={t_dur:.3f}:offset={offset:.3f}[{next_v}]")
+            filters.append(f"[{cur_a}][a{i}]acrossfade=d={t_dur:.3f}:c1=tri:c2=tri[{next_a}]")
+            cur_v = next_v
+            cur_a = next_a
+            cur_len = offset + durations[i]
+        out_v = cur_v
+        out_a = cur_a
+        total_dur = cur_len
+    elif n >= 2:
+        concat_inputs = "".join(f"[v{i}][a{i}]" for i in range(n))
+        filters.append(f"{concat_inputs}concat=n={n}:v=1:a=1[cv][ca]")
+        out_v = "cv"
+        out_a = "ca"
+        total_dur = sum(durations)
+    else:
+        out_v = "v0"
+        out_a = "a0"
+        total_dur = durations[0]
+
+    look_expr = LOOK_FILTERS[look]
+    if look_expr:
+        filters.append(f"[{out_v}]{look_expr}[vout]")
+        out_v = "vout"
+
+    if normalize_lufs:
+        filters.append(f"[{out_a}]loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+        out_a = "aout"
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            f"[{out_v}]",
+            "-map",
+            f"[{out_a}]",
             "-c:v",
             "libx264",
             "-preset",
@@ -95,22 +159,24 @@ def render_project_cut(project_name: str, approved_takes: list[dict], output_mp4
             "+faststart",
             str(output_mp4),
         ]
-        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
-        if res.returncode != 0 or not output_mp4.is_file():
-            raise RuntimeError(f"Cut render failed: {res.stderr[-400:]}")
-    finally:
-        try:
-            concat_file.unlink()
-        except OSError:
-            pass
+    )
+
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if res.returncode != 0 or not output_mp4.is_file():
+        raise RuntimeError(f"Cut render failed: {res.stderr[-500:]}")
 
     fcpxml_path = output_mp4.with_suffix(".fcpxml")
     write_fcpxml(project_name, approved_takes, fcpxml_path)
-    total_dur = sum(float(t.get("duration_sec") or 0.0) for t in approved_takes)
 
     return {
         "cut_path": str(output_mp4),
         "fcpxml_path": str(fcpxml_path),
-        "clip_count": len(approved_takes),
+        "clip_count": n,
         "total_duration_sec": round(total_dur, 3),
+        "settings": {
+            "transition": transition,
+            "transition_sec": round(float(transition_sec), 3),
+            "look": look,
+            "normalize_lufs": bool(normalize_lufs),
+        },
     }

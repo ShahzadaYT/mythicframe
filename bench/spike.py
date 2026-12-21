@@ -76,12 +76,13 @@ def run_igpu_spike(out_dir: Path) -> dict:
     return report
 
 
-def run_cuda_spike(out_dir: Path) -> dict:
+def run_cuda_spike(out_dir: Path, model_path: str | None = None) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     hw = probe_hardware()
     registry = BackendRegistry()
     cuda_status = next(b for b in registry.list_status() if b["name"] == "torch_cuda")
-    report = {
+
+    report: dict = {
         "mode": "cuda",
         "gpu_class": hw["gpu_class"],
         "torch_cuda_status": cuda_status,
@@ -93,6 +94,36 @@ def run_cuda_spike(out_dir: Path) -> dict:
         },
         "status": "ready_for_gpu_host" if not cuda_status["available"] else "ready_to_benchmark",
     }
+
+    if cuda_status["available"] and model_path:
+        backend = registry.resolve("torch_cuda")
+        res = backend.generate(
+            GenerationRequest(
+                job_id="spike_cuda_clip",
+                task="t2v",
+                prompt="Wide sunlit canyon at dawn, slow steady camera push-in",
+                width=832,
+                height=480,
+                duration_sec=5.0,
+                fps=24,
+                seed=42,
+                model_path=model_path,
+            ),
+            out_dir,
+        )
+        peak_vram = float(res.provenance.get("peak_vram_gib", 0.0))
+        render_sec = round(res.render_ms / 1000.0, 2)
+        report.update(
+            {
+                "status": "benchmarked",
+                "render_sec": render_sec,
+                "peak_vram_gib": peak_vram,
+                "media_path": str(res.media_path),
+                "passed_vram_gate": peak_vram <= TARGET_MAX_VRAM_GIB,
+                "passed_speed_gate": render_sec <= COMFY_BASELINES_SEC["ltx_25_t2v_warm_s"][1],
+            }
+        )
+
     (out_dir / "cuda_spike.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     return report
 
@@ -100,11 +131,12 @@ def run_cuda_spike(out_dir: Path) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description="MythicFrame dual-mode speed & VRAM spike")
     parser.add_argument("--mode", choices=["igpu", "cuda"], default="igpu")
+    parser.add_argument("--model", type=str, default=None, help="Local model path or repo id for --mode cuda")
     parser.add_argument("--out-dir", type=str, default=".mythicframe/bench")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
-    report = run_igpu_spike(out_dir) if args.mode == "igpu" else run_cuda_spike(out_dir)
+    report = run_igpu_spike(out_dir) if args.mode == "igpu" else run_cuda_spike(out_dir, model_path=args.model)
     print(json.dumps(report, indent=2))
 
 

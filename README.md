@@ -2,9 +2,18 @@
 
 Clean-room, local-first AI video & image studio where **the app itself is the engine** — no ComfyUI required, no MongoDB, no cloud SaaS wrapper.
 
-- **One process:** `python -m engine serve` runs the embedded SQLite store, drag-and-drop model/workflow scanner, FIFO job queue, safety rails, Studio Web UI, REST API, and dual-transport MCP server (`stdio` + `POST /mcp`).
-- **Scales from iGPU to Gaming GPU:** Runs real end-to-end FFmpeg media pipelines on iGPU/CPU PCs (for development, CI, and instant testing), automatically routing to `stable-diffusion.cpp` (MIT, Vulkan/CUDA/GGUF) or native `torch_cuda` (Apache-2.0 `LightX2V`/`Diffusers` + `SageAttention` + `cache-dit` + `Nunchaku`) on NVIDIA GPUs like the RTX 4080 Super (16 GB).
-- **MCP-first for cloud & local agents:** Token-lean JSON-RPC 2.0 tools over both `stdio` and Streamable HTTP (`127.0.0.1:4200/mcp`), with a shared VRAM handoff coordinator so local LLMs and video generation don't OOM each other.
+## What's Included (v1.0)
+
+- **Single-process engine:** `python -m engine serve` runs the embedded SQLite store, drag-and-drop model/workflow scanner, Story Bible prompt compiler, Director state machine, FIFO job queue, safety rails, 5-view Studio Web UI, REST API, and dual-transport MCP server (`stdio` + `POST /mcp`).
+- **One-click Windows launcher:** Run `mythicframe.bat` (or `.\launch.ps1`) to start the server and open `http://127.0.0.1:4200`.
+- **6 Studio views:**
+  1. **Drop & Models:** Drag-and-drop ComfyUI API `.json` workflows (compiles live + 1-click "Add as Shot") and `.safetensors`/`.gguf` header scanner (architecture + license badge without loading weights).
+  2. **Story Bible & Director:** Script-to-production planner, continuity entries (`character`/`location`/`prop`/`style`), and Director Gate Board enforcing mandatory approvals (`story-bible`, `shot-plan`, `final-cut`).
+  3. **Shots & Queue:** 4 starter templates (`Product Ad`, `Cinematic Scene`, `YouTube Explainer`, `Social Short 9:16`), Shot list, "Generate All Pending", and live queue with Cancel.
+  4. **Takes & QC:** Inline `<video>` player, 4×3 QC contact sheet, provenance hash, and Approve/Reject controls.
+  5. **Cut & Export:** Native mastering with `cut`/`crossfade`, color looks (`cinematic`, `noir`, `vivid`, `warm_film`), `-14 LUFS` loudness normalization, FCPXML 1.9 export, and Cut History.
+  6. **Agents / MCP:** Live backend status, HTTP & `stdio` MCP configs (21 token-lean tools), and GPU lock state.
+- **Scales from iGPU to Gaming GPU:** Verified end-to-end on iGPU/CPU via `ffmpeg_local`, with MIT `sd_cpp` and Apache-2.0 `torch_cuda` (`LightX2V`/`Diffusers` + `SageAttention` + `cache-dit` + `Nunchaku`) adapters ready for RTX 4080 Super (16 GB).
 
 ## Quick Start
 
@@ -31,28 +40,7 @@ python -m unittest discover -s tests -v
 python -m bench.spike --mode igpu
 
 # On an RTX 4080 Super (CUDA) machine
-python -m bench.spike --mode cuda
-```
-
-## MCP Configuration
-
-### HTTP (recommended for local & multi-agent setups)
-Point your MCP client at:
-```
-http://127.0.0.1:4200/mcp
-```
-
-### stdio
-```json
-{
-  "mcpServers": {
-    "mythicframe": {
-      "command": "python",
-      "args": ["-m", "engine", "mcp"],
-      "cwd": "<path-to-mythicframe>"
-    }
-  }
-}
+python -m bench.spike --mode cuda --model <local-model-path-or-repo-id>
 ```
 
 ## License

@@ -15,57 +15,183 @@
     </div>
     <div class="status-row">
       <span class="pill" id="backend-pill">backend: …</span>
-      <span class="pill" id="gate-pill">gate: …</span>
+      <button class="pill clickable" id="gate-toggle-btn" type="button" title="Toggle safety admission gate mode">gate: …</button>
       <span class="pill" id="vram-pill">gpu lock: free</span>
-      <span class="pill mono">/mcp ready</span>
+      <span class="pill mono">/mcp · 21 tools</span>
     </div>
   </header>
 
-  <main class="layout">
-    <section class="card drop-card" id="drop-zone">
-      <h2>Drop Model or Workflow</h2>
-      <p class="muted">
-        Drop a ComfyUI API <code>.json</code> workflow to compile it into a native recipe,
-        or enter a local <code>.safetensors</code> / <code>.gguf</code> path to auto-detect architecture &amp; license.
-      </p>
-      <div class="inline-form">
-        <input id="model-path-input" type="text" placeholder="Path to .safetensors or .gguf" />
-        <button id="import-model-btn" type="button">Scan Model</button>
+  <div class="shell">
+    <nav class="rail">
+      <div class="rail-section">
+        <div class="rail-label">Projects</div>
+        <div class="inline-form compact">
+          <input id="project-name-input" type="text" placeholder="New project…" />
+          <button id="create-project-btn" type="button" class="accent">+</button>
+        </div>
+        <div id="projects-list" class="project-list"></div>
       </div>
-      <div id="drop-result" class="result-box hidden"></div>
-      <div class="list-compact" id="models-list"></div>
-    </section>
 
-    <section class="card">
-      <div class="row-between">
-        <h2>Projects</h2>
-        <button id="render-cut-btn" type="button" class="accent" disabled>Render Cut</button>
+      <div class="rail-section">
+        <div class="rail-label">Workspace</div>
+        <button class="nav-btn active" data-view="drop" type="button">Drop &amp; Models</button>
+        <button class="nav-btn" data-view="bible" type="button">Story Bible &amp; Director</button>
+        <button class="nav-btn" data-view="shots" type="button">Shots &amp; Queue</button>
+        <button class="nav-btn" data-view="takes" type="button">Takes &amp; QC</button>
+        <button class="nav-btn" data-view="cut" type="button">Cut &amp; Export</button>
+        <button class="nav-btn" data-view="agents" type="button">Agents / MCP</button>
       </div>
-      <div class="inline-form">
-        <input id="project-name-input" type="text" placeholder="New project name" />
-        <button id="create-project-btn" type="button">Create</button>
-      </div>
-      <div id="projects-list" class="project-tabs"></div>
+    </nav>
 
-      <div id="project-detail" class="hidden">
-        <h3>Add Shot</h3>
-        <div class="grid-form">
-          <input id="shot-title-input" type="text" placeholder="Shot title" />
-          <input id="shot-prompt-input" type="text" placeholder="Describe the shot…" />
-          <input id="shot-dur-input" type="number" step="0.5" min="0.5" max="15" value="2" />
-          <button id="add-shot-btn" type="button">Add Shot</button>
+    <main class="workspace">
+      <!-- View 1: Drop & Models -->
+      <section class="view" id="view-drop">
+        <div class="card drop-card" id="drop-zone">
+          <h2>Drop Model or ComfyUI Workflow</h2>
+          <p class="muted">
+            Drop any ComfyUI API <code>.json</code> workflow to compile it into a native recipe
+            (and add it straight to your active project), or scan a local <code>.safetensors</code> / <code>.gguf</code>
+            file path to auto-detect architecture and license without loading weights.
+          </p>
+          <div class="inline-form">
+            <input id="model-path-input" type="text" placeholder="Full or relative path to .safetensors or .gguf" />
+            <button id="import-model-btn" type="button" class="accent">Scan Model</button>
+          </div>
+          <div id="drop-result" class="result-box hidden"></div>
+          <div id="compiled-actions" class="inline-actions hidden">
+            <button id="add-compiled-shot-btn" type="button" class="accent">Add Compiled Recipe as Shot</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Registered Local Models</h3>
+          <div class="list-compact" id="models-list"></div>
+        </div>
+      </section>
+
+      <!-- View 2: Story Bible & Director -->
+      <section class="view hidden" id="view-bible">
+        <div class="card">
+          <h2>Plan Film from Script</h2>
+          <p class="muted">Paste a brief or script to deterministically generate Story Bible starters, ordered shots, and mandatory Director gates.</p>
+          <textarea id="script-input" rows="4" placeholder="Paste your scene description or script…"></textarea>
+          <div class="inline-actions">
+            <button id="plan-script-btn" type="button" class="accent">Plan Film from Script</button>
+            <span class="muted" id="plan-status"></span>
+          </div>
         </div>
 
-        <h3>Shots</h3>
-        <div id="shots-list" class="list-compact"></div>
+        <div class="card">
+          <h3>Story Bible Continuity</h3>
+          <div class="grid-bible">
+            <select id="bible-kind-select">
+              <option value="character">character</option>
+              <option value="location">location</option>
+              <option value="prop">prop</option>
+              <option value="style">style</option>
+            </select>
+            <input id="bible-name-input" type="text" placeholder="Name" />
+            <input id="bible-desc-input" type="text" placeholder="Visual description merged into every shot…" />
+            <button id="add-bible-btn" type="button">Add</button>
+          </div>
+          <div id="bible-list" class="list-compact"></div>
+        </div>
 
-        <h3>Takes &amp; Review</h3>
-        <div id="takes-list" class="takes-grid"></div>
+        <div class="card">
+          <h3>Director Gate Board</h3>
+          <div id="director-list" class="list-compact"></div>
+        </div>
+      </section>
 
-        <div id="cut-result" class="result-box hidden"></div>
-      </div>
-    </section>
-  </main>
+      <!-- View 3: Shots & Queue -->
+      <section class="view hidden" id="view-shots">
+        <div class="card">
+          <div class="row-between">
+            <h2>Starter Templates</h2>
+            <button id="generate-all-btn" type="button" class="accent">Generate All Pending</button>
+          </div>
+          <div id="templates-bar" class="template-row"></div>
+        </div>
+
+        <div class="card">
+          <h3>Add Shot</h3>
+          <div class="grid-form">
+            <input id="shot-title-input" type="text" placeholder="Shot title" />
+            <input id="shot-prompt-input" type="text" placeholder="Describe the shot…" />
+            <input id="shot-dur-input" type="number" step="0.5" min="0.5" max="15" value="2" />
+            <button id="add-shot-btn" type="button">Add Shot</button>
+          </div>
+          <h3>Shots</h3>
+          <div id="shots-list" class="list-compact"></div>
+        </div>
+
+        <div class="card">
+          <h3>Job Queue</h3>
+          <div id="jobs-list" class="list-compact"></div>
+        </div>
+      </section>
+
+      <!-- View 4: Takes & QC -->
+      <section class="view hidden" id="view-takes">
+        <div class="card">
+          <h2>Takes &amp; 4×3 QC Contact Sheets</h2>
+          <div id="takes-list" class="takes-grid"></div>
+        </div>
+      </section>
+
+      <!-- View 5: Cut & Export -->
+      <section class="view hidden" id="view-cut">
+        <div class="card">
+          <h2>Master Cut &amp; Export</h2>
+          <div class="cut-controls">
+            <label>Transition
+              <select id="cut-transition">
+                <option value="cut">Hard Cut</option>
+                <option value="crossfade">Crossfade</option>
+              </select>
+            </label>
+            <label>Look
+              <select id="cut-look">
+                <option value="none">None</option>
+                <option value="cinematic">Cinematic</option>
+                <option value="noir">Noir</option>
+                <option value="vivid">Vivid</option>
+                <option value="warm_film">Warm Film</option>
+              </select>
+            </label>
+            <label class="checkbox-label">
+              <input id="cut-lufs" type="checkbox" checked />
+              Normalize -14 LUFS
+            </label>
+            <button id="render-cut-btn" type="button" class="accent">Render Cut</button>
+          </div>
+          <div id="cut-preview" class="cut-preview hidden"></div>
+          <h3>Cut History</h3>
+          <div id="cuts-list" class="list-compact"></div>
+        </div>
+      </section>
+
+      <!-- View 6: Agents / MCP -->
+      <section class="view hidden" id="view-agents">
+        <div class="card">
+          <h2>Agents &amp; MCP Connections</h2>
+          <p class="muted">Both cloud and local agents share the exact same 21 token-lean tools with automatic GPU lock handoff.</p>
+          <h3>HTTP Streamable Endpoint</h3>
+          <pre class="result-box mono" id="mcp-http-box">http://127.0.0.1:4200/mcp</pre>
+          <h3>stdio Config</h3>
+          <pre class="result-box mono" id="mcp-stdio-box">{
+  "mcpServers": {
+    "mythicframe": {
+      "command": "python",
+      "args": ["-m", "engine", "mcp"]
+    }
+  }
+}</pre>
+          <h3>Backends &amp; Hardware</h3>
+          <div id="backends-list" class="list-compact"></div>
+        </div>
+      </section>
+    </main>
+  </div>
 
   <script src="/app.js"></script>
 </body>

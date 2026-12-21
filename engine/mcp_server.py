@@ -11,7 +11,7 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "studio_health",
-        "description": "Hardware, active backends, queue depth, and VRAM lock status.",
+        "description": "Hardware, active backends, queue depth, gate mode, and VRAM lock status.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -43,6 +43,23 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "list_templates",
+        "description": "List built-in starter shot-list templates.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "apply_template",
+        "description": "Add a starter template's shots to a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "template_id": {"type": "string"},
+            },
+            "required": ["project_id", "template_id"],
+        },
+    },
+    {
         "name": "create_project",
         "description": "Create a new film production project.",
         "inputSchema": {
@@ -58,6 +75,66 @@ TOOLS: list[dict[str, Any]] = [
         "name": "list_projects",
         "description": "List all projects with shot and approved-take counts.",
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "add_bible_entry",
+        "description": "Add a character, location, prop, or style entry to a project Story Bible.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "kind": {"type": "string", "enum": ["character", "location", "prop", "style"]},
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+            },
+            "required": ["project_id", "kind", "name"],
+        },
+    },
+    {
+        "name": "list_bible",
+        "description": "List Story Bible entries for a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_id": {"type": "string"}},
+            "required": ["project_id"],
+        },
+    },
+    {
+        "name": "plan_from_script",
+        "description": "Deterministically plan Story Bible starters, shots, and mandatory Director gates from a script.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "script": {"type": "string"},
+            },
+            "required": ["project_id", "script"],
+        },
+    },
+    {
+        "name": "list_director_tasks",
+        "description": "List Director tasks and mandatory human gates for a project.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"project_id": {"type": "string"}},
+            "required": ["project_id"],
+        },
+    },
+    {
+        "name": "transition_director_task",
+        "description": "Transition a Director task state (enforces awaiting_approval for mandatory gates).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "state": {
+                    "type": "string",
+                    "enum": ["queued", "assigned", "running", "awaiting_approval", "done", "failed", "cancelled"],
+                },
+                "note": {"type": "string"},
+            },
+            "required": ["task_id", "state"],
+        },
     },
     {
         "name": "add_shot",
@@ -99,6 +176,15 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "cancel_job",
+        "description": "Cancel a queued generation job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
+        },
+    },
+    {
         "name": "review_take",
         "description": "Approve or reject a take.",
         "inputSchema": {
@@ -113,7 +199,21 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "render_cut",
-        "description": "Render approved takes for a project into MP4 + FCPXML 1.9.",
+        "description": "Render approved takes into MP4 + FCPXML 1.9 with optional crossfade, look, and -14 LUFS.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string"},
+                "transition": {"type": "string", "enum": ["cut", "crossfade"]},
+                "look": {"type": "string", "enum": ["none", "cinematic", "noir", "vivid", "warm_film"]},
+                "normalize_lufs": {"type": "boolean"},
+            },
+            "required": ["project_id"],
+        },
+    },
+    {
+        "name": "list_cuts",
+        "description": "List rendered cut history for a project.",
         "inputSchema": {
             "type": "object",
             "properties": {"project_id": {"type": "string"}},
@@ -134,7 +234,6 @@ class McpDispatcher:
         method = message.get("method", "")
         params = message.get("params") or {}
 
-        # Notifications have no id and expect no reply.
         if msg_id is None and method.startswith("notifications/"):
             return None
 
@@ -145,7 +244,7 @@ class McpDispatcher:
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "mythicframe", "version": "0.1.0"},
+                    "serverInfo": {"name": "mythicframe", "version": "1.0.0"},
                 },
             }
 
