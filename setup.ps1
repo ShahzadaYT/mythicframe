@@ -10,7 +10,7 @@
   - Optionally creates a Desktop shortcut (-CreateShortcut).
 #>
 param(
-    [ValidateSet("auto", "cuda", "igpu")]
+    [ValidateSet("auto", "nvidia", "cuda", "amd", "vulkan", "igpu")]
     [string]$Mode = "auto",
     [switch]$SkipExe,
     [switch]$CreateShortcut
@@ -36,15 +36,23 @@ if (-not $hasFfmpeg) {
     Write-Host "[ok] ffmpeg detected" -ForegroundColor Green
 }
 
+$hasAmd = $false
+try {
+    $gpuNames = (Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { $_.Name }) -join " "
+    if ($gpuNames -match "AMD|Radeon") { $hasAmd = $true }
+} catch {}
+
 $resolvedMode = if ($Mode -eq "auto") {
-    if ($hasNvidia) { "cuda" } else { "igpu" }
+    if ($hasNvidia) { "nvidia" } elseif ($hasAmd) { "amd" } else { "igpu" }
+} elseif ($Mode -eq "cuda") {
+    "nvidia"
 } else {
     $Mode
 }
 
 Write-Host "Setup mode: $resolvedMode" -ForegroundColor Cyan
 
-if ($resolvedMode -eq "cuda") {
+if ($resolvedMode -eq "nvidia" -or $resolvedMode -eq "amd") {
     $venvDir = Join-Path $Repo ".venv"
     if (-not (Test-Path -LiteralPath $venvDir)) {
         if ($hasUv) {
@@ -58,30 +66,41 @@ if ($resolvedMode -eq "cuda") {
         throw "Virtual environment python not found at $venvPy"
     }
 
-    Write-Host "Installing Apache-2.0 CUDA inference stack (PyTorch + Diffusers + HF Hub)..." -ForegroundColor Cyan
-    if ($hasUv) {
-        & uv pip install --python $venvPy torch torchvision --index-url https://download.pytorch.org/whl/cu124
-        & uv pip install --python $venvPy diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
-    } else {
-        & $venvPy -m pip install --upgrade pip
-        & $venvPy -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
-        & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
-    }
-
-    Write-Host "Attempting optional accelerators (sageattention, cache-dit)..." -ForegroundColor DarkCyan
-    try {
+    if ($resolvedMode -eq "nvidia") {
+        Write-Host "Installing Apache-2.0 NVIDIA CUDA stack (PyTorch cu124 + Diffusers + HF Hub)..." -ForegroundColor Cyan
         if ($hasUv) {
-            & uv pip install --python $venvPy cache-dit
+            & uv pip install --python $venvPy torch torchvision --index-url https://download.pytorch.org/whl/cu124
+            & uv pip install --python $venvPy diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
         } else {
-            & $venvPy -m pip install cache-dit
+            & $venvPy -m pip install --upgrade pip
+            & $venvPy -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+            & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
         }
-    } catch {
-        Write-Warning "Optional cache-dit skipped (install manually if desired)."
+
+        Write-Host "Attempting optional accelerators (cache-dit)..." -ForegroundColor DarkCyan
+        try {
+            if ($hasUv) {
+                & uv pip install --python $venvPy cache-dit
+            } else {
+                & $venvPy -m pip install cache-dit
+            }
+        } catch {
+            Write-Warning "Optional cache-dit skipped (install manually if desired)."
+        }
+        Write-Host "Note: For SageAttention Windows wheels, install matching your PyTorch/CUDA tuple from thu-ml/SageAttention." -ForegroundColor Gray
+    } else {
+        Write-Host "Installing AMD Radeon stack (DirectML + Diffusers + HF Hub)..." -ForegroundColor Cyan
+        if ($hasUv) {
+            & uv pip install --python $venvPy torch-directml diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
+        } else {
+            & $venvPy -m pip install --upgrade pip
+            & $venvPy -m pip install torch-directml diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
+        }
+        Write-Host "Tip: For fastest AMD RDNA2/3/4 & Radeon iGPU GGUF speed, also drop stable-diffusion.cpp (sd-cli Vulkan build) on PATH." -ForegroundColor Gray
     }
-    Write-Host "Note: For SageAttention Windows wheels, install matching your PyTorch/CUDA tuple from thu-ml/SageAttention." -ForegroundColor Gray
 } else {
-    Write-Host "[ok] iGPU/CPU mode uses zero extra Python packages (stdlib + ffmpeg)." -ForegroundColor Green
-    Write-Host "Optional: drop stable-diffusion.cpp (sd-cli) onto PATH for Vulkan/GGUF local AI generation." -ForegroundColor Gray
+    Write-Host "[ok] iGPU/CPU/Vulkan mode uses zero extra Python packages (stdlib + ffmpeg)." -ForegroundColor Green
+    Write-Host "Optional: drop stable-diffusion.cpp (sd-cli Vulkan build) onto PATH for local AMD/Intel GGUF AI generation." -ForegroundColor Gray
 }
 
 if (-not $SkipExe) {

@@ -7,8 +7,13 @@ import importlib.util
 import os
 from pathlib import Path
 import platform
+import json
 import shutil
 import subprocess
+import time
+
+_GPU_CACHE: dict = {"ts": 0.0, "gpus": []}
+_GPU_CACHE_TTL_SEC = 60.0
 
 
 @dataclass
@@ -81,20 +86,151 @@ def _probe_nvidia_smi() -> dict | None:
         return None
 
 
+def _probe_windows_gpus() -> list[dict]:
+    """Query Windows GPU adapters via CIM (cached for 60s so /api/health stays fast)."""
+    if platform.system().lower() != "windows":
+        return []
+    now = time.time()
+    if _GPU_CACHE["gpus"] and (now - _GPU_CACHE["ts"]) < _GPU_CACHE_TTL_SEC:
+        return list(_GPU_CACHE["gpus"])
+    try:
+        out = subprocess.check_output(
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress",
+            ],
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            text=True,
+        ).strip()
+        if not out:
+            return []
+        parsed = json.loads(out)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        gpus = []
+        for item in parsed:
+            if not isinstance(item, dict) or not item.get("Name"):
+                continue
+            ram = item.get("AdapterRAM")
+            vram_mib = int(ram // (1024 * 1024)) if isinstance(ram, (int, float)) and ram > 0 else None
+            gpus.append({"name": str(item["Name"]).strip(), "vram_mib": vram_mib})
+        _GPU_CACHE["ts"] = now
+        _GPU_CACHE["gpus"] = gpus
+        return list(gpus)
+    except (OSError, ValueError, json.JSONDecodeError, subprocess.SubprocessError):
+        return []
+
+
+def _probe_rocm_smi() -> dict | None:
+    exe = shutil.which("rocm-smi")
+    if not exe:
+        return None
+    try:
+        out = subprocess.check_output([exe, "--showproductname"], stderr=subprocess.DEVNULL, timeout=3, text=True).strip()
+        return {"name": out.splitlines()[0].strip() if out else "AMD ROCm GPU"}
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def recommend_gpu_profile(hw: dict) -> dict:
+    """Compute optimal backend, precision, offload, and VRAM profile for NVIDIA, AMD, Intel, or CPU."""
+    nvidia = hw.get("nvidia")
+    rocm = hw.get("rocm")
+    gpus = hw.get("gpus") or []
+    pkgs = hw.get("packages") or {}
+    has_sd_cpp = bool(hw.get("sd_cpp"))
+
+    if nvidia:
+        vram_mib = int(nvidia.get("vram_total_mib") or 0)
+        vram_gb = round(vram_mib / 1024.0, 1) if vram_mib else 0.0
+        if vram_mib and vram_mib <= 9000:
+            vp, offload = "8gb-low", "sequential"
+        elif vram_mib and vram_mib <= 13500:
+            vp, offload = "12gb-balanced", "sequential"
+        elif vram_mib and vram_mib <= 18000:
+            vp, offload = "16gb-rtx4080", "model"
+        else:
+            vp, offload = "24gb-fast", "none"
+        return {
+            "vendor": "nvidia",
+            "gpu_name": nvidia.get("name", "NVIDIA GPU"),
+            "vram_gb": vram_gb,
+            "recommended_backend": "torch_cuda" if (pkgs.get("cuda") and pkgs.get("diffusers")) else ("sd_cpp" if has_sd_cpp else "ffmpeg_local"),
+            "vram_profile": vp,
+            "precision": "bf16",
+            "offload": offload,
+            "notes": "NVIDIA CUDA auto-profile (bf16 + VAE tiling + optional SageAttention/cache-dit).",
+        }
+
+    amd_gpu = next((g for g in gpus if any(t in g.get("name", "").lower() for t in ("amd", "radeon"))), None)
+    if rocm or amd_gpu:
+        name = (rocm or {}).get("name") or (amd_gpu or {}).get("name") or "AMD Radeon GPU"
+        vram_mib = (amd_gpu or {}).get("vram_mib") or 0
+        vram_gb = round(vram_mib / 1024.0, 1) if vram_mib else 0.0
+        has_accel = bool(pkgs.get("rocm") or pkgs.get("directml")) and bool(pkgs.get("diffusers"))
+        return {
+            "vendor": "amd",
+            "gpu_name": name,
+            "vram_gb": vram_gb,
+            "recommended_backend": "torch_cuda" if has_accel else ("sd_cpp" if has_sd_cpp else "ffmpeg_local"),
+            "vram_profile": "amd-rocm" if (rocm or pkgs.get("rocm")) else "amd-vulkan-dml",
+            "precision": "fp16",
+            "offload": "model",
+            "notes": "AMD Radeon profile (ROCm / DirectML fp16 or Vulkan GGUF via sd-cli).",
+        }
+
+    intel_gpu = next((g for g in gpus if "intel" in g.get("name", "").lower()), None)
+    if intel_gpu:
+        return {
+            "vendor": "intel",
+            "gpu_name": intel_gpu.get("name", "Intel GPU"),
+            "vram_gb": 0.0,
+            "recommended_backend": "sd_cpp" if has_sd_cpp else "ffmpeg_local",
+            "vram_profile": "igpu-low",
+            "precision": "fp16",
+            "offload": "sequential",
+            "notes": "Intel iGPU/Arc profile (Vulkan GGUF via sd-cli or local FFmpeg preview).",
+        }
+
+    return {
+        "vendor": "cpu",
+        "gpu_name": "CPU",
+        "vram_gb": 0.0,
+        "recommended_backend": "sd_cpp" if has_sd_cpp else "ffmpeg_local",
+        "vram_profile": "igpu-low",
+        "precision": "fp16",
+        "offload": "sequential",
+        "notes": "CPU / iGPU safe mode (zero extra dependencies).",
+    }
+
+
 def probe_hardware() -> dict:
-    """Detect local CPU, binaries, NVIDIA GPU, and optional acceleration packages."""
+    """Detect local CPU, binaries, NVIDIA/AMD/Intel GPUs, and optional acceleration packages."""
     nvidia = _probe_nvidia_smi()
+    rocm = _probe_rocm_smi()
+    gpus = _probe_windows_gpus()
     torch_installed = _has_module("torch")
+    directml_installed = _has_module("torch_directml")
     cuda_available = False
-    if torch_installed and nvidia is not None:
+    rocm_available = False
+    if torch_installed:
         try:
             import torch  # type: ignore[import-not-found]
 
-            cuda_available = bool(torch.cuda.is_available())
+            is_hip = bool(getattr(torch.version, "hip", None))
+            if torch.cuda.is_available():
+                if is_hip:
+                    rocm_available = True
+                else:
+                    cuda_available = True
         except Exception:
             cuda_available = False
+            rocm_available = False
 
-    return {
+    hw = {
         "platform": platform.platform(),
         "python": platform.python_version(),
         "cpu_count": os.cpu_count() or 1,
@@ -102,10 +238,14 @@ def probe_hardware() -> dict:
         "ffprobe": shutil.which("ffprobe"),
         "sd_cpp": shutil.which("sd-cli") or shutil.which("sd"),
         "nvidia": nvidia,
-        "gpu_class": "cuda" if (nvidia or cuda_available) else "igpu-or-cpu",
+        "rocm": rocm,
+        "gpus": gpus,
+        "gpu_class": "cuda" if (nvidia or cuda_available) else ("amd-rocm" if (rocm or rocm_available) else ("directml" if directml_installed else "igpu-or-cpu")),
         "packages": {
             "torch": torch_installed,
             "cuda": cuda_available,
+            "rocm": rocm_available,
+            "directml": directml_installed,
             "diffusers": _has_module("diffusers"),
             "lightx2v": _has_module("lightx2v"),
             "sageattention": _has_module("sageattention"),
@@ -113,3 +253,7 @@ def probe_hardware() -> dict:
             "nunchaku": _has_module("nunchaku"),
         },
     }
+    prof = recommend_gpu_profile(hw)
+    hw["vendor"] = prof["vendor"]
+    hw["gpu_profile"] = prof
+    return hw

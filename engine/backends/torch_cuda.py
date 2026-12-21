@@ -19,6 +19,8 @@ VRAM_PROFILES: dict[str, dict] = {
     "12gb-balanced": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 10800},
     "16gb-rtx4080": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 15200},
     "24gb-fast": {"offload": "none", "vae_tiling": False, "vae_slicing": False, "max_vram_mib": 22500},
+    "amd-rocm": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 15200},
+    "amd-vulkan-dml": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 10800},
 }
 
 ACCEL_PROFILES: dict[str, dict] = {
@@ -83,20 +85,29 @@ class TorchCudaBackend(EngineBackend):
 
     def probe(self) -> dict:
         has_torch = _has("torch")
+        has_directml = _has("torch_directml")
         cuda_ok = False
+        is_rocm = False
+        vendor = "none"
         gpu_name = None
         vram_total_mib = None
         if has_torch:
             try:
                 import torch  # type: ignore[import-not-found]
 
+                is_rocm = bool(getattr(torch.version, "hip", None))
                 cuda_ok = bool(torch.cuda.is_available())
                 if cuda_ok:
                     props = torch.cuda.get_device_properties(0)
                     gpu_name = props.name
                     vram_total_mib = int(props.total_memory // (1024 * 1024))
+                    vendor = "amd-rocm" if is_rocm else "nvidia"
             except Exception:
                 cuda_ok = False
+
+        if not cuda_ok and has_directml:
+            vendor = "directml"
+            gpu_name = "DirectML GPU (AMD/Intel)"
 
         accelerators = {
             "diffusers": _has("diffusers"),
@@ -104,26 +115,31 @@ class TorchCudaBackend(EngineBackend):
             "sageattention": _has("sageattention"),
             "cache_dit": _has("cache_dit"),
             "nunchaku": _has("nunchaku"),
+            "rocm": is_rocm and cuda_ok,
+            "directml": has_directml,
         }
         has_pipeline = accelerators["lightx2v"] or accelerators["diffusers"]
-        available = cuda_ok and has_pipeline
+        available = (cuda_ok or has_directml) and has_pipeline
 
-        if not cuda_ok:
-            reason = "CUDA GPU not available on this host (expected on iGPU)"
+        if not (cuda_ok or has_directml):
+            reason = "No CUDA, ROCm, or DirectML GPU stack detected on this host"
         elif not has_pipeline:
-            reason = "Install Apache-2.0 pipeline stack (diffusers or lightx2v) for native CUDA execution"
+            reason = "Install Apache-2.0 pipeline stack (diffusers or lightx2v) for GPU execution"
         else:
-            reason = f"CUDA ready on {gpu_name}"
+            reason = f"{vendor.upper()} ready on {gpu_name}"
 
         return {
             "name": self.name,
             "kind": self.kind,
+            "vendor": vendor,
             "license": self.license,
             "available": available,
             "reason": reason,
             "gpu_name": gpu_name,
             "vram_total_mib": vram_total_mib,
-            "recommended_profile": select_vram_profile(vram_total_mib),
+            "recommended_profile": (
+                "amd-rocm" if vendor == "amd-rocm" else ("amd-vulkan-dml" if vendor == "directml" else select_vram_profile(vram_total_mib))
+            ),
             "accelerators": accelerators,
         }
 
@@ -158,7 +174,10 @@ class TorchCudaBackend(EngineBackend):
         if progress_cb:
             progress_cb(0.08)
 
-        torch.cuda.reset_peak_memory_stats()
+        use_directml = info.get("vendor") == "directml"
+        dtype = torch.float16 if (use_directml or prof_name in ("8gb-low", "amd-vulkan-dml")) else torch.bfloat16
+        if not use_directml and torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
         pm = pipeline_manager or self.pipeline_manager
         eff_key = stack_key or f"{req.model_path}|{req.vae_path or ''}|{sorted((req.text_encoders or {}).items())}|{sorted(req.lora_paths or [])}"
         pipe = pm.get_pipe_handle(eff_key) if pm is not None and hasattr(pm, "get_pipe_handle") else None
@@ -182,13 +201,13 @@ class TorchCudaBackend(EngineBackend):
 
                 model_p = Path(req.model_path)
                 if model_p.is_file() and hasattr(loader_cls, "from_single_file"):
-                    pipe = loader_cls.from_single_file(str(model_p), torch_dtype=torch.bfloat16)
+                    pipe = loader_cls.from_single_file(str(model_p), torch_dtype=dtype)
                 else:
-                    pipe = loader_cls.from_pretrained(req.model_path, torch_dtype=torch.bfloat16)
+                    pipe = loader_cls.from_pretrained(req.model_path, torch_dtype=dtype)
 
                 if req.vae_path and hasattr(diffusers, "AutoencoderKL") and Path(req.vae_path).is_file():
                     try:
-                        pipe.vae = diffusers.AutoencoderKL.from_single_file(req.vae_path, torch_dtype=torch.bfloat16)
+                        pipe.vae = diffusers.AutoencoderKL.from_single_file(req.vae_path, torch_dtype=dtype)
                     except Exception:
                         pass
 
@@ -200,7 +219,12 @@ class TorchCudaBackend(EngineBackend):
                             except Exception:
                                 pass
 
-                if vcfg["offload"] == "sequential" and hasattr(pipe, "enable_sequential_cpu_offload"):
+                if use_directml:
+                    import torch_directml  # type: ignore[import-not-found]
+
+                    pipe = pipe.to(torch_directml.device())
+                    applied_accel.append("directml")
+                elif vcfg["offload"] == "sequential" and hasattr(pipe, "enable_sequential_cpu_offload"):
                     pipe.enable_sequential_cpu_offload()
                 elif vcfg["offload"] == "model" and hasattr(pipe, "enable_model_cpu_offload"):
                     pipe.enable_model_cpu_offload()
@@ -233,7 +257,7 @@ class TorchCudaBackend(EngineBackend):
             if info["accelerators"]["nunchaku"]:
                 applied_accel.append("nunchaku_available")
 
-            gen = torch.Generator(device="cuda").manual_seed(int(req.seed))
+            gen = torch.Generator(device="cpu" if use_directml else "cuda").manual_seed(int(req.seed))
             if progress_cb:
                 progress_cb(0.25)
 
@@ -273,7 +297,7 @@ class TorchCudaBackend(EngineBackend):
                 sheet_path = build_contact_sheet(media_path, output_dir / f"{req.job_id}_sheet.png", req.duration_sec)
                 out_dur = req.duration_sec
 
-            peak_vram_gib = round(torch.cuda.max_memory_allocated() / (1024**3), 3)
+            peak_vram_gib = round(torch.cuda.max_memory_allocated() / (1024**3), 3) if (not use_directml and torch.cuda.is_available()) else 0.0
             render_ms = int((time.perf_counter() - t0) * 1000)
             if progress_cb:
                 progress_cb(1.0)
@@ -305,4 +329,5 @@ class TorchCudaBackend(EngineBackend):
             if pm is None:
                 if pipe is not None:
                     del pipe
-                torch.cuda.empty_cache()
+                if not use_directml and torch.cuda.is_available():
+                    torch.cuda.empty_cache()

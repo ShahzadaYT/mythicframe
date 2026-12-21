@@ -2167,9 +2167,21 @@ document.addEventListener("DOMContentLoaded", () => {
 async function refreshPipeline() {
   const pill = document.getElementById("pipeline-state-pill");
   const list = document.getElementById("pipeline-stacks-list");
+  const gpuBanner = document.getElementById("pipeline-gpu-banner");
   if (!pill || !list) return;
   try {
-    const data = await api("/api/pipeline/status");
+    const [data, health] = await Promise.all([
+      api("/api/pipeline/status"),
+      api("/api/health").catch(() => null),
+    ]);
+    if (gpuBanner && health && health.hardware && health.hardware.gpu_profile) {
+      const gp = health.hardware.gpu_profile;
+      const vramTxt = gp.vram_gb ? `${gp.vram_gb} GB` : "shared/auto";
+      gpuBanner.innerHTML =
+        `<span class="tiny"><strong>GPU:</strong> ${gp.gpu_name} <span class="badge-status">${gp.vendor.toUpperCase()}</span></span>` +
+        `<span class="tiny mono muted">profile: ${gp.vram_profile} · precision: ${gp.precision} · offload: ${gp.offload} · backend: ${gp.recommended_backend} (${vramTxt})</span>`;
+    }
+
     const mgr = data.manager || {};
     if (mgr.state === "loaded" && mgr.active_model) {
       pill.textContent = `Loaded · ${mgr.active_model} · ${mgr.switch_count || 0} switches`;
@@ -2181,6 +2193,22 @@ async function refreshPipeline() {
 
     const stacks = data.stacks || [];
     const vaes = (data.components && data.components.vaes) || [];
+    const encoders = (data.components && data.components.text_encoders) || [];
+    const loras = (data.components && data.components.loras) || [];
+
+    // Populate always-visible Stack Wiring Bar dropdowns
+    const fillOpt = (selId, emptyLabel, items, valFn, lblFn) => {
+      const el = document.getElementById(selId);
+      if (!el) return;
+      el.innerHTML =
+        `<option value="">${emptyLabel}</option>` +
+        items.map((x) => `<option value="${valFn(x)}">${lblFn(x)}</option>`).join("");
+    };
+    fillOpt("wire-diffusion-select", stacks.length ? "Select diffusion model…" : "Scan models folder…", stacks, (s) => s.model_id, (s) => `${s.name} (${s.architecture})`);
+    fillOpt("wire-vae-select", vaes.length ? "Auto-detect VAE" : "No VAE scanned yet", vaes, (v) => v.path, (v) => `${v.name} (${v.component_type || "vae"})`);
+    fillOpt("wire-enc1-select", encoders.length ? "Auto-detect Encoder 1" : "No encoder scanned yet", encoders, (e) => e.path, (e) => `${e.name} (${e.component_type || "enc"})`);
+    fillOpt("wire-enc2-select", encoders.length ? "None / Optional" : "No encoder scanned yet", encoders, (e) => e.path, (e) => `${e.name} (${e.component_type || "enc"})`);
+    fillOpt("wire-lora-select", loras.length ? "None" : "No LoRA scanned yet", loras, (l) => l.path, (l) => l.name);
 
     // Sync local stacks into Video/Photo Studio model dropdowns
     for (const selId of ["video-model", "photo-model"]) {
@@ -2203,7 +2231,7 @@ async function refreshPipeline() {
     }
 
     if (!stacks.length) {
-      list.innerHTML = `<div class="muted tiny">No diffusion stacks detected yet. Scan a local models folder above to auto-pair Diffusion + VAE + Text Encoders.</div>`;
+      list.innerHTML = `<div class="muted tiny">No diffusion stacks detected yet. Use the selectors above after scanning a local models folder to pair Model + VAE + Text Encoders + LoRA.</div>`;
       return;
     }
 
@@ -2215,47 +2243,67 @@ async function refreshPipeline() {
 
       const badgeClass = st.ready ? "status-done" : "status-pending_review";
       const badgeText = st.ready ? "Ready" : `Missing: ${(st.missing_roles || []).join(", ")}`;
-      const encEntries = Object.entries(st.text_encoders || {});
-      const encText = encEntries.length
-        ? encEntries.map(([slot, p]) => `${slot}: ${p.split(/[\\/]/).pop()}`).join(" · ")
-        : st.self_contained
-          ? "Bundled (self-contained)"
-          : "None paired";
+      const encMap = st.text_encoders || {};
+      const encEntries = Object.entries(encMap);
+      const curEnc1 = encEntries[0] ? encEntries[0][1] : "";
+      const curEnc2 = encEntries[1] ? encEntries[1][1] : "";
+      const curLora = (st.lora_paths && st.lora_paths[0]) || "";
 
       row.innerHTML =
         `<div class="row-between">` +
         `<div class="stack-meta"><strong>${st.name}</strong><span class="badge-status">${st.architecture}</span><span class="badge-status ${badgeClass}">${badgeText}</span></div>` +
         `</div>` +
-        `<div class="stack-controls">` +
+        `<div class="stack-controls-full">` +
         `<div class="dock-group"><label class="dock-label">VAE</label><select class="stack-vae-select"></select></div>` +
-        `<div class="dock-group"><span class="dock-label">Text Encoders</span><div class="tiny mono muted">${encText}</div></div>` +
+        `<div class="dock-group"><label class="dock-label">Text Encoder 1</label><select class="stack-enc1-select"></select></div>` +
+        `<div class="dock-group"><label class="dock-label">Text Encoder 2</label><select class="stack-enc2-select"></select></div>` +
+        `<div class="dock-group"><label class="dock-label">LoRA</label><select class="stack-lora-select"></select></div>` +
         `<button type="button" class="btn-secondary btn-sm stack-switch-btn">${isActive ? "Loaded" : "Switch / Load"}</button>` +
         `</div>`;
 
       const vaeSel = row.querySelector(".stack-vae-select");
-      const autoOpt = document.createElement("option");
-      autoOpt.value = "";
-      autoOpt.textContent = st.vae_path ? `Auto (${st.vae_path.split(/[\\/]/).pop()})` : st.self_contained ? "Bundled VAE" : "Auto (none found)";
-      vaeSel.appendChild(autoOpt);
-      for (const v of vaes) {
-        const opt = document.createElement("option");
-        opt.value = v.path;
-        opt.textContent = `${v.name} (${v.component_type || "vae"})`;
-        if (st.vae_path === v.path) opt.selected = true;
-        vaeSel.appendChild(opt);
-      }
-      vaeSel.onchange = async () => {
+      const enc1Sel = row.querySelector(".stack-enc1-select");
+      const enc2Sel = row.querySelector(".stack-enc2-select");
+      const loraSel = row.querySelector(".stack-lora-select");
+
+      vaeSel.innerHTML =
+        `<option value="">${st.self_contained ? "Bundled VAE" : "Auto"}</option>` +
+        vaes.map((v) => `<option value="${v.path}" ${st.vae_path === v.path ? "selected" : ""}>${v.name} (${v.component_type || "vae"})</option>`).join("");
+      enc1Sel.innerHTML =
+        `<option value="">Auto</option>` +
+        encoders.map((e) => `<option value="${e.path}" ${curEnc1 === e.path ? "selected" : ""}>${e.name} (${e.component_type || "enc"})</option>`).join("");
+      enc2Sel.innerHTML =
+        `<option value="">None</option>` +
+        encoders.map((e) => `<option value="${e.path}" ${curEnc2 === e.path ? "selected" : ""}>${e.name} (${e.component_type || "enc"})</option>`).join("");
+      loraSel.innerHTML =
+        `<option value="">None</option>` +
+        loras.map((l) => `<option value="${l.path}" ${curLora === l.path ? "selected" : ""}>${l.name}</option>`).join("");
+
+      const saveOverride = async () => {
+        const te = {};
+        if (enc1Sel.value) te.primary = enc1Sel.value;
+        if (enc2Sel.value) te.secondary = enc2Sel.value;
+        const lps = loraSel.value ? [loraSel.value] : [];
         try {
           await api("/api/pipeline/override", {
             method: "POST",
-            body: JSON.stringify({ model_id: st.model_id, vae_path: vaeSel.value || null }),
+            body: JSON.stringify({
+              model_id: st.model_id,
+              vae_path: vaeSel.value || null,
+              text_encoders: te,
+              lora_paths: lps,
+            }),
           });
-          showToast(`Updated VAE for ${st.name}`, "ok");
+          showToast(`Saved pairing for ${st.name}`, "ok");
           await refreshPipeline();
         } catch (err) {
           showToast(err.message, "error");
         }
       };
+      vaeSel.onchange = saveOverride;
+      enc1Sel.onchange = saveOverride;
+      enc2Sel.onchange = saveOverride;
+      loraSel.onchange = saveOverride;
 
       const swBtn = row.querySelector(".stack-switch-btn");
       swBtn.onclick = async () => {
@@ -2299,6 +2347,75 @@ function initPipelineUI() {
       }
     };
   }
+
+  const wireSave = document.getElementById("wire-save-btn");
+  const wireLoad = document.getElementById("wire-load-btn");
+  if (wireSave) {
+    wireSave.onclick = async () => {
+      const mid = document.getElementById("wire-diffusion-select").value;
+      if (!mid) {
+        showToast("Scan a models folder and select a diffusion model first", "error");
+        return;
+      }
+      const te = {};
+      const e1 = document.getElementById("wire-enc1-select").value;
+      const e2 = document.getElementById("wire-enc2-select").value;
+      if (e1) te.primary = e1;
+      if (e2) te.secondary = e2;
+      const lr = document.getElementById("wire-lora-select").value;
+      await api("/api/pipeline/override", {
+        method: "POST",
+        body: JSON.stringify({
+          model_id: mid,
+          vae_path: document.getElementById("wire-vae-select").value || null,
+          text_encoders: te,
+          lora_paths: lr ? [lr] : [],
+        }),
+      });
+      showToast("Saved component pairing", "ok");
+      await refreshPipeline();
+    };
+  }
+  if (wireLoad) {
+    wireLoad.onclick = async () => {
+      const mid = document.getElementById("wire-diffusion-select").value;
+      if (!mid) {
+        showToast("Select a diffusion model to load", "error");
+        return;
+      }
+      const res = await api("/api/pipeline/switch", { method: "POST", body: JSON.stringify({ model_ref: mid }) });
+      showToast(`Loaded ${res.stack.name} (${res.transition.action})`, "ok");
+      await refreshPipeline();
+    };
+  }
+
+  const modelsCompileBtn = document.getElementById("models-prompt-compile-btn");
+  if (modelsCompileBtn) {
+    modelsCompileBtn.onclick = async () => {
+      const story = document.getElementById("models-compile-story").value.trim();
+      if (!story) {
+        showToast("Write a short story or @tag prompt first", "error");
+        return;
+      }
+      try {
+        const res = await api("/api/prompts/compile", {
+          method: "POST",
+          body: JSON.stringify({
+            story,
+            model: document.getElementById("models-compile-target").value,
+            dialogue: document.getElementById("models-compile-dialogue").value.trim(),
+          }),
+        });
+        const out = document.getElementById("models-compile-output");
+        out.textContent = res.compiled_prompt;
+        out.classList.remove("hidden");
+        showToast(`Compiled for ${res.family}`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  }
+
   refreshPipeline();
 }
 
@@ -2666,6 +2783,36 @@ function initPromptOptimizer() {
       inp.value = textEl.textContent || inp.value;
       document.getElementById("prompt-char-count").textContent = `${inp.value.length} chars`;
       showToast("Applied compiled prompt", "ok");
+    };
+  }
+
+  const photoBtn = document.getElementById("photo-compile-prompt-btn");
+  if (photoBtn) {
+    photoBtn.onclick = async () => {
+      const inp = document.getElementById("photo-prompt-input");
+      const story = inp.value.trim();
+      if (!story) {
+        showToast("Write a photo prompt first", "error");
+        return;
+      }
+      photoBtn.disabled = true;
+      try {
+        const res = await api("/api/prompts/compile", {
+          method: "POST",
+          body: JSON.stringify({
+            story,
+            model: document.getElementById("photo-model").value || "flux-1-dev",
+            task: "t2i",
+          }),
+        });
+        inp.value = res.compiled_prompt;
+        document.getElementById("photo-char-count").textContent = `${inp.value.length} chars`;
+        showToast(`Optimized for ${res.family}`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        photoBtn.disabled = false;
+      }
     };
   }
 }

@@ -12,7 +12,7 @@ from urllib import request as urlreq
 
 from engine.backends.base import GenerationRequest
 from engine.backends.sd_cpp import SdCppBackend
-from engine.config import EngineConfig
+from engine.config import EngineConfig, recommend_gpu_profile
 from engine.mcp_server import TOOLS
 from engine.models import classify_component_role, inspect_model_file
 from engine.pipeline import PipelineManager, resolve_model_stacks, resolve_stack_for_request
@@ -127,6 +127,32 @@ class TestUnifiedModelPipeline(unittest.TestCase):
         self.assertIn("--t5xxl", cmd)
         self.assertIn("--llm", cmd)
         self.assertIn("--lora-model-dir", cmd)
+
+    def test_recommend_gpu_profile_nvidia_amd_intel(self) -> None:
+        nv8 = recommend_gpu_profile({"nvidia": {"name": "RTX 4060", "vram_total_mib": 8192}, "packages": {"cuda": True, "diffusers": True}})
+        self.assertEqual(nv8["vendor"], "nvidia")
+        self.assertEqual(nv8["vram_profile"], "8gb-low")
+        self.assertEqual(nv8["recommended_backend"], "torch_cuda")
+
+        nv16 = recommend_gpu_profile({"nvidia": {"name": "RTX 4080 Super", "vram_total_mib": 16384}, "packages": {"cuda": True, "diffusers": True}})
+        self.assertEqual(nv16["vram_profile"], "16gb-rtx4080")
+        self.assertEqual(nv16["precision"], "bf16")
+
+        nv24 = recommend_gpu_profile({"nvidia": {"name": "RTX 4090", "vram_total_mib": 24576}, "packages": {"cuda": True, "diffusers": True}})
+        self.assertEqual(nv24["vram_profile"], "24gb-fast")
+
+        amd = recommend_gpu_profile({"gpus": [{"name": "AMD Radeon RX 7900 XTX", "vram_mib": 24576}], "packages": {"directml": True, "diffusers": True}})
+        self.assertEqual(amd["vendor"], "amd")
+        self.assertEqual(amd["precision"], "fp16")
+        self.assertEqual(amd["recommended_backend"], "torch_cuda")
+
+        amd_vk = recommend_gpu_profile({"gpus": [{"name": "AMD Radeon 780M"}], "sd_cpp": "sd-cli.exe", "packages": {}})
+        self.assertEqual(amd_vk["vendor"], "amd")
+        self.assertEqual(amd_vk["recommended_backend"], "sd_cpp")
+
+        intel = recommend_gpu_profile({"gpus": [{"name": "Intel Iris Xe Graphics"}], "packages": {}})
+        self.assertEqual(intel["vendor"], "intel")
+        self.assertEqual(intel["vram_profile"], "igpu-low")
 
     def test_rest_and_mcp_pipeline_endpoints(self) -> None:
         self.assertEqual(len(TOOLS), 38)

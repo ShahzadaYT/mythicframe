@@ -468,7 +468,10 @@
             <div class="dock-group">
               <div class="dock-label-row">
                 <label for="photo-prompt-input" class="dock-label">Prompt</label>
-                <span class="muted tiny" id="photo-char-count">0 chars</span>
+                <div class="row-gap">
+                  <button type="button" class="btn-link" id="photo-compile-prompt-btn" title="Compile story + @tags into clean photographic FLUX/Z-Image brief">Optimize (FLUX / Model)</button>
+                  <span class="muted tiny" id="photo-char-count">0 chars</span>
+                </div>
               </div>
               <textarea id="photo-prompt-input" rows="4" placeholder="Describe subject, framing, lens, lighting, and texture…"></textarea>
             </div>
@@ -1109,25 +1112,78 @@
           </div>
         </div>
 
-        <div class="card">
-          <h3>Starter Models (1-Click Download · Apache-2.0)</h3>
-          <p class="muted tiny">Curated open-weights starters ready for local GPU inference. Run <code>.\setup.ps1</code> on your NVIDIA PC for Hugging Face downloads.</p>
-          <div class="model-grid" id="starter-models-grid"></div>
-        </div>
-
-        <div class="card" id="pipeline-card">
-          <div class="row-between" style="margin-bottom:8px">
-            <div>
-              <h3>Model Pipeline &amp; Component Stacks</h3>
-              <p class="muted tiny">Auto-pairs Diffusion models with matching VAEs, Text Encoders (T5-XXL, UMT5, CLIP-L/G, Qwen), and LoRAs for smooth hot-switching.</p>
-            </div>
-            <div class="row-gap">
-              <span class="badge-status" id="pipeline-state-pill">Idle · VRAM Free</span>
-              <button id="pipeline-unload-btn" type="button" class="btn-secondary btn-sm">Unload VRAM</button>
-            </div>
+          <div class="card">
+            <h3>Starter Models (1-Click Download · Apache-2.0)</h3>
+            <p class="muted tiny">Curated open-weights starters ready for NVIDIA CUDA, AMD Radeon (DirectML / ROCm / Vulkan), and Intel/CPU. Run <code>.\setup.ps1</code> to auto-optimize.</p>
+            <div class="model-grid" id="starter-models-grid"></div>
           </div>
-          <div id="pipeline-stacks-list" class="list-compact"></div>
-        </div>
+
+          <div class="card" id="pipeline-card">
+            <div class="row-between" style="margin-bottom:8px">
+              <div>
+                <h3>Model Pipeline &amp; Component Stacks</h3>
+                <p class="muted tiny">Auto-pairs Diffusion models with matching VAEs, Text Encoders (T5-XXL, UMT5, CLIP-L/G, Qwen), and LoRAs for smooth hot-switching.</p>
+              </div>
+              <div class="row-gap">
+                <span class="badge-status" id="pipeline-state-pill">Idle · VRAM Free</span>
+                <button id="pipeline-unload-btn" type="button" class="btn-secondary btn-sm">Unload VRAM</button>
+              </div>
+            </div>
+
+            <div id="pipeline-gpu-banner" class="gpu-banner">
+              <span class="muted tiny mono">Detecting GPU hardware &amp; optimal profile…</span>
+            </div>
+
+            <div id="stack-wiring-bar" class="wiring-bar">
+              <div class="dock-group">
+                <label class="dock-label" for="wire-diffusion-select">Diffusion Model</label>
+                <select id="wire-diffusion-select"><option value="">Scan models folder…</option></select>
+              </div>
+              <div class="dock-group">
+                <label class="dock-label" for="wire-vae-select">VAE</label>
+                <select id="wire-vae-select"><option value="">Auto-detect VAE</option></select>
+              </div>
+              <div class="dock-group">
+                <label class="dock-label" for="wire-enc1-select">Text Encoder 1 (T5 / UMT5 / Qwen)</label>
+                <select id="wire-enc1-select"><option value="">Auto-detect Encoder 1</option></select>
+              </div>
+              <div class="dock-group">
+                <label class="dock-label" for="wire-enc2-select">Text Encoder 2 (CLIP-L / CLIP-G)</label>
+                <select id="wire-enc2-select"><option value="">None / Optional</option></select>
+              </div>
+              <div class="dock-group">
+                <label class="dock-label" for="wire-lora-select">LoRA</label>
+                <select id="wire-lora-select"><option value="">None</option></select>
+              </div>
+              <div class="row-gap" style="align-self:end">
+                <button id="wire-save-btn" type="button" class="btn-secondary btn-sm">Save Pairing</button>
+                <button id="wire-load-btn" type="button" class="btn-primary btn-sm">Load Stack</button>
+              </div>
+            </div>
+
+            <div id="pipeline-stacks-list" class="list-compact"></div>
+          </div>
+
+          <div class="card" id="models-prompt-compiler-card">
+            <div class="row-between" style="margin-bottom:8px">
+              <div>
+                <h3>Smart Model Prompt Compiler (OpenH3 Context-IR / LTX / Wan / FLUX)</h3>
+                <p class="muted tiny">Write plain story prose with <code>@tags</code> — MythicFrame compiles the exact structure each model expects (<code>&lt;Picture N&gt;</code> bindings, frame-grid timecodes, <code>@speaks(...)</code>, or clean photographic briefs).</p>
+              </div>
+              <select id="models-compile-target" style="width:190px">
+                <option value="minimax-h3">MiniMax H3 (OpenH3-IR)</option>
+                <option value="ltx-2.5">LTX 2.5 (Cinematic)</option>
+                <option value="wan-2.2">Wan 2.2 (Motion-First)</option>
+                <option value="flux-1-dev">FLUX / Z-Image (Photo)</option>
+              </select>
+            </div>
+            <div class="inline-form" style="margin-bottom:8px">
+              <input id="models-compile-story" type="text" placeholder="e.g. @maya walks into @cafe in warm golden hour rain and smiles." />
+              <input id="models-compile-dialogue" type="text" placeholder="Optional dialogue line…" style="max-width:240px" />
+              <button id="models-prompt-compile-btn" type="button" class="btn-primary btn-sm" style="white-space:nowrap">Compile Prompt</button>
+            </div>
+            <pre id="models-compile-output" class="code-box mono hidden" style="max-height:180px;overflow-y:auto"></pre>
+          </div>
 
         <div class="card">
           <h3>Registered Local Models</h3>
