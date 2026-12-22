@@ -155,7 +155,7 @@ class TestUnifiedModelPipeline(unittest.TestCase):
         self.assertEqual(intel["vram_profile"], "igpu-low")
 
     def test_rest_and_mcp_pipeline_endpoints(self) -> None:
-        self.assertEqual(len(TOOLS), 38)
+        self.assertEqual(len(TOOLS), 39)
         names = {t["name"] for t in TOOLS}
         self.assertIn("pipeline_status", names)
         self.assertIn("switch_model_stack", names)

@@ -31,7 +31,10 @@ def build_contact_sheet(video_path: Path, sheet_path: Path, duration_sec: float)
         vf,
         str(sheet_path),
     ]
-    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return None
     if res.returncode != 0 or not sheet_path.is_file():
         return None
     return sheet_path
@@ -95,7 +98,10 @@ class FfmpegLocalBackend(EngineBackend):
                 "1",
                 str(media_path),
             ]
-            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            try:
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("ffmpeg render timed out after 180s") from exc
             if res.returncode != 0:
                 raise RuntimeError(f"ffmpeg still render failed: {res.stderr[-400:]}")
             sheet_path = None
@@ -133,7 +139,10 @@ class FfmpegLocalBackend(EngineBackend):
                 "+faststart",
                 str(media_path),
             ]
-            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+            try:
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError("ffmpeg render timed out after 180s") from exc
             if res.returncode != 0:
                 raise RuntimeError(f"ffmpeg video render failed: {res.stderr[-400:]}")
             if progress_cb:

@@ -60,7 +60,7 @@ class TestPromptCompiler(unittest.TestCase):
         self.assertEqual(out["compiled_prompt"], base["compiled_prompt"])
 
     def test_rest_and_mcp_prompt_compile(self) -> None:
-        self.assertEqual(len(TOOLS), 38)
+        self.assertEqual(len(TOOLS), 39)
         self.assertIn("compile_model_prompt", {t["name"] for t in TOOLS})
         with tempfile.TemporaryDirectory() as tmp:
             studio = MythicStudio(EngineConfig(data_dir=Path(tmp) / "data"))

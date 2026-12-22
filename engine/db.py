@@ -670,6 +670,20 @@ class StudioDB:
                 )
         return self.get_job(job_id)
 
+    def recover_interrupted_jobs(self) -> dict:
+        """Fail jobs stuck in 'running' after a crash/restart and return queued job IDs to re-dispatch."""
+        now = _now()
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE jobs SET state = 'failed', error = ?, updated_at = ? WHERE state = 'running'",
+                ("Interrupted by server restart — click Retry to re-run", now),
+            )
+            failed_running = int(cur.rowcount or 0)
+            rows = self._conn.execute(
+                "SELECT id FROM jobs WHERE state = 'queued' ORDER BY created_at ASC"
+            ).fetchall()
+        return {"failed_running": failed_running, "requeued_ids": [r["id"] for r in rows]}
+
     def get_job(self, job_id: str) -> dict | None:
         with self._lock:
             row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()

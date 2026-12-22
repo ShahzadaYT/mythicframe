@@ -685,9 +685,18 @@ async function refreshJobs() {
     for (const j of jobs.slice(0, 15)) {
       const row = document.createElement("div");
       row.className = "item-row";
-      row.innerHTML = `<span><strong class="mono">${j.id}</strong> · <span class="badge-status status-${j.state}">${j.state}</span> · ${Math.round(
+      const leftSpan = document.createElement("span");
+      leftSpan.innerHTML = `<strong class="mono">${j.id}</strong> · <span class="badge-status status-${j.state}">${j.state}</span> · ${Math.round(
         j.progress * 100
-      )}% <span class="muted">· ${j.backend}</span></span>`;
+      )}% <span class="muted">· ${j.backend}</span>`;
+      if (j.state === "failed" && j.error) {
+        const errEl = document.createElement("div");
+        errEl.className = "muted tiny";
+        errEl.style.cssText = "color:var(--danger,#ef4444);margin-top:2px";
+        errEl.textContent = String(j.error).slice(0, 140);
+        leftSpan.appendChild(errEl);
+      }
+      row.appendChild(leftSpan);
       if (j.state === "queued") {
         const cancel = document.createElement("button");
         cancel.className = "btn-secondary btn-sm";
@@ -697,6 +706,20 @@ async function refreshJobs() {
           await refreshJobs();
         };
         row.appendChild(cancel);
+      } else if (j.state === "failed" || j.state === "cancelled") {
+        const retry = document.createElement("button");
+        retry.className = "btn-secondary btn-sm";
+        retry.textContent = "Retry";
+        retry.onclick = async () => {
+          try {
+            await api(`/api/jobs/${j.id}/retry`, { method: "POST", body: "{}" });
+            showToast(`Retried ${j.id}`, "ok");
+            await refreshJobs();
+          } catch (err) {
+            showToast(err.message, "error");
+          }
+        };
+        row.appendChild(retry);
       }
       el.appendChild(row);
     }

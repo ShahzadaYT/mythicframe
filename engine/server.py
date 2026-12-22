@@ -130,6 +130,10 @@ class MythicStudio:
         self._jobs: queue.Queue[str | None] = queue.Queue()
         self._hw_cache: tuple[float, dict[str, Any]] | None = None
         self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
+        self._stale_lock_cleaned = self.vram.cleanup_stale_lock()
+        self._startup_recovery = self.db.recover_interrupted_jobs()
+        for jid in self._startup_recovery["requeued_ids"]:
+            self._jobs.put(jid)
         self._worker = threading.Thread(target=self._run_worker, daemon=True, name="mf-worker")
         self._worker.start()
 
@@ -157,6 +161,11 @@ class MythicStudio:
             "pipeline": self.pipeline.status(),
             "gate_mode": self.config.gate_mode,
             "hardware": hw,
+            "recovery": {
+                "stale_lock_cleaned": self._stale_lock_cleaned,
+                "failed_running": self._startup_recovery["failed_running"],
+                "requeued": len(self._startup_recovery["requeued_ids"]),
+            },
         }
 
     def set_gate_mode(self, mode: str) -> str:
@@ -822,6 +831,14 @@ class MythicStudio:
         self._jobs.put(job["id"])
         return job
 
+    def retry_job(self, job_id: str) -> dict:
+        job = self.db.get_job(job_id)
+        if not job:
+            raise KeyError(f"Job not found: {job_id}")
+        if job["state"] not in ("failed", "cancelled"):
+            raise ValueError(f"Only failed or cancelled jobs can be retried (current state: {job['state']})")
+        return self.enqueue_shot(job["shot_id"], job.get("backend") or "auto")
+
     def quick_create(
         self,
         prompt: str,
@@ -1085,7 +1102,24 @@ class MythicStudio:
             self.db.update_job(job_id, state="failed", error="Shot deleted before render")
             return
 
-        backend = self.registry.resolve(job.get("backend") or self.config.preferred_backend)
+        requested_backend = job.get("backend") or self.config.preferred_backend
+        backend = self.registry.resolve(requested_backend)
+        fallback_reason: str | None = None
+        resolved_stack = resolve_stack_for_request(
+            shot.get("model_name"),
+            self.db.list_models(),
+            self.db.list_model_overrides(),
+        )
+        effective_model_path = resolved_stack.diffusion_path if resolved_stack else shot.get("model_name")
+        if (
+            requested_backend == "auto"
+            and backend.name in ("torch_cuda", "sd_cpp")
+            and not effective_model_path
+        ):
+            orig_backend = backend.name
+            backend = self.registry.resolve("ffmpeg_local")
+            fallback_reason = f"{orig_backend} requires a registered model; fell back to ffmpeg_local"
+
         ok_lic, lic_msg = LicenseGuard.check_engine_plugin(backend.name, backend.license)
         if not ok_lic:
             self.db.update_job(job_id, state="failed", error=lic_msg)
@@ -1121,11 +1155,6 @@ class MythicStudio:
         try:
             bible_entries = self.db.list_bible(shot["project_id"])
             compiled_prompt = compile_shot_prompt(shot["prompt"], bible_entries)
-            resolved_stack = resolve_stack_for_request(
-                shot.get("model_name"),
-                self.db.list_models(),
-                self.db.list_model_overrides(),
-            )
             transition = self.pipeline.prepare_transition(resolved_stack) if resolved_stack else None
             self.db.update_job(job_id, state="running", progress=0.05, backend=backend.name, admission=adm_dict)
             req = GenerationRequest(
@@ -1138,7 +1167,7 @@ class MythicStudio:
                 fps=shot["fps"],
                 steps=shot.get("steps", 12),
                 seed=shot["seed"],
-                model_path=resolved_stack.diffusion_path if resolved_stack else shot.get("model_name"),
+                model_path=effective_model_path,
                 architecture=resolved_stack.architecture if resolved_stack else None,
                 vae_path=resolved_stack.vae_path if resolved_stack else None,
                 text_encoders=resolved_stack.text_encoders if resolved_stack else None,
@@ -1154,6 +1183,8 @@ class MythicStudio:
             provenance = dict(res.provenance)
             provenance["prompt_hash"] = compiled_prompt["prompt_hash"]
             provenance["bible_entries"] = compiled_prompt["entries_used"]
+            if fallback_reason:
+                provenance["fallback_reason"] = fallback_reason
             if transition is not None:
                 provenance["pipeline_transition"] = transition
             take = self.db.create_take(
@@ -1258,6 +1289,9 @@ class MythicStudio:
             if not job:
                 raise KeyError(f"Job not found: {args['job_id']}")
             return {"id": job["id"], "state": job["state"]}
+        if name == "retry_job":
+            job = self.retry_job(str(args["job_id"]))
+            return {"job_id": job["id"], "state": job["state"], "shot_id": job["shot_id"]}
         if name == "review_take":
             take = self.db.review_take(str(args["take_id"]), str(args["status"]), str(args.get("note", "")))
             if not take:
@@ -1438,47 +1472,133 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             raw = json.dumps(payload).encode("utf-8")
             use_gz = len(raw) > 1024 and self._wants_gzip()
             body = gzip.compress(raw, compresslevel=5) if use_gz else raw
-            self.send_response(code)
-            self.send_header("Content-Type", "application/json")
-            if use_gz:
-                self.send_header("Content-Encoding", "gzip")
-                self.send_header("Vary", "Accept-Encoding")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                if use_gz:
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                return
 
         def _read_json(self) -> dict[str, Any]:
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
-            return json.loads(raw.decode("utf-8"))
+            raw_len = self.headers.get("Content-Length", "0")
+            try:
+                length = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("Invalid Content-Length header") from exc
+            if length > 10 * 1024 * 1024:
+                raise ValueError("Request body too large (max 10 MB)")
+            if length <= 0:
+                return {}
+            raw = self.rfile.read(length)
+            try:
+                return json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError("Invalid JSON body") from exc
 
         def _serve_file(self, path: Path) -> None:
             if not path.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
             st = path.stat()
-            etag = f'W/"{st.st_mtime_ns}-{st.st_size}"'
-            if (self.headers.get("If-None-Match") or "").strip() == etag:
-                self.send_response(HTTPStatus.NOT_MODIFIED)
-                self.send_header("ETag", etag)
-                self.end_headers()
+            size = st.st_size
+            etag = f'W/"{st.st_mtime_ns}-{size}"'
+            range_hdr = (self.headers.get("Range") or "").strip()
+            if not range_hdr and (self.headers.get("If-None-Match") or "").strip() == etag:
+                try:
+                    self.send_response(HTTPStatus.NOT_MODIFIED)
+                    self.send_header("ETag", etag)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.end_headers()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
                 return
             mime, _ = mimetypes.guess_type(str(path))
             ctype = mime or "application/octet-stream"
-            data = path.read_bytes()
-            compressible = ctype.startswith(("text/", "application/javascript", "application/json"))
-            use_gz = compressible and len(data) > 1024 and self._wants_gzip()
-            body = gzip.compress(data, compresslevel=5) if use_gz else data
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", ctype)
-            self.send_header("ETag", etag)
-            self.send_header("Cache-Control", "no-cache")
-            if use_gz:
-                self.send_header("Content-Encoding", "gzip")
-                self.send_header("Vary", "Accept-Encoding")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            if range_hdr.startswith("bytes="):
+                spec = range_hdr[6:].split(",")[0].strip()
+                parts = spec.split("-", 1)
+                try:
+                    if len(parts) != 2:
+                        raise ValueError("bad range")
+                    s_raw, e_raw = parts[0].strip(), parts[1].strip()
+                    if s_raw == "" and e_raw == "":
+                        raise ValueError("empty range")
+                    if s_raw == "":
+                        length = int(e_raw)
+                        start = max(0, size - length)
+                        end = size - 1
+                    else:
+                        start = int(s_raw)
+                        end = int(e_raw) if e_raw else size - 1
+                    if start < 0 or end < start or start >= size:
+                        raise ValueError("out of bounds")
+                    end = min(end, size - 1)
+                except ValueError:
+                    try:
+                        self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.end_headers()
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                    return
+                chunk_len = end - start + 1
+                try:
+                    self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("ETag", etag)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.send_header("Content-Length", str(chunk_len))
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    remaining = chunk_len
+                    with path.open("rb") as fh:
+                        fh.seek(start)
+                        while remaining > 0:
+                            buf = fh.read(min(256 * 1024, remaining))
+                            if not buf:
+                                break
+                            self.wfile.write(buf)
+                            remaining -= len(buf)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+
+            compressible = ctype.startswith(("text/", "application/javascript", "application/json")) and size <= 2 * 1024 * 1024
+            try:
+                if compressible and size > 1024 and self._wants_gzip():
+                    body = gzip.compress(path.read_bytes(), compresslevel=5)
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("ETag", etag)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Vary", "Accept-Encoding")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(HTTPStatus.OK)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("ETag", etag)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    with path.open("rb") as fh:
+                        while True:
+                            buf = fh.read(256 * 1024)
+                            if not buf:
+                                break
+                            self.wfile.write(buf)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_GET(self) -> None:  # noqa: N802
             p = urlparse(self.path).path
@@ -2196,6 +2316,25 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         self._send_json(404, {"error": "Job not found"})
                         return
                     self._send_json(200, job)
+                    return
+
+                if p.startswith("/api/jobs/") and p.endswith("/retry"):
+                    jid = p.split("/")[3]
+                    try:
+                        job = studio.retry_job(jid)
+                    except KeyError:
+                        self._send_json(404, {"error": "Job not found"})
+                        return
+                    self._send_json(202, job)
+                    return
+
+                if p.startswith("/api/models/downloads/") and p.endswith("/cancel"):
+                    mid = p.split("/")[4]
+                    st = studio.downloader.cancel_download(mid)
+                    if st is None:
+                        self._send_json(404, {"error": "Download not found"})
+                        return
+                    self._send_json(200, st)
                     return
 
                 if p.startswith("/api/takes/") and p.endswith("/review"):

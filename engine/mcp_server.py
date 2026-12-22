@@ -185,6 +185,15 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "retry_job",
+        "description": "Re-queue a failed or cancelled generation job using the same shot and backend.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"job_id": {"type": "string"}},
+            "required": ["job_id"],
+        },
+    },
+    {
         "name": "review_take",
         "description": "Approve or reject a take.",
         "inputSchema": {

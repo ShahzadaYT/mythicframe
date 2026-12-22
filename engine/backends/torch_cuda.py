@@ -7,6 +7,7 @@ without embedding any GPL-licensed offloading code.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 from pathlib import Path
 import time
 from typing import Callable
@@ -283,15 +284,39 @@ class TorchCudaBackend(EngineBackend):
                     progress_cb(min(0.92, 0.25 + (step_idx + 1) * 0.03))
                 return kwargs
 
+            def _call_pipe(call_kwargs: dict):
+                oom_rec = False
+                try:
+                    return pipe(**call_kwargs), oom_rec
+                except Exception as exc:
+                    if "out of memory" not in str(exc).lower() or use_directml or not torch.cuda.is_available():
+                        raise
+                    oom_rec = True
+                    torch.cuda.empty_cache()
+                    if hasattr(pipe, "enable_sequential_cpu_offload"):
+                        try:
+                            pipe.enable_sequential_cpu_offload()
+                        except Exception:
+                            pass
+                    if hasattr(pipe, "vae"):
+                        if hasattr(pipe.vae, "enable_tiling"):
+                            pipe.vae.enable_tiling()
+                        if hasattr(pipe.vae, "enable_slicing"):
+                            pipe.vae.enable_slicing()
+                    return pipe(**call_kwargs), oom_rec
+
+            oom_recovered = False
             if req.task == "t2i":
-                out = pipe(
-                    prompt=req.prompt,
-                    negative_prompt=req.negative_prompt or None,
-                    width=req.width,
-                    height=req.height,
-                    num_inference_steps=max(4, int(req.steps)),
-                    generator=gen,
-                    callback_on_step_end=_step_cb,
+                out, oom_recovered = _call_pipe(
+                    {
+                        "prompt": req.prompt,
+                        "negative_prompt": req.negative_prompt or None,
+                        "width": req.width,
+                        "height": req.height,
+                        "num_inference_steps": max(4, int(req.steps)),
+                        "generator": gen,
+                        "callback_on_step_end": _step_cb,
+                    }
                 )
                 media_path = output_dir / f"{req.job_id}.png"
                 out.images[0].save(media_path)
@@ -299,16 +324,25 @@ class TorchCudaBackend(EngineBackend):
                 out_dur = 0.0
             else:
                 num_frames = max(9, int(round(req.duration_sec * req.fps)))
-                out = pipe(
-                    prompt=req.prompt,
-                    negative_prompt=req.negative_prompt or None,
-                    width=req.width,
-                    height=req.height,
-                    num_frames=num_frames,
-                    num_inference_steps=max(4, int(req.steps)),
-                    generator=gen,
-                    callback_on_step_end=_step_cb,
-                )
+                vid_kwargs: dict = {
+                    "prompt": req.prompt,
+                    "negative_prompt": req.negative_prompt or None,
+                    "width": req.width,
+                    "height": req.height,
+                    "num_frames": num_frames,
+                    "num_inference_steps": max(4, int(req.steps)),
+                    "generator": gen,
+                    "callback_on_step_end": _step_cb,
+                }
+                if req.task == "i2v" and req.start_image and Path(req.start_image).is_file():
+                    try:
+                        if "image" in inspect.signature(pipe.__call__).parameters:
+                            from PIL import Image  # type: ignore[import-not-found]
+
+                            vid_kwargs["image"] = Image.open(req.start_image).convert("RGB")
+                    except Exception:
+                        pass
+                out, oom_recovered = _call_pipe(vid_kwargs)
                 media_path = output_dir / f"{req.job_id}.mp4"
                 export_to_video(out.frames[0], str(media_path), fps=req.fps)
                 sheet_path = build_contact_sheet(media_path, output_dir / f"{req.job_id}_sheet.png", req.duration_sec)
@@ -338,6 +372,7 @@ class TorchCudaBackend(EngineBackend):
                     "text_encoders": req.text_encoders or {},
                     "lora_paths": req.lora_paths or [],
                     "cache_hit": cache_hit,
+                    "oom_recovered": oom_recovered,
                 },
             )
         finally:

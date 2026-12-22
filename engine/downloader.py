@@ -60,6 +60,7 @@ class ModelDownloader:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._states: dict[str, dict] = {}
+        self._cancel_events: dict[str, threading.Event] = {}
 
     def list_catalog(self) -> dict:
         with self._lock:
@@ -76,6 +77,19 @@ class ModelDownloader:
         with self._lock:
             cur = self._states.setdefault(model_id, {"model_id": model_id, "state": "idle", "progress": 0.0})
             cur.update(fields)
+
+    def cancel_download(self, model_id: str) -> dict | None:
+        with self._lock:
+            cur = self._states.get(model_id)
+            if cur is None:
+                return None
+            ev = self._cancel_events.get(model_id)
+            if ev is not None:
+                ev.set()
+            if cur.get("state") in ("downloading", "idle"):
+                cur["state"] = "cancelled"
+                cur["error"] = "Cancelled by user"
+            return dict(cur)
 
     def start_download(
         self,
@@ -94,6 +108,8 @@ class ModelDownloader:
             cur = self._states.get(model_id)
             if cur and cur.get("state") == "downloading":
                 return dict(cur)
+            cancel_ev = threading.Event()
+            self._cancel_events[model_id] = cancel_ev
             self._states[model_id] = {
                 "model_id": model_id,
                 "name": meta["name"] if meta else model_id,
@@ -109,18 +125,48 @@ class ModelDownloader:
                 if custom_url:
                     fname = Path(custom_url.split("?")[0]).name or f"{model_id}.safetensors"
                     dest = target_dir / fname
-                    with urlrequest.urlopen(custom_url, timeout=60) as resp:
-                        total = int(resp.headers.get("Content-Length") or 0)
-                        written = 0
-                        with dest.open("wb") as out:
-                            while True:
-                                chunk = resp.read(256 * 1024)
-                                if not chunk:
-                                    break
-                                out.write(chunk)
-                                written += len(chunk)
-                                if total > 0:
-                                    self._set_state(model_id, progress=min(0.99, written / total))
+                    part = dest.with_suffix(dest.suffix + ".part")
+                    last_err: Exception | None = None
+                    for attempt in range(3):
+                        if cancel_ev.is_set():
+                            self._set_state(model_id, state="cancelled", error="Cancelled by user")
+                            return
+                        try:
+                            existing = part.stat().st_size if part.is_file() else 0
+                            headers = {"Range": f"bytes={existing}-"} if existing > 0 else {}
+                            req = urlrequest.Request(custom_url, headers=headers)
+                            with urlrequest.urlopen(req, timeout=60) as resp:
+                                status = getattr(resp, "status", 200)
+                                resuming = existing > 0 and status == 206
+                                mode = "ab" if resuming else "wb"
+                                written = existing if resuming else 0
+                                clen = int(resp.headers.get("Content-Length") or 0)
+                                total = (written + clen) if (resuming and clen > 0) else clen
+                                with part.open(mode) as out:
+                                    while True:
+                                        if cancel_ev.is_set():
+                                            out.close()
+                                            self._set_state(model_id, state="cancelled", error="Cancelled by user")
+                                            return
+                                        chunk = resp.read(256 * 1024)
+                                        if not chunk:
+                                            break
+                                        out.write(chunk)
+                                        written += len(chunk)
+                                        if total > 0:
+                                            self._set_state(model_id, progress=min(0.99, written / total))
+                            part.replace(dest)
+                            last_err = None
+                            break
+                        except Exception as exc:
+                            last_err = exc
+                            if attempt < 2 and not cancel_ev.is_set():
+                                time.sleep(0.5 * (attempt + 1))
+                    if cancel_ev.is_set():
+                        self._set_state(model_id, state="cancelled", error="Cancelled by user")
+                        return
+                    if last_err is not None:
+                        raise last_err
                     if on_complete:
                         on_complete(dest)
                     self._set_state(model_id, state="done", progress=1.0, path=str(dest))
@@ -133,16 +179,25 @@ class ModelDownloader:
                         "huggingface_hub is not installed yet. Run .\\setup.ps1 on your GPU PC to enable 1-click repo downloads."
                     ) from exc
 
+                if cancel_ev.is_set():
+                    self._set_state(model_id, state="cancelled", error="Cancelled by user")
+                    return
                 dest_dir = target_dir / model_id
                 local_path = snapshot_download(
                     repo_id=meta["repo_id"],
                     local_dir=str(dest_dir),
                 )
+                if cancel_ev.is_set():
+                    self._set_state(model_id, state="cancelled", error="Cancelled by user")
+                    return
                 if on_complete:
                     on_complete(Path(local_path))
                 self._set_state(model_id, state="done", progress=1.0, path=str(local_path))
             except Exception as exc:
-                self._set_state(model_id, state="failed", error=str(exc))
+                if cancel_ev.is_set():
+                    self._set_state(model_id, state="cancelled", error="Cancelled by user")
+                else:
+                    self._set_state(model_id, state="failed", error=str(exc))
 
         threading.Thread(target=_worker, daemon=True, name=f"mf-dl-{model_id}").start()
         with self._lock:

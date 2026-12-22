@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -124,6 +125,7 @@ class VramCoordinator:
                     json.dumps(
                         {
                             "job_id": job_id,
+                            "pid": os.getpid(),
                             "required_vram_mib": required_vram_mib,
                             "acquired_at": self._acquired_at,
                         }
@@ -151,6 +153,18 @@ class VramCoordinator:
             if self.on_release is not None:
                 self.on_release(job_id)
             self._notify_webhook("release", job_id, 0)
+
+    def cleanup_stale_lock(self) -> bool:
+        """Remove a leftover GPU lock file on server startup when no job is held in-process."""
+        with self._lock:
+            if self._holder is not None or self.lock_file is None or not self.lock_file.exists():
+                return False
+            try:
+                self.lock_file.unlink()
+                self._last_handoff = "stale-lock-cleaned"
+                return True
+            except OSError:
+                return False
 
     def status(self) -> dict:
         with self._lock:

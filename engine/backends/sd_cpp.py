@@ -104,7 +104,10 @@ class SdCppBackend(EngineBackend):
         t0 = time.perf_counter()
         if progress_cb:
             progress_cb(0.1)
-        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=600)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("sd-cli render timed out after 600s") from exc
         if res.returncode != 0 or not out_path.is_file():
             raise RuntimeError(f"sd-cli failed: {res.stderr[-400:]}")
         sheet = None
