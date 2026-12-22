@@ -1751,4 +1751,69 @@ a { color: var(--accent); }
   color: var(--accent, #e5a93c);
 }
 
+/* Zero-LLM Blueprint & Beat-Card Director */
+.dir-step-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.dir-step {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.dir-step.active {
+  border-color: rgba(229, 169, 60, 0.5);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.dir-step.done {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.12);
+  color: #34d399;
+}
+.dir-bp-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.dir-bp-card {
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2, #15161c);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.dir-bp-card:hover {
+  border-color: rgba(229, 169, 60, 0.45);
+}
+.dir-bp-card.active {
+  border-color: var(--accent, #e5a93c);
+  background: rgba(229, 169, 60, 0.11);
+}
+.dir-beat-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2, #15161c);
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dir-beat-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
 .hidden { display: none !important; }

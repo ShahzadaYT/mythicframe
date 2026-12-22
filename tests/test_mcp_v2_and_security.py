@@ -507,6 +507,65 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
             self.assertGreaterEqual(q_res["score"], 90)
             self.assertEqual(q_res["verdict"], "pass")
 
+    def test_v260_zero_llm_director_blueprints_and_mcp(self) -> None:
+        code, _, meta = _http_json(f"{self.base}/api/director/blueprints")
+        self.assertEqual(code, 200)
+        self.assertEqual(len(meta["blueprints"]), 6)
+
+        p_code, _, plan = _http_json(
+            f"{self.base}/api/director/plan",
+            method="POST",
+            payload={
+                "story": "@maya waits in rain. Maya [whisper]: He knows we took it. @kai enters.",
+                "blueprint_id": "noir_thriller",
+                "model": "ltx-2.5",
+                "location": "Rain-slicked rooftop",
+            },
+        )
+        self.assertEqual(p_code, 200)
+        self.assertEqual(len(plan["beats"]), 5)
+        self.assertIn("Maya", plan["cast_list"])
+        self.assertTrue(all(b.get("compiled_prompt") for b in plan["beats"]))
+
+        s_code, _, shoot = _http_json(
+            f"{self.base}/api/director/shoot",
+            method="POST",
+            payload={
+                "title": "Rooftop Test",
+                "story": "@maya waits in rain.",
+                "blueprint_id": "noir_thriller",
+                "beats": plan["beats"][:2],
+                "resolution": "480p",
+                "auto_queue": True,
+            },
+        )
+        self.assertEqual(s_code, 201)
+        self.assertEqual(shoot["queued_count"], 2)
+        self.assertTrue(shoot["gate_task"]["requires_approval"])
+
+        m_code, _, mcp_res = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={
+                "jsonrpc": "2.0",
+                "id": 99,
+                "method": "tools/call",
+                "params": {
+                    "name": "mf_project",
+                    "arguments": {
+                        "action": "direct_blueprint",
+                        "title": "MCP Film",
+                        "blueprint": "product_commercial",
+                        "story": "Sunlight hits an espresso machine.",
+                        "auto_queue": False,
+                    },
+                },
+            },
+        )
+        self.assertEqual(m_code, 200)
+        self.assertFalse(mcp_res["result"]["isError"])
+        self.assertEqual(mcp_res["result"]["structuredContent"]["shot_count"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

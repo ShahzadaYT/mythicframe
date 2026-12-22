@@ -2349,6 +2349,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initShortDrama();
   initPromptOptimizer();
   initCreatorStudio();
+  initDirectorStudio();
 });
 
 // --- Studio Playbooks (Interactive Local Learning & Recipe Hub) ---
@@ -3985,6 +3986,276 @@ async function initShortDrama() {
   }
 
   refreshDramaSeries().catch(() => {});
+}
+
+// --- Zero-LLM Blueprint & Beat-Card Director ---
+function initDirectorStudio() {
+  const bpGrid = document.getElementById("dir-blueprint-grid");
+  const storyEl = document.getElementById("dir-story-input");
+  const castEl = document.getElementById("dir-cast-input");
+  const locEl = document.getElementById("dir-location-input");
+  const modelEl = document.getElementById("dir-model-select");
+  const aspectEl = document.getElementById("dir-aspect-select");
+  const resEl = document.getElementById("dir-res-select");
+  const sampleBtn = document.getElementById("dir-sample-btn");
+  const planBtn = document.getElementById("dir-plan-btn");
+  const addBeatBtn = document.getElementById("dir-add-beat-btn");
+  const shootBtn = document.getElementById("dir-shoot-btn");
+  const openFilmBtn = document.getElementById("dir-open-film-btn");
+  const beatsList = document.getElementById("dir-beats-list");
+  const summaryEl = document.getElementById("dir-beats-summary");
+  if (!bpGrid || !beatsList) return;
+
+  let meta = { blueprints: [], roles: [], cameras: [], lenses: [], lighting: [] };
+  let activeBpId = "noir_thriller";
+  let beats = [];
+  let lastProjectId = null;
+
+  const setProgress = (step) => {
+    document.querySelectorAll("#dir-progress-strip .dir-step").forEach((el) => {
+      const n = Number(el.getAttribute("data-dir-step") || 0);
+      el.classList.toggle("done", n < step);
+      el.classList.toggle("active", n === step);
+    });
+  };
+
+  const renderBlueprints = () => {
+    bpGrid.textContent = "";
+    for (const bp of meta.blueprints || []) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "dir-bp-card" + (bp.id === activeBpId ? " active" : "");
+      const title = document.createElement("strong");
+      title.className = "tiny";
+      title.textContent = bp.name;
+      const sub = document.createElement("span");
+      sub.className = "tiny muted";
+      sub.textContent = bp.tagline;
+      card.append(title, sub);
+      card.onclick = () => {
+        activeBpId = bp.id;
+        if (aspectEl && bp.default_aspect) aspectEl.value = bp.default_aspect;
+        renderBlueprints();
+        setProgress(1);
+      };
+      bpGrid.appendChild(card);
+    }
+  };
+
+  const renderBeats = () => {
+    beatsList.textContent = "";
+    const totalDur = beats.reduce((acc, b) => acc + Number(b.duration_sec || 0), 0);
+    if (summaryEl) summaryEl.textContent = `${beats.length} beat${beats.length === 1 ? "" : "s"} · ${totalDur.toFixed(1)}s`;
+    if (!beats.length) {
+      const empty = document.createElement("div");
+      empty.className = "tiny muted";
+      empty.textContent = "Pick a blueprint, click Load Sample or write a brief, then hit Build Storyboard (0ms).";
+      beatsList.appendChild(empty);
+      return;
+    }
+
+    const mkSelect = (opts, val, onChange) => {
+      const s = document.createElement("select");
+      for (const o of opts) {
+        const opt = document.createElement("option");
+        opt.value = o;
+        opt.textContent = o;
+        s.appendChild(opt);
+      }
+      if (val && !opts.includes(val)) {
+        const extra = document.createElement("option");
+        extra.value = val;
+        extra.textContent = val;
+        s.appendChild(extra);
+      }
+      s.value = val || opts[0] || "";
+      s.onchange = () => onChange(s.value);
+      return s;
+    };
+
+    beats.forEach((b, idx) => {
+      const card = document.createElement("div");
+      card.className = "dir-beat-card";
+
+      const top = document.createElement("div");
+      top.className = "row-between";
+      const left = document.createElement("div");
+      left.className = "row-gap";
+      const badge = document.createElement("span");
+      badge.className = "badge-status";
+      badge.textContent = `${idx + 1}. ${b.role}`;
+      const titleIn = document.createElement("input");
+      titleIn.type = "text";
+      titleIn.value = b.title || "";
+      titleIn.style.width = "160px";
+      titleIn.oninput = () => { b.title = titleIn.value; };
+      left.append(badge, titleIn);
+
+      const actBtns = document.createElement("div");
+      actBtns.className = "row-gap";
+      const upBtn = document.createElement("button");
+      upBtn.type = "button";
+      upBtn.className = "btn-secondary btn-sm";
+      upBtn.textContent = "↑";
+      upBtn.disabled = idx === 0;
+      upBtn.onclick = () => {
+        [beats[idx - 1], beats[idx]] = [beats[idx], beats[idx - 1]];
+        renderBeats();
+      };
+      const dnBtn = document.createElement("button");
+      dnBtn.type = "button";
+      dnBtn.className = "btn-secondary btn-sm";
+      dnBtn.textContent = "↓";
+      dnBtn.disabled = idx === beats.length - 1;
+      dnBtn.onclick = () => {
+        [beats[idx + 1], beats[idx]] = [beats[idx], beats[idx + 1]];
+        renderBeats();
+      };
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn-secondary btn-sm";
+      rmBtn.textContent = "×";
+      rmBtn.onclick = () => {
+        beats.splice(idx, 1);
+        renderBeats();
+      };
+      actBtns.append(upBtn, dnBtn, rmBtn);
+      top.append(left, actBtns);
+
+      const actIn = document.createElement("input");
+      actIn.type = "text";
+      actIn.value = b.action || "";
+      actIn.placeholder = "Beat action / shot description…";
+      actIn.oninput = () => { b.action = actIn.value; };
+
+      const grid = document.createElement("div");
+      grid.className = "dir-beat-controls";
+      grid.append(
+        mkSelect(meta.roles.length ? meta.roles : ["HOOK", "ESTABLISHING", "DIALOGUE", "ACTION", "INSERT", "CLIFFHANGER", "OUTRO"], b.role, (v) => {
+          b.role = v;
+          badge.textContent = `${idx + 1}. ${v}`;
+        }),
+        mkSelect(meta.cameras, b.camera, (v) => { b.camera = v; }),
+        mkSelect(meta.lenses, b.lens, (v) => { b.lens = v; }),
+        mkSelect(meta.lighting, b.lighting, (v) => { b.lighting = v; })
+      );
+
+      card.append(top, actIn, grid);
+      beatsList.appendChild(card);
+    });
+  };
+
+  const loadMeta = async () => {
+    try {
+      meta = await api("/api/director/blueprints");
+      if (meta.blueprints?.length) {
+        activeBpId = meta.blueprints[0].id;
+      }
+      renderBlueprints();
+      renderBeats();
+    } catch {
+      // ignore if endpoint not ready yet
+    }
+  };
+  loadMeta();
+
+  if (sampleBtn) {
+    sampleBtn.onclick = () => {
+      const bp = (meta.blueprints || []).find((x) => x.id === activeBpId) || meta.blueprints?.[0];
+      if (!bp) return;
+      if (storyEl) storyEl.value = bp.sample_story || "";
+      if (aspectEl && bp.default_aspect) aspectEl.value = bp.default_aspect;
+      setProgress(2);
+      showToast(`Loaded ${bp.name} sample brief`, "info");
+    };
+  }
+
+  if (planBtn) {
+    planBtn.onclick = async () => {
+      planBtn.disabled = true;
+      try {
+        const res = await api("/api/director/plan", {
+          method: "POST",
+          body: JSON.stringify({
+            story: storyEl?.value.trim() || "",
+            blueprint_id: activeBpId,
+            model: modelEl?.value || "auto",
+            cast: castEl?.value.trim() || "",
+            location: locEl?.value.trim() || "",
+            aspect: aspectEl?.value || "16:9",
+          }),
+        });
+        beats = res.beats || [];
+        if (castEl && !castEl.value.trim() && res.cast_list?.length) castEl.value = res.cast_list.join(", ");
+        renderBeats();
+        setProgress(3);
+        showToast(`Built ${beats.length}-beat storyboard (${res.total_duration_sec}s)`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        planBtn.disabled = false;
+      }
+    };
+  }
+
+  if (addBeatBtn) {
+    addBeatBtn.onclick = () => {
+      beats.push({
+        role: "ACTION",
+        title: `Beat ${beats.length + 1}`,
+        action: "New cinematic shot beat",
+        camera: meta.cameras?.[0] || "slow dolly push-in",
+        lens: meta.lenses?.[1] || "35mm cinema",
+        lighting: meta.lighting?.[0] || "soft overcast window light",
+        mood: "cinematic",
+        duration_sec: 3.0,
+      });
+      renderBeats();
+      setProgress(3);
+    };
+  }
+
+  if (shootBtn) {
+    shootBtn.onclick = async () => {
+      shootBtn.disabled = true;
+      try {
+        const res = await api("/api/director/shoot", {
+          method: "POST",
+          body: JSON.stringify({
+            title: `${(meta.blueprints || []).find((x) => x.id === activeBpId)?.name || "Director"} Cut`,
+            story: storyEl?.value.trim() || "",
+            blueprint_id: activeBpId,
+            beats: beats.length ? beats : null,
+            model: modelEl?.value || "auto",
+            cast: castEl?.value.trim() || "",
+            location: locEl?.value.trim() || "",
+            aspect: aspectEl?.value || "16:9",
+            resolution: resEl?.value || "480p",
+            auto_queue: true,
+          }),
+        });
+        lastProjectId = res.project_id;
+        setProgress(5);
+        if (openFilmBtn) openFilmBtn.classList.remove("hidden");
+        if (typeof refreshProjects === "function") await refreshProjects();
+        showToast(`Queued ${res.queued_count} draft shots + Approval Gate`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        shootBtn.disabled = false;
+      }
+    };
+  }
+
+  if (openFilmBtn) {
+    openFilmBtn.onclick = async () => {
+      if (lastProjectId && typeof selectProject === "function") {
+        await selectProject(lastProjectId);
+      }
+      const navBtn = document.querySelector('.nav-btn[data-view="bible"]');
+      if (navBtn) navBtn.click();
+    };
+  }
 }
 
 // --- Model-Aware Prompt Optimizer (OpenH3 Context-IR / LTX / Wan / FLUX) ---

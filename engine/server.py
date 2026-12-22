@@ -58,6 +58,7 @@ from engine.safety import (
     redact_secrets,
     safe_resolve_path,
 )
+from engine.director import compile_beat_cards, list_director_meta, plan_director_storyboard
 from engine.story import compile_shot_prompt, plan_film_from_script
 from engine.datasets import (
     build_body_prompt,
@@ -1171,6 +1172,90 @@ class MythicStudio:
             )
         return {"template_id": template_id, "shots_added": len(created), "shots": created}
 
+    def direct_and_shoot(
+        self,
+        *,
+        title: str = "",
+        story: str = "",
+        blueprint_id: str = "noir_thriller",
+        beats: list[dict[str, Any]] | None = None,
+        model: str = "auto",
+        cast: str = "",
+        location: str = "",
+        aspect: str | None = None,
+        resolution: str = "480p",
+        auto_queue: bool = True,
+    ) -> dict[str, Any]:
+        planned = plan_director_storyboard(
+            story,
+            blueprint_id=blueprint_id,
+            model=model,
+            cast=cast,
+            location=location,
+            aspect=aspect,
+        )
+        eff_aspect = aspect or planned["aspect"]
+        if beats:
+            beat_cards = compile_beat_cards(
+                beats,
+                model=model,
+                cast=", ".join(planned["cast_list"]) or cast,
+                location=location or planned["location"],
+                style=planned["blueprint"]["default_style"],
+            )
+        else:
+            beat_cards = planned["beats"]
+
+        proj_name = title.strip() or f"Director: {planned['blueprint']['name']}"
+        proj = self.db.create_project(
+            proj_name,
+            f"Directed from zero-LLM blueprint '{planned['blueprint']['name']}' ({len(beat_cards)} beats).",
+        )
+        for char_name in planned["cast_list"]:
+            self.db.add_bible_entry(proj["id"], "character", char_name, f"Lead character for {proj_name}.")
+        if planned["location"]:
+            self.db.add_bible_entry(proj["id"], "location", planned["location"], f"Primary location for {proj_name}.")
+
+        dims = _resolve_dimensions(eff_aspect, resolution, None, None)
+        chosen_model = None if (not model or model.lower() == "auto") else model
+        shots = []
+        jobs = []
+        base_seed = int(time.time() * 1000) % 90000
+        for idx, b in enumerate(beat_cards):
+            shot = self.db.add_shot(
+                proj["id"],
+                f"{b['role']} · {b['title']}",
+                b["compiled_prompt"],
+                task="t2v",
+                duration_sec=float(b["duration_sec"]),
+                width=dims[0],
+                height=dims[1],
+                steps=8 if resolution in ("360p", "480p") else 12,
+                seed=base_seed + idx * 17,
+                model_name=chosen_model,
+            )
+            shots.append(shot)
+            if auto_queue:
+                jobs.append(self.enqueue_shot(shot["id"], backend="auto"))
+
+        gate_task = self.db.create_director_task(
+            proj["id"],
+            "approve-480p-drafts-before-1080p",
+            gate="final-cut",
+        )
+        return {
+            "project": proj,
+            "project_id": proj["id"],
+            "blueprint": planned["blueprint"],
+            "aspect": eff_aspect,
+            "resolution": resolution,
+            "shots": shots,
+            "jobs": jobs,
+            "queued_count": len(jobs),
+            "gate_task": gate_task,
+            "total_duration_sec": round(sum(float(b["duration_sec"]) for b in beat_cards), 2),
+        }
+
     def plan_from_script(self, project_id: str, script: str) -> dict:
         proj = self.db.get_project(project_id)
         if not proj:
@@ -1827,6 +1912,21 @@ class MythicStudio:
                 )
             if action == "plan_script":
                 return self.plan_from_script(str(args["project_id"]), str(args["script"]))
+            if action == "direct_blueprint":
+                res = self.direct_and_shoot(
+                    title=str(args.get("title") or args.get("name") or ""),
+                    story=str(args.get("story") or args.get("script") or ""),
+                    blueprint_id=str(args.get("blueprint") or "noir_thriller"),
+                    cast=str(args.get("cast") or ""),
+                    location=str(args.get("location") or ""),
+                    auto_queue=bool(args.get("auto_queue", True)),
+                )
+                return {
+                    "project_id": res["project_id"],
+                    "queued_count": res["queued_count"],
+                    "shot_count": len(res["shots"]),
+                    "total_duration_sec": res["total_duration_sec"],
+                }
             if action == "add_shot":
                 return self.dispatch_tool("add_shot", args)
             if action == "render_cut":
@@ -2413,6 +2513,9 @@ def create_http_server(
                 return
             if p == "/api/autopilot/n8n-template":
                 self._send_json(200, build_n8n_workflow_template())
+                return
+            if p == "/api/director/blueprints":
+                self._send_json(200, list_director_meta())
                 return
             if p == "/api/drama/meta":
                 self._send_json(200, {"voice_profiles": VOICE_PROFILES, "sample_script": SAMPLE_THRILLER_SCRIPT})
@@ -3225,6 +3328,34 @@ def create_http_server(
                         )
                         self._send_json(200, res)
                         return
+
+                if p == "/api/director/plan":
+                    res = plan_director_storyboard(
+                        str(body.get("story", "")),
+                        blueprint_id=str(body.get("blueprint_id", "noir_thriller")),
+                        model=str(body.get("model", "auto")),
+                        cast=str(body.get("cast", "")),
+                        location=str(body.get("location", "")),
+                        aspect=body.get("aspect") or None,
+                    )
+                    self._send_json(200, res)
+                    return
+
+                if p == "/api/director/shoot":
+                    res = studio.direct_and_shoot(
+                        title=str(body.get("title", "")),
+                        story=str(body.get("story", "")),
+                        blueprint_id=str(body.get("blueprint_id", "noir_thriller")),
+                        beats=body.get("beats") if isinstance(body.get("beats"), list) else None,
+                        model=str(body.get("model", "auto")),
+                        cast=str(body.get("cast", "")),
+                        location=str(body.get("location", "")),
+                        aspect=body.get("aspect") or None,
+                        resolution=str(body.get("resolution", "480p")),
+                        auto_queue=bool(body.get("auto_queue", True)),
+                    )
+                    self._send_json(201, res)
+                    return
 
                 if p.startswith("/api/director/tasks/") and p.endswith("/transition"):
                     tid = p.split("/")[4]
