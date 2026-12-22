@@ -17,7 +17,9 @@
 *.mkv
 *.webm
 *.png
+!ui/assets/**/*.png
 *.jpg
+!ui/assets/**/*.jpg
 *.jpeg
 *.fcpxml
 

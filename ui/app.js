@@ -2312,6 +2312,7 @@ const PB_COMPARISONS = {
     targetPromptId: "quick-prompt-input",
     targetModelId: "video-model",
     targetModel: "ltx-2.5",
+    img: "/assets/playbooks/rain_alley.jpg",
   },
   characters: {
     beforeTitle: "Unstructured character note",
@@ -2328,6 +2329,7 @@ const PB_COMPARISONS = {
     targetPromptId: null,
     targetModelId: null,
     targetModel: null,
+    img: "/assets/playbooks/character_sheet.jpg",
   },
   drama: {
     beforeTitle: "Plain dialogue scene",
@@ -2344,6 +2346,7 @@ const PB_COMPARISONS = {
     targetPromptId: null,
     targetModelId: null,
     targetModel: null,
+    img: "/assets/playbooks/vertical_thriller.jpg",
   },
   product: {
     beforeTitle: "Generic product prompt",
@@ -2360,6 +2363,7 @@ const PB_COMPARISONS = {
     targetPromptId: "photo-prompt-input",
     targetModelId: "photo-model",
     targetModel: "z-image-turbo",
+    img: "/assets/playbooks/product_still.jpg",
   },
 };
 
@@ -2376,7 +2380,7 @@ const PB_RECIPES = [
   {
     title: "Cinematic Rain Alley",
     tag: "Video · LTX 2.5 · 8 steps",
-    grad: "linear-gradient(135deg, #1b2838 0%, #3a2b18 100%)",
+    img: "/assets/playbooks/rain_alley.jpg",
     desc: "Moody wet-asphalt tracking shot with lantern reflections and mist.",
     view: "quick",
     model: "ltx-2.5",
@@ -2385,7 +2389,7 @@ const PB_RECIPES = [
   {
     title: "7-View Character Sheet",
     tag: "Asset Builder · Sheet",
-    grad: "linear-gradient(135deg, #1a2e2e 0%, #1d2233 100%)",
+    img: "/assets/playbooks/character_sheet.jpg",
     desc: "Lock face, angles, hands, and footwear before animating scenes.",
     view: "assets",
     model: null,
@@ -2394,7 +2398,7 @@ const PB_RECIPES = [
   {
     title: "9:16 Vertical Thriller",
     tag: "Short Drama · 5 Beats",
-    grad: "linear-gradient(135deg, #2d1b2e 0%, #181a24 100%)",
+    img: "/assets/playbooks/vertical_thriller.jpg",
     desc: "Hook, shot/reverse-shot dialogue, cliffhanger, and safe-zone .SRT.",
     view: "drama",
     model: null,
@@ -2403,7 +2407,7 @@ const PB_RECIPES = [
   {
     title: "Golden Hour IG Creator",
     tag: "AI Creator · 30-Day Plan",
-    grad: "linear-gradient(135deg, #3a2915 0%, #241b2c 100%)",
+    img: "/assets/playbooks/ig_creator.jpg",
     desc: "Realistic persona dossier, multi-shot carousel pack, and CSV export.",
     view: "creator",
     model: null,
@@ -2412,7 +2416,7 @@ const PB_RECIPES = [
   {
     title: "Editorial Product Still",
     tag: "Photo · Z-Image · 6 steps",
-    grad: "linear-gradient(135deg, #26231d 0%, #171a20 100%)",
+    img: "/assets/playbooks/product_still.jpg",
     desc: "Travertine counter, morning window light, steam curl, zero logos.",
     view: "photo",
     model: "z-image-turbo",
@@ -2421,7 +2425,7 @@ const PB_RECIPES = [
   {
     title: "Mix-and-Match Model Lab",
     tag: "Drop & Models · Safe Guard",
-    grad: "linear-gradient(135deg, #1b2432 0%, #182b24 100%)",
+    img: "/assets/playbooks/model_lab.jpg",
     desc: "Pair Diffusion, VAE, Text, Audio & Vision encoders without crashes.",
     view: "drop",
     model: null,
@@ -2481,9 +2485,11 @@ function initPlaybooks() {
     const c = PB_COMPARISONS[key] || PB_COMPARISONS.video;
     beforeEl.innerHTML =
       `<div class="row-between"><span class="badge-status">Before</span><span class="muted tiny">${c.beforeTitle}</span></div>` +
-      `<div class="pb-code mono" style="color:#a1a1aa">${c.beforeText}</div>`;
+      `<div class="pb-code mono" style="color:#a1a1aa">${c.beforeText}</div>` +
+      `<div class="muted tiny" style="margin-top:auto">Unstructured prompt with no camera, lighting, step count, or artifact guard.</div>`;
     afterEl.innerHTML =
       `<div class="row-between"><span class="badge-status status-done">After · MythicFrame</span><span class="tiny mono" style="color:var(--accent,#e5a93c)">${c.afterMeta}</span></div>` +
+      (c.img ? `<div class="pb-cmp-visual"><img src="${c.img}" alt="${c.afterTitle}" loading="lazy" decoding="async" /></div>` : "") +
       `<div class="pb-code">${c.afterText}</div>` +
       `<div class="row-between" style="margin-top:auto"><span class="tiny muted">${c.afterTitle}</span><button type="button" class="btn-primary btn-sm" id="pb-try-cmp-btn">Try in Studio →</button></div>`;
     const tryBtn = document.getElementById("pb-try-cmp-btn");
@@ -2518,6 +2524,11 @@ function initPlaybooks() {
     const badge = document.getElementById("pb-path-badge");
     if (pill) pill.textContent = `${count} / ${PB_LABS.length} Labs Done`;
     if (badge) badge.textContent = count >= PB_LABS.length ? "All Complete ✓" : `Step ${count + 1} of ${PB_LABS.length}`;
+    const nextLbl = document.getElementById("pb-next-label");
+    if (nextLbl) {
+      const next = PB_LABS.find((l) => !doneSet.has(l.id));
+      nextLbl.textContent = next ? next.label : "All 6 Labs Complete";
+    }
   };
 
   checklistEl.innerHTML = "";
@@ -2556,7 +2567,7 @@ function initPlaybooks() {
     const card = document.createElement("div");
     card.className = "pb-recipe-card";
     card.innerHTML =
-      `<div class="pb-recipe-thumb" style="background:${r.grad}"><span>${r.tag}</span></div>` +
+      `<div class="pb-recipe-thumb"><img class="pb-recipe-img" src="${r.img}" alt="${r.title}" loading="lazy" decoding="async" /><div class="pb-recipe-scrim"><span>${r.tag}</span></div></div>` +
       `<strong style="font-size:13.5px">${r.title}</strong>` +
       `<div class="muted tiny">${r.desc}</div>`;
     const btn = document.createElement("button");
