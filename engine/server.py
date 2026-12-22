@@ -655,12 +655,32 @@ class MythicStudio:
         out["sheet_url"] = self._media_url(swap.get("character_sheet"))
         return out
 
+    @staticmethod
+    def _build_pairing_snapshot(stack: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "model_id": stack.get("model_id"),
+            "name": stack.get("name"),
+            "architecture": stack.get("architecture"),
+            "kind": stack.get("kind"),
+            "vae_path": stack.get("vae_path"),
+            "text_encoders": dict(stack.get("text_encoders") or {}),
+            "lora_paths": list(stack.get("lora_paths") or []),
+            "audio_vae_path": stack.get("audio_vae_path"),
+            "audio_encoder_path": stack.get("audio_encoder_path"),
+            "vision_encoder_path": stack.get("vision_encoder_path"),
+            "vocoder_path": stack.get("vocoder_path"),
+            "ready": bool(stack.get("ready")),
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+
     def get_pipeline_overview(self) -> dict[str, Any]:
         resolved = resolve_model_stacks(self.db.list_models(), self.db.list_model_overrides())
         return {
             "manager": self.pipeline.status(),
             "stacks": resolved["stacks"],
             "components": resolved["components"],
+            "default_pairing": self.db.get_setting("default_pairing"),
+            "last_working_pairing": self.db.get_setting("last_working_pairing"),
         }
 
     def switch_model_stack(self, model_ref: str) -> dict[str, Any]:
@@ -668,7 +688,33 @@ class MythicStudio:
         if not stack:
             raise KeyError(f"No matching local model stack for: {model_ref}")
         transition = self.pipeline.prepare_transition(stack)
-        return {"transition": transition, "stack": stack.to_dict(), "manager": self.pipeline.status()}
+        snap = self._build_pairing_snapshot(stack.to_dict())
+        self.db.set_setting("last_working_pairing", snap)
+        return {
+            "transition": transition,
+            "stack": stack.to_dict(),
+            "manager": self.pipeline.status(),
+            "last_working_pairing": snap,
+        }
+
+    def use_last_working_pairing(self) -> dict[str, Any]:
+        snap = self.db.get_setting("last_working_pairing") or self.db.get_setting("default_pairing")
+        if not isinstance(snap, dict) or not snap.get("model_id"):
+            raise ValueError("No last working pairing saved yet. Scan a models folder and load or save a pairing first.")
+        mid = str(snap["model_id"])
+        self.set_model_override(
+            mid,
+            vae_path=snap.get("vae_path"),
+            text_encoders=snap.get("text_encoders") if isinstance(snap.get("text_encoders"), dict) else {},
+            lora_paths=snap.get("lora_paths") if isinstance(snap.get("lora_paths"), list) else [],
+            audio_vae_path=snap.get("audio_vae_path"),
+            audio_encoder_path=snap.get("audio_encoder_path"),
+            vision_encoder_path=snap.get("vision_encoder_path"),
+            vocoder_path=snap.get("vocoder_path"),
+            set_default=True,
+        )
+        sw = self.switch_model_stack(mid)
+        return {**sw, "pipeline": self.get_pipeline_overview()}
 
     def list_recent_video_clips(self, limit: int = 20) -> list[dict[str, Any]]:
         clips: list[dict[str, Any]] = []
@@ -795,6 +841,7 @@ class MythicStudio:
         audio_encoder_path: str | None = None,
         vision_encoder_path: str | None = None,
         vocoder_path: str | None = None,
+        set_default: bool = True,
     ) -> dict[str, Any]:
         ov = self.db.set_model_override(
             model_id,
@@ -807,7 +854,19 @@ class MythicStudio:
             vocoder_path=self._clean_path_str(vocoder_path) or None,
         )
         validation = validate_override_pairing(model_id, self.db.list_models(), ov)
-        return {"override": ov, "validation": validation, "pipeline": self.get_pipeline_overview()}
+        if set_default:
+            resolved = resolve_model_stacks(self.db.list_models(), self.db.list_model_overrides())
+            matched = next((s for s in resolved["stacks"] if s.get("model_id") == model_id), None)
+            if matched:
+                self.db.set_setting("default_pairing", self._build_pairing_snapshot(matched))
+        pipeline_ov = self.get_pipeline_overview()
+        return {
+            "override": ov,
+            "validation": validation,
+            "pipeline": pipeline_ov,
+            "default_pairing": pipeline_ov["default_pairing"],
+            "last_working_pairing": pipeline_ov["last_working_pairing"],
+        }
 
     def validate_model_override(self, model_id: str, override: dict[str, Any]) -> dict[str, Any]:
         cleaned = {
@@ -989,10 +1048,78 @@ class MythicStudio:
         info = inspect_model_file(candidate)
         return self.db.upsert_model(info.to_dict())
 
-    def scan_models_folder(self, raw_path: str, *, recursive: bool = True) -> dict:
+    def scan_models_folder(self, raw_path: str, *, recursive: bool = True, auto_pair: bool = True) -> dict:
         infos = scan_models_folder(raw_path, recursive=recursive)
-        registered = [self.db.upsert_model(i.to_dict()) for i in infos]
-        return {"scanned_count": len(registered), "models": registered, "path": str(raw_path).strip()}
+        registered = []
+        counts: dict[str, int] = {
+            "diffusion": 0,
+            "vae": 0,
+            "text_encoder": 0,
+            "lora": 0,
+            "audio": 0,
+            "vision": 0,
+            "other": 0,
+        }
+        for i in infos:
+            rec = self.db.upsert_model(i.to_dict())
+            rec["role"] = i.role
+            rec["component_type"] = i.component_type
+            registered.append(rec)
+            role = str(i.role or "").lower()
+            if role == "diffusion":
+                counts["diffusion"] += 1
+            elif role == "vae":
+                counts["vae"] += 1
+            elif role == "text_encoder":
+                counts["text_encoder"] += 1
+            elif role == "lora":
+                counts["lora"] += 1
+            elif role in ("audio_vae", "audio_encoder", "vocoder"):
+                counts["audio"] += 1
+            elif role == "vision_encoder":
+                counts["vision"] += 1
+            else:
+                counts["other"] += 1
+
+        auto_paired_count = 0
+        if auto_pair and registered:
+            existing_ov = self.db.list_model_overrides()
+            resolved = resolve_model_stacks(self.db.list_models(), existing_ov)
+            for st in resolved["stacks"]:
+                mid = st.get("model_id")
+                if not mid or mid in existing_ov:
+                    continue
+                has_aux = bool(
+                    st.get("vae_path")
+                    or st.get("text_encoders")
+                    or st.get("lora_paths")
+                    or st.get("audio_vae_path")
+                    or st.get("vision_encoder_path")
+                )
+                if has_aux:
+                    self.db.set_model_override(
+                        mid,
+                        vae_path=st.get("vae_path"),
+                        text_encoders=dict(st.get("text_encoders") or {}),
+                        lora_paths=list(st.get("lora_paths") or []),
+                        audio_vae_path=st.get("audio_vae_path"),
+                        audio_encoder_path=st.get("audio_encoder_path"),
+                        vision_encoder_path=st.get("vision_encoder_path"),
+                        vocoder_path=st.get("vocoder_path"),
+                    )
+                    auto_paired_count += 1
+            if not self.db.get_setting("default_pairing") and resolved["stacks"]:
+                preferred = next((s for s in resolved["stacks"] if s.get("ready")), resolved["stacks"][0])
+                self.db.set_setting("default_pairing", self._build_pairing_snapshot(preferred))
+
+        return {
+            "scanned_count": len(registered),
+            "counts_by_role": counts,
+            "auto_paired_count": auto_paired_count,
+            "default_pairing": self.db.get_setting("default_pairing"),
+            "models": registered,
+            "path": str(raw_path).strip(),
+        }
 
     def pick_folder_dialog(self) -> dict:
         code = (
@@ -2581,7 +2708,13 @@ def create_http_server(
                         audio_encoder_path=body.get("audio_encoder_path"),
                         vision_encoder_path=body.get("vision_encoder_path"),
                         vocoder_path=body.get("vocoder_path"),
+                        set_default=bool(body.get("set_default", True)),
                     )
+                    self._send_json(200, res)
+                    return
+
+                if p == "/api/pipeline/use-last-working":
+                    res = studio.use_last_working_pairing()
                     self._send_json(200, res)
                     return
 

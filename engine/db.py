@@ -246,6 +246,12 @@ class StudioDB:
                     created_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS swap_jobs (
                     id TEXT PRIMARY KEY,
                     project_id TEXT,
@@ -391,6 +397,12 @@ class StudioDB:
                     media_path TEXT,
                     detail TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS app_settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_shots_project ON shots(project_id, sort_order);
@@ -1756,3 +1768,29 @@ class StudioDB:
                 "SELECT * FROM autopilot_runs ORDER BY created_at DESC LIMIT ?", (int(limit),)
             ).fetchall()
         return [dict(r) for r in rows]
+
+    # --- App Settings (Default & Last Working Pairing, etc.) ---
+
+    def get_setting(self, key: str) -> Any | None:
+        with self._lock:
+            row = self._conn.execute("SELECT value_json FROM app_settings WHERE key = ?", (str(key),)).fetchone()
+        if not row:
+            return None
+        try:
+            return json.loads(row["value_json"])
+        except Exception:
+            return None
+
+    def set_setting(self, key: str, value: Any) -> Any:
+        now = _now()
+        encoded = json.dumps(value)
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO app_settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
+                """,
+                (str(key), encoded, now),
+            )
+        return value

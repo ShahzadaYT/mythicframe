@@ -284,7 +284,10 @@
               <div class="dock-label-row">
                 <label for="quick-prompt-input" class="dock-label">Prompt</label>
                 <div class="row-gap">
-                  <button type="button" class="btn-link" id="video-compile-prompt-btn" title="Compile story + @tags into H3 Context-IR, LTX, Wan, or FLUX format">Optimize (H3-IR / Model)</button>
+                  <div class="opt-smart-wrap">
+                    <button type="button" class="btn-link" id="video-compile-prompt-btn" title="Click to optimize or switch target model (H3 Context-IR, LTX, Wan, Hunyuan, FLUX)">Optimize (H3-IR / Model) ▾</button>
+                    <div class="opt-smart-menu hidden" id="video-optimize-menu" role="menu"></div>
+                  </div>
                   <span class="muted tiny" id="prompt-char-count">0 chars</span>
                 </div>
               </div>
@@ -1435,6 +1438,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
         <div class="drop-top-3">
           <div class="card">
             <h3>Current Used Presets</h3>
+            <div class="list-compact" id="active-pairing-presets" style="margin-bottom:8px"></div>
             <div class="list-compact" id="recipes-list"></div>
           </div>
 
@@ -1530,7 +1534,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
             <div class="row-between" style="margin-top:10px">
               <span class="muted tiny">Overrides persist per model in SQLite.</span>
               <div class="row-gap">
-                <button id="wire-save-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Save Pairing</button>
+                <button id="wire-save-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Save Pairing (Default)</button>
                 <button id="wire-load-btn" type="button" class="btn-primary btn-sm" style="white-space:nowrap">Load Stack</button>
               </div>
             </div>

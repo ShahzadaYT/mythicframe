@@ -89,8 +89,103 @@ def _recommended_backends(fmt: str) -> list[str]:
 
 _DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan"})
 
+_FOLDER_ROLE_MAP: dict[str, tuple[str, str | None]] = {
+    "loras": ("lora", None),
+    "lora": ("lora", None),
+    "lycoris": ("lora", None),
+    "audio_vae": ("audio_vae", "audio-vae-generic"),
+    "audio-vae": ("audio_vae", "audio-vae-generic"),
+    "vocoder": ("vocoder", "vocoder-generic"),
+    "vocoders": ("vocoder", "vocoder-generic"),
+    "audio_encoders": ("audio_encoder", "audio-encoder"),
+    "audio_encoder": ("audio_encoder", "audio-encoder"),
+    "audio-encoders": ("audio_encoder", "audio-encoder"),
+    "clip_vision": ("vision_encoder", "clip-vision"),
+    "clip-vision": ("vision_encoder", "clip-vision"),
+    "vision_encoders": ("vision_encoder", "clip-vision"),
+    "vision_encoder": ("vision_encoder", "clip-vision"),
+    "text_encoders": ("text_encoder", "text-encoder"),
+    "text_encoder": ("text_encoder", "text-encoder"),
+    "text-encoders": ("text_encoder", "text-encoder"),
+    "clip": ("text_encoder", "text-encoder"),
+    "t5": ("text_encoder", "t5xxl"),
+    "encoders": ("text_encoder", "text-encoder"),
+    "vae": ("vae", "vae-generic"),
+    "vaes": ("vae", "vae-generic"),
+    "vae_approx": ("vae", "vae-generic"),
+    "diffusion_models": ("diffusion", None),
+    "unet": ("diffusion", None),
+    "unets": ("diffusion", None),
+    "checkpoints": ("diffusion", None),
+    "dit": ("diffusion", None),
+}
 
-def classify_component_role(arch: str, stem: str, keys: list[str] | None = None) -> tuple[str, str | None]:
+
+def _infer_role_from_folder(path: Path) -> tuple[str | None, str | None]:
+    """Infer model component role from standard ComfyUI/Forge/A1111/HF parent folder names."""
+    for folder in (path.parent.name, path.parent.parent.name if path.parent.parent else ""):
+        key = folder.strip().lower()
+        if key in _FOLDER_ROLE_MAP:
+            return _FOLDER_ROLE_MAP[key]
+    return None, None
+
+
+def _refine_component_type(role: str, stem: str, fallback: str | None) -> str | None:
+    lower_stem = stem.lower()
+    if role == "text_encoder":
+        if "music3" in lower_stem or "music-3" in lower_stem or "music_3" in lower_stem:
+            return "music3"
+        if "umt5" in lower_stem:
+            return "umt5"
+        if "t5" in lower_stem:
+            return "t5xxl"
+        if "clip_g" in lower_stem or "clip-g" in lower_stem or "openclip" in lower_stem:
+            return "clip_g"
+        if "clip_l" in lower_stem or "clip-l" in lower_stem:
+            return "clip_l"
+        if "qwen" in lower_stem:
+            return "qwen"
+        if "gemma" in lower_stem:
+            return "gemma"
+        return fallback or "text-encoder"
+    if role == "vae":
+        if "ltx" in lower_stem:
+            return "vae-ltx"
+        if "wan" in lower_stem:
+            return "vae-wan"
+        if "h3" in lower_stem or "minimax" in lower_stem:
+            return "vae-h3"
+        if "sdxl" in lower_stem:
+            return "vae-sdxl"
+        if "flux" in lower_stem or lower_stem == "ae" or lower_stem.endswith(("_ae", "-ae")):
+            return "vae-flux"
+        return fallback or "vae-generic"
+    if role == "audio_vae":
+        return "audio-vae-ltx" if "ltx" in lower_stem else (fallback or "audio-vae-generic")
+    if role == "vocoder":
+        return "vocoder-ltx" if "ltx" in lower_stem else (fallback or "vocoder-generic")
+    if role == "audio_encoder":
+        for tok in ("whisper", "wav2vec", "hubert", "audioclip"):
+            if tok in lower_stem:
+                return tok
+        return fallback or "audio-encoder"
+    if role == "vision_encoder":
+        if "siglip" in lower_stem:
+            return "siglip"
+        if "dinov2" in lower_stem:
+            return "dinov2"
+        if "clip_vision" in lower_stem or "clip-vision" in lower_stem or "vit" in lower_stem:
+            return "clip-vision"
+        return fallback or "vision-encoder"
+    return fallback
+
+
+def classify_component_role(
+    arch: str,
+    stem: str,
+    keys: list[str] | None = None,
+    folder_hint: tuple[str | None, str | None] | None = None,
+) -> tuple[str, str | None]:
     """Classify a scanned model file into (role, component_type) for automatic stack pairing."""
     lower_stem = stem.lower()
     lower_arch = (arch or "").lower()
@@ -195,7 +290,16 @@ def classify_component_role(arch: str, stem: str, keys: list[str] | None = None)
         return "vae", "vae-generic"
 
     if lower_arch in _DIFFUSION_ARCHS:
+        # Allow explicit auxiliary folders (loras/, vae/, text_encoders/, etc.) to refine generic diffusion matches
+        if folder_hint and folder_hint[0] and folder_hint[0] != "diffusion":
+            return folder_hint[0], _refine_component_type(folder_hint[0], stem, folder_hint[1])
         return "diffusion", lower_arch
+
+    if folder_hint and folder_hint[0]:
+        f_role, f_ctype = folder_hint
+        if f_role == "diffusion":
+            return "diffusion", lower_arch if lower_arch not in ("", "unknown") else "unknown"
+        return f_role, _refine_component_type(f_role, stem, f_ctype)
 
     return "unknown", None
 
@@ -307,7 +411,7 @@ def inspect_safetensors(path: Path) -> ModelInfo:
     metadata = header.get("__metadata__") if isinstance(header.get("__metadata__"), dict) else {}
     tensor_keys = [k for k in header.keys() if k != "__metadata__"]
     arch = _classify_tensor_keys(tensor_keys, metadata, path.stem)
-    role, comp_type = classify_component_role(arch, path.stem, tensor_keys)
+    role, comp_type = classify_component_role(arch, path.stem, tensor_keys, folder_hint=_infer_role_from_folder(path))
     lic = metadata.get("license") or metadata.get("modelspec.license")
     lic_str = str(lic) if lic is not None else None
 
@@ -366,7 +470,7 @@ def inspect_gguf(path: Path) -> ModelInfo:
     lic = str(kv_meta.get("general.license")).strip() if kv_meta.get("general.license") else None
     file_type = kv_meta.get("general.file_type")
     quant = f"ftype-{file_type}" if isinstance(file_type, int) else None
-    role, comp_type = classify_component_role(arch, path.stem, [])
+    role, comp_type = classify_component_role(arch, path.stem, [], folder_hint=_infer_role_from_folder(path))
 
     return ModelInfo(
         name=name or path.stem,

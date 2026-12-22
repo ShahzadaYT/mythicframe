@@ -1294,10 +1294,22 @@ async function runFolderScan(rawPath) {
       body: JSON.stringify({ path: cleaned, recursive: true }),
     });
     await refreshModels();
+    await refreshPipeline();
+    await refreshRecipes();
     if (res.scanned_count > 0) {
-      statusEl.textContent = `Found and registered ${res.scanned_count} model(s) from ${cleaned}`;
+      const c = res.counts_by_role || {};
+      const parts = [];
+      if (c.diffusion) parts.push(`${c.diffusion} diffusion`);
+      if (c.vae) parts.push(`${c.vae} VAE`);
+      if (c.text_encoder) parts.push(`${c.text_encoder} encoder${c.text_encoder > 1 ? "s" : ""}`);
+      if (c.lora) parts.push(`${c.lora} LoRA`);
+      if (c.audio) parts.push(`${c.audio} audio`);
+      if (c.vision) parts.push(`${c.vision} vision`);
+      const breakdown = parts.length ? ` (${parts.join(", ")})` : "";
+      const pairedNote = res.auto_paired_count ? ` · Auto-paired ${res.auto_paired_count} stack${res.auto_paired_count > 1 ? "s" : ""}` : "";
+      statusEl.textContent = `Scanned ${res.scanned_count} file(s)${breakdown}${pairedNote}`;
       statusEl.className = "tiny status-done";
-      showToast(`Found ${res.scanned_count} model(s)`, "ok");
+      showToast(`Found ${res.scanned_count} file(s)${pairedNote}`, "ok");
     } else {
       statusEl.textContent = `No .safetensors or .gguf files found in ${cleaned}`;
       statusEl.className = "tiny status-pending_review";
@@ -3229,6 +3241,103 @@ async function refreshPipeline() {
       }
     }
 
+    // Render Default Pairing & Last Working Preset inside CURRENT USED PRESETS
+    const presetBox = document.getElementById("active-pairing-presets");
+    const defPair = data.default_pairing || null;
+    const lastPair = data.last_working_pairing || null;
+    if (presetBox) {
+      presetBox.textContent = "";
+      if (defPair && defPair.model_id) {
+        const compCount =
+          (defPair.vae_path ? 1 : 0) +
+          Object.keys(defPair.text_encoders || {}).length +
+          (defPair.lora_paths || []).length +
+          (defPair.audio_vae_path ? 1 : 0) +
+          (defPair.vision_encoder_path ? 1 : 0);
+        const row = document.createElement("div");
+        row.className = "item-row";
+        const info = document.createElement("div");
+        info.innerHTML = "";
+        const title = document.createElement("strong");
+        title.className = "tiny";
+        title.textContent = `${defPair.name || defPair.model_id}`;
+        const meta = document.createElement("span");
+        meta.className = "tiny muted";
+        meta.textContent = ` · ${defPair.architecture || "model"} · ${compCount} paired`;
+        info.appendChild(title);
+        info.appendChild(meta);
+        const badge = document.createElement("span");
+        badge.className = "badge-status status-done";
+        badge.textContent = "Default";
+        row.appendChild(info);
+        row.appendChild(badge);
+        presetBox.appendChild(row);
+      }
+      if (lastPair && lastPair.model_id) {
+        const row = document.createElement("div");
+        row.className = "item-row";
+        const info = document.createElement("div");
+        const lbl = document.createElement("span");
+        lbl.className = "tiny muted";
+        lbl.textContent = "Last working: ";
+        const title = document.createElement("strong");
+        title.className = "tiny";
+        title.textContent = `${lastPair.name || lastPair.model_id}`;
+        info.appendChild(lbl);
+        info.appendChild(title);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn-secondary btn-sm";
+        btn.id = "use-last-working-btn";
+        btn.style.whiteSpace = "nowrap";
+        btn.textContent = "Use Last Working";
+        btn.onclick = async () => {
+          btn.disabled = true;
+          try {
+            const res = await api("/api/pipeline/use-last-working", { method: "POST", body: "{}" });
+            const stName = res.stack?.name || lastPair.name || "preset";
+            showToast(`Restored & set default: ${stName}`, "ok");
+            await refreshPipeline();
+            const targetSel = res.stack?.kind === "photo" ? "photo-model" : "video-model";
+            const selEl = document.getElementById(targetSel);
+            if (selEl && res.stack?.model_id) {
+              selEl.value = res.stack.model_id;
+              if (typeof updateAdvSummaries === "function") updateAdvSummaries();
+            }
+          } catch (err) {
+            showToast(err.message, "error");
+          } finally {
+            btn.disabled = false;
+          }
+        };
+        row.appendChild(info);
+        row.appendChild(btn);
+        presetBox.appendChild(row);
+      }
+    }
+
+    // Pre-select default pairing inside the component selector table
+    if (defPair && defPair.model_id) {
+      const dSel = document.getElementById("wire-diffusion-select");
+      if (dSel && [...dSel.options].some((o) => o.value === defPair.model_id)) {
+        dSel.value = defPair.model_id;
+        const activeStack = stacks.find((s) => s.model_id === defPair.model_id);
+        if (activeStack) {
+          const setIfOpt = (id, val) => {
+            const el = document.getElementById(id);
+            if (el && val && [...el.options].some((o) => o.value === val)) el.value = val;
+          };
+          setIfOpt("wire-vae-select", activeStack.vae_path);
+          const teVals = Object.values(activeStack.text_encoders || {});
+          setIfOpt("wire-enc1-select", teVals[0]);
+          setIfOpt("wire-enc2-select", teVals[1]);
+          setIfOpt("wire-lora-select", (activeStack.lora_paths || [])[0]);
+          setIfOpt("wire-audio-select", activeStack.audio_vae_path || activeStack.audio_encoder_path || activeStack.vocoder_path);
+          setIfOpt("wire-vision-select", activeStack.vision_encoder_path);
+        }
+      }
+    }
+
     if (!stacks.length) {
       list.innerHTML = `<div class="muted tiny">No diffusion stacks detected yet. Use the selectors above after scanning a local models folder to pair Model + VAE + Text Encoders + LoRA.</div>`;
       return;
@@ -3461,12 +3570,18 @@ function initPipelineUI() {
       }
       const res = await api("/api/pipeline/override", {
         method: "POST",
-        body: JSON.stringify(ov),
+        body: JSON.stringify({ ...ov, set_default: true }),
       });
       renderCompatBanner(res.validation);
       const st = res.validation?.compatibility?.status;
-      showToast(st === "adapted" ? "Saved & auto-adapted pairing" : "Saved component pairing", "ok");
+      showToast(st === "adapted" ? "Saved, auto-adapted & set as default" : "Saved pairing & set as current default", "ok");
       await refreshPipeline();
+      const targetSel = res.default_pairing?.kind === "photo" ? "photo-model" : "video-model";
+      const selEl = document.getElementById(targetSel);
+      if (selEl && res.default_pairing?.model_id && [...selEl.options].some((o) => o.value === res.default_pairing.model_id)) {
+        selEl.value = res.default_pairing.model_id;
+        if (typeof updateAdvSummaries === "function") updateAdvSummaries();
+      }
     };
   }
   if (wireLoad) {
@@ -3850,16 +3965,18 @@ async function initShortDrama() {
 // --- Model-Aware Prompt Optimizer (OpenH3 Context-IR / LTX / Wan / FLUX) ---
 function initPromptOptimizer() {
   const btn = document.getElementById("video-compile-prompt-btn");
+  const menu = document.getElementById("video-optimize-menu");
   const preview = document.getElementById("video-compiled-preview");
   const textEl = document.getElementById("video-compiled-text");
   const famEl = document.getElementById("video-compiled-family");
   const applyBtn = document.getElementById("video-apply-compiled-btn");
   if (!btn || !preview || !textEl) return;
 
-  btn.onclick = async () => {
+  const runCompileForModel = async (modelOverride) => {
     const story = document.getElementById("quick-prompt-input").value.trim();
+    const chosenModel = modelOverride || document.getElementById("video-model").value || "auto";
     if (!story) {
-      showToast("Write a short story or @tag prompt first", "error");
+      showToast(`Selected ${chosenModel} — write a story or @tag prompt first`, "info");
       return;
     }
     btn.disabled = true;
@@ -3868,7 +3985,7 @@ function initPromptOptimizer() {
         method: "POST",
         body: JSON.stringify({
           story,
-          model: document.getElementById("video-model").value || "auto",
+          model: chosenModel,
           task: document.getElementById("video-mode").value === "i2v" ? "i2v" : "t2v",
           duration_sec: Number(document.getElementById("quick-duration").value || 5),
           style: document.getElementById("quick-style").value || "",
@@ -3895,6 +4012,111 @@ function initPromptOptimizer() {
       btn.disabled = false;
     }
   };
+
+  const closeMenu = () => {
+    if (menu) menu.classList.add("hidden");
+  };
+
+  const populateMenu = () => {
+    if (!menu) return;
+    const sel = document.getElementById("video-model");
+    const curVal = sel?.value || "auto";
+    const curOpt = sel?.selectedOptions?.[0];
+    const curLabel = curOpt ? curOpt.textContent.trim() : curVal;
+
+    menu.textContent = "";
+    const topBtn = document.createElement("button");
+    topBtn.type = "button";
+    topBtn.className = "opt-smart-item primary";
+    topBtn.setAttribute("role", "menuitem");
+    topBtn.textContent = `Optimize with Active (${curLabel})`;
+    topBtn.onclick = () => {
+      closeMenu();
+      runCompileForModel(curVal);
+    };
+    menu.appendChild(topBtn);
+
+    const sec = document.createElement("div");
+    sec.className = "opt-smart-section";
+    sec.textContent = "Switch Model & Optimize";
+    menu.appendChild(sec);
+
+    const seen = new Set();
+    const candidates = [];
+    if (sel) {
+      for (const opt of sel.options) {
+        if (seen.has(opt.value)) continue;
+        seen.add(opt.value);
+        candidates.push({ value: opt.value, label: opt.textContent.trim() });
+      }
+    }
+    const extras = [
+      { value: "minimax-h3", label: "MiniMax H3 (OpenH3-IR)" },
+      { value: "ltx-2.5", label: "LTX 2.5 (Cinematic)" },
+      { value: "wan-2.2", label: "Wan 2.2 (Motion-First)" },
+      { value: "flux-1-dev", label: "FLUX / Z-Image (Keyframe)" },
+    ];
+    for (const ex of extras) {
+      if (!seen.has(ex.value)) {
+        seen.add(ex.value);
+        candidates.push(ex);
+      }
+    }
+
+    for (const item of candidates) {
+      const itBtn = document.createElement("button");
+      itBtn.type = "button";
+      itBtn.className = "opt-smart-item" + (item.value === curVal ? " active" : "");
+      itBtn.setAttribute("role", "menuitem");
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = item.label;
+      itBtn.appendChild(nameSpan);
+      if (item.value === curVal) {
+        const mark = document.createElement("span");
+        mark.className = "tiny";
+        mark.textContent = "active";
+        itBtn.appendChild(mark);
+      }
+      itBtn.onclick = () => {
+        if (sel) {
+          if (![...sel.options].some((o) => o.value === item.value)) {
+            const added = document.createElement("option");
+            added.value = item.value;
+            added.textContent = item.label;
+            sel.appendChild(added);
+          }
+          sel.value = item.value;
+          updateAdvSummaries();
+        }
+        btn.title = `Target model: ${item.label} — click to switch or optimize`;
+        closeMenu();
+        runCompileForModel(item.value);
+      };
+      menu.appendChild(itBtn);
+    }
+  };
+
+  btn.onclick = (ev) => {
+    ev.stopPropagation();
+    if (!menu) {
+      runCompileForModel();
+      return;
+    }
+    if (menu.classList.contains("hidden")) {
+      populateMenu();
+      menu.classList.remove("hidden");
+    } else {
+      closeMenu();
+    }
+  };
+
+  document.addEventListener("click", (ev) => {
+    if (!menu || menu.classList.contains("hidden")) return;
+    if (!menu.contains(ev.target) && ev.target !== btn) closeMenu();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape") closeMenu();
+  });
 
   if (applyBtn) {
     applyBtn.onclick = () => {

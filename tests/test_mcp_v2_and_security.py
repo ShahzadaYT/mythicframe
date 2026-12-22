@@ -265,6 +265,71 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
             self.assertTrue(dst_img.is_file())
             self.assertGreater(dst_img.stat().st_size, 0)
 
+    def test_parent_folder_scan_auto_pair_and_last_working_preset(self) -> None:
+        import struct
+
+        def _write_st(path: Path, header: dict) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            hb = json.dumps(header).encode("utf-8")
+            path.write_bytes(struct.pack("<Q", len(hb)) + hb + b"\x00" * 16)
+
+        root = self.data_dir / "ComfyModels"
+        _write_st(root / "diffusion_models" / "my_ltx_v2.safetensors", {"transformer_blocks.0.attn.weight": {"dtype": "BF16", "shape": [4], "data_offsets": [0, 8]}})
+        _write_st(root / "vae" / "generic_decoder.safetensors", {"decoder.conv_in.weight": {"dtype": "BF16", "shape": [4], "data_offsets": [0, 8]}})
+        _write_st(root / "text_encoders" / "t5xxl_fp8.safetensors", {"encoder.block.0.weight": {"dtype": "F8_E4M3", "shape": [4], "data_offsets": [0, 4]}})
+        _write_st(root / "loras" / "cinematic_style.safetensors", {"lora_up.weight": {"dtype": "BF16", "shape": [4], "data_offsets": [0, 8]}})
+        _write_st(root / "clip_vision" / "my_vision_helper.safetensors", {"proj.weight": {"dtype": "BF16", "shape": [4], "data_offsets": [0, 8]}})
+
+        code, _, scan_res = _http_json(
+            f"{self.base}/api/models/scan-folder",
+            method="POST",
+            payload={"path": str(root), "recursive": True},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(scan_res["scanned_count"], 5)
+        counts = scan_res["counts_by_role"]
+        self.assertEqual(counts["diffusion"], 1)
+        self.assertEqual(counts["vae"], 1)
+        self.assertEqual(counts["text_encoder"], 1)
+        self.assertEqual(counts["lora"], 1)
+        self.assertEqual(counts["vision"], 1)
+        self.assertGreaterEqual(scan_res["auto_paired_count"], 1)
+        self.assertIsNotNone(scan_res["default_pairing"])
+
+        mid = scan_res["default_pairing"]["model_id"]
+        # Save custom pairing as default
+        c2, _, ov_res = _http_json(
+            f"{self.base}/api/pipeline/override",
+            method="POST",
+            payload={
+                "model_id": mid,
+                "vae_path": str(root / "vae" / "generic_decoder.safetensors"),
+                "lora_paths": [str(root / "loras" / "cinematic_style.safetensors")],
+                "set_default": True,
+            },
+        )
+        self.assertEqual(c2, 200)
+        self.assertEqual(ov_res["default_pairing"]["model_id"], mid)
+
+        # Switch stack -> records last_working_pairing
+        c3, _, sw_res = _http_json(
+            f"{self.base}/api/pipeline/switch",
+            method="POST",
+            payload={"model_ref": mid},
+        )
+        self.assertEqual(c3, 200)
+        self.assertEqual(sw_res["last_working_pairing"]["model_id"], mid)
+
+        # Restore last working pairing via API
+        c4, _, rst_res = _http_json(
+            f"{self.base}/api/pipeline/use-last-working",
+            method="POST",
+            payload={},
+        )
+        self.assertEqual(c4, 200)
+        self.assertEqual(rst_res["stack"]["model_id"], mid)
+        self.assertEqual(rst_res["pipeline"]["default_pairing"]["model_id"], mid)
+
 
 if __name__ == "__main__":
     unittest.main()
