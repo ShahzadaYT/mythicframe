@@ -4100,7 +4100,7 @@ function renderCreatorGalleryAndCalendar(prof) {
         const card = document.createElement("div");
         card.className = "cal-card";
         card.innerHTML =
-          `<div class="row-between"><strong class="tiny">Day ${it.day_num} <span class="muted">· W${wk}</span></strong><span class="badge-status ${_fmtBadgeClass(it.format)}">${it.format}</span></div>` +
+          `<div class="row-between"><strong class="tiny">Day ${it.day_num} <span class="muted">· W${wk}</span>${it.published_at ? ` <span class="badge-status status-done" style="font-size:10px">Published ✓</span>` : ""}</strong><span class="badge-status ${_fmtBadgeClass(it.format)}">${it.format}</span></div>` +
           `<div class="tiny" style="font-weight:600">${it.hook}</div>` +
           `<div class="ds-caption">${it.caption}</div>`;
         const row = document.createElement("div");
@@ -4341,4 +4341,142 @@ async function initCreatorStudio() {
   }
 
   refreshCreatorProfiles().catch(() => {});
+  initAutopilot();
+}
+
+let activeAutopilotRuleId = null;
+
+async function refreshAutopilot() {
+  const pill = document.getElementById("ap-status-pill");
+  const summary = document.getElementById("ap-runs-summary");
+  const tSel = document.getElementById("ap-target-type");
+  const tInp = document.getElementById("ap-target-input");
+  const sSel = document.getElementById("ap-schedule");
+  const enCb = document.getElementById("ap-enabled");
+  if (!pill || !summary || !tSel || !tInp) return;
+  try {
+    const data = await api("/api/autopilot");
+    const rules = data.rules || [];
+    const runs = data.runs || [];
+    const match = rules.find((r) => r.profile_id === activeCreatorId) || rules[0] || null;
+    if (match) {
+      activeAutopilotRuleId = match.id;
+      tSel.value = match.target_type || "n8n_webhook";
+      tInp.value =
+        match.target_type === "local_folder"
+          ? match.export_dir || ""
+          : match.target_type === "instagram_graph"
+            ? match.ig_user_id || ""
+            : match.webhook_url || "";
+      if (sSel) sSel.value = String(match.schedule_minutes || 0);
+      if (enCb) enCb.checked = !!match.enabled;
+      const mins = Number(match.schedule_minutes || 0);
+      pill.textContent = mins > 0 && match.enabled ? `Auto · Every ${Math.round(mins / 60)}h` : "Saved · Manual";
+      pill.className = mins > 0 && match.enabled ? "badge-status status-done" : "badge-status";
+    } else {
+      activeAutopilotRuleId = null;
+      pill.textContent = "Manual";
+      pill.className = "badge-status";
+    }
+    if (runs.length) {
+      const r0 = runs[0];
+      summary.textContent = `Last: Day ${r0.day_num} (${r0.status}) · ${r0.detail}`;
+    } else {
+      summary.textContent = "No autopilot runs yet";
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function initAutopilot() {
+  const tSel = document.getElementById("ap-target-type");
+  const tInp = document.getElementById("ap-target-input");
+  const sSel = document.getElementById("ap-schedule");
+  const enCb = document.getElementById("ap-enabled");
+  const saveBtn = document.getElementById("ap-save-btn");
+  const runBtn = document.getElementById("ap-run-now-btn");
+  const expBtn = document.getElementById("ap-export-n8n-btn");
+  if (!tSel || !saveBtn || !runBtn) return;
+
+  tSel.onchange = () => {
+    if (tSel.value === "local_folder") tInp.placeholder = "D:\\AutoPost\\Instagram";
+    else if (tSel.value === "instagram_graph") tInp.placeholder = "Instagram Business User ID (token via IG_ACCESS_TOKEN)";
+    else tInp.placeholder = "https://your-n8n/webhook/mythicframe-autopost";
+  };
+
+  const buildPayload = () => {
+    const t = tSel.value;
+    const v = tInp.value.trim();
+    return {
+      id: activeAutopilotRuleId || undefined,
+      name: `${lastCreatorProfile?.name || "Creator"} Autopilot`,
+      profile_id: activeCreatorId,
+      target_type: t,
+      webhook_url: t === "n8n_webhook" ? v : "",
+      export_dir: t === "local_folder" ? v : "",
+      ig_user_id: t === "instagram_graph" ? v : "",
+      schedule_minutes: Number(sSel?.value || 0),
+      enabled: !!enCb?.checked,
+    };
+  };
+
+  saveBtn.onclick = async () => {
+    if (!activeCreatorId) {
+      showToast("Select or create a creator profile first", "error");
+      return;
+    }
+    try {
+      const rule = await api("/api/autopilot/rules", { method: "POST", body: JSON.stringify(buildPayload()) });
+      activeAutopilotRuleId = rule.id;
+      showToast("Autopilot rule saved", "ok");
+      await refreshAutopilot();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+
+  runBtn.onclick = async () => {
+    if (!activeCreatorId) {
+      showToast("Select or create a creator profile first", "error");
+      return;
+    }
+    runBtn.disabled = true;
+    runBtn.textContent = "Running…";
+    try {
+      if (!activeAutopilotRuleId) {
+        const rule = await api("/api/autopilot/rules", { method: "POST", body: JSON.stringify(buildPayload()) });
+        activeAutopilotRuleId = rule.id;
+      }
+      const res = await api(`/api/autopilot/rules/${activeAutopilotRuleId}/run`, { method: "POST", body: "{}" });
+      showToast(`Day ${res.day_num} published (${res.detail})`, "ok");
+      await refreshAutopilot();
+      await loadCreatorProfile(activeCreatorId);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      runBtn.disabled = false;
+      runBtn.textContent = "Auto-Run Next Day →";
+    }
+  };
+
+  if (expBtn) {
+    expBtn.onclick = async () => {
+      try {
+        const tpl = await api("/api/autopilot/n8n-template");
+        const blob = new Blob([JSON.stringify(tpl, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "mythicframe_n8n_autopost.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast("Exported n8n workflow .json", "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+  }
+
+  refreshAutopilot();
 }

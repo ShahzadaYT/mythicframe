@@ -107,7 +107,7 @@ class TestChainer(unittest.TestCase):
             self.assertEqual(res2["reused_chunks"], res1["total_chunks"])
 
     def test_rest_and_mcp_swap_flow(self) -> None:
-        self.assertEqual(len(TOOLS), 41)
+        self.assertEqual(len(TOOLS), 42)
         names = {t["name"] for t in TOOLS}
         self.assertIn("start_character_swap", names)
         self.assertIn("get_swap_status", names)

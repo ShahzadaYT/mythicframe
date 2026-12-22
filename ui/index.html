@@ -25,7 +25,7 @@
         <span class="live-dot" id="backend-dot"></span>
         <span id="backend-label">backend: …</span>
       </span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 41 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 42 tools</button>
       <button class="status-pill clickable" id="shortcuts-open-btn" type="button" title="Keyboard shortcuts (?)">?</button>
     </div>
 
@@ -1117,6 +1117,38 @@
               </select>
               <button type="button" id="creator-export-csv-btn" class="btn-secondary btn-sm">Export CSV</button>
               <button type="button" id="creator-calendar-btn" class="btn-primary btn-sm">Write First 30 Days</button>
+            </div>
+          </div>
+          <div id="creator-autopilot-box" class="edit-chain-bar" style="margin-bottom:12px">
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em;color:var(--accent,#e5a93c)">Autopilot &amp; Auto-Publish (n8n · Webhook · Instagram)</strong>
+              <span id="ap-status-pill" class="badge-status">Manual</span>
+            </div>
+            <div style="display:grid;grid-template-columns:180px minmax(0,1fr) 140px auto;gap:8px;align-items:center">
+              <select id="ap-target-type">
+                <option value="n8n_webhook">n8n / Website Webhook</option>
+                <option value="local_folder">Local Auto-Drop Folder</option>
+                <option value="instagram_graph">Instagram Graph API</option>
+              </select>
+              <input id="ap-target-input" type="text" placeholder="https://your-n8n/webhook/mythicframe-autopost" />
+              <select id="ap-schedule">
+                <option value="0">Manual Run</option>
+                <option value="360">Every 6 Hours</option>
+                <option value="720">Every 12 Hours</option>
+                <option value="1440">Daily (24h)</option>
+              </select>
+              <label class="row-gap tiny muted" style="cursor:pointer;white-space:nowrap">
+                <input id="ap-enabled" type="checkbox" checked />
+                <span>Enabled</span>
+              </label>
+            </div>
+            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+              <div class="row-gap" style="flex-wrap:wrap">
+                <button type="button" id="ap-save-btn" class="btn-secondary btn-sm">Save Autopilot</button>
+                <button type="button" id="ap-run-now-btn" class="btn-primary btn-sm">Auto-Run Next Day →</button>
+                <button type="button" id="ap-export-n8n-btn" class="btn-secondary btn-sm">Export n8n .json</button>
+              </div>
+              <span id="ap-runs-summary" class="muted tiny mono">No autopilot runs yet</span>
             </div>
           </div>
           <div class="segmented" id="creator-week-filter" style="margin-bottom:12px;width:fit-content;max-width:100%;flex-wrap:wrap">

@@ -116,7 +116,7 @@ class TestRemoteApiBackend(unittest.TestCase):
                 self.assertEqual(take["provenance"].get("provider"), "openai")
 
                 # 5. MCP tool list_cloud_providers works and total count is 41.
-                self.assertEqual(len(TOOLS), 41)
+                self.assertEqual(len(TOOLS), 42)
                 mcp_res = studio.dispatch_tool("list_cloud_providers", {})
                 self.assertNotIn(raw_secret, json.dumps(mcp_res))
 

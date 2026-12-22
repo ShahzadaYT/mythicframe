@@ -402,6 +402,15 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "run_autopilot_rule",
+        "description": "Auto-render and publish the next unpublished day from a creator's 30-day calendar via an autopilot rule.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"rule_id": {"type": "string"}},
+            "required": ["rule_id"],
+        },
+    },
+    {
         "name": "create_drama_episode",
         "description": "Plan a 9:16 vertical Short Drama episode with Shot/Reverse-Shot beats from a script.",
         "inputSchema": {

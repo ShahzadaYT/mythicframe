@@ -18,6 +18,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 from engine import __version__
+from engine.autopilot import (
+    AutopilotScheduler,
+    build_n8n_workflow_template,
+    dispatch_publish,
+)
 from engine.backends.base import GenerationRequest
 from engine.backends.registry import BackendRegistry
 from engine.chainer import (
@@ -146,8 +151,10 @@ class MythicStudio:
             self._jobs.put(jid)
         self._worker = threading.Thread(target=self._run_worker, daemon=True, name="mf-worker")
         self._worker.start()
+        self.autopilot = AutopilotScheduler(self.db, self.run_autopilot_rule)
 
     def close(self) -> None:
+        self.autopilot.stop()
         self._jobs.put(None)
         self._worker.join(timeout=2)
         self.db.close()
@@ -375,6 +382,97 @@ class MythicStudio:
         res = export_carousel_zip(prof["name"], prof.get("items", []), out_zip)
         res["zip_url"] = self._media_url(res["zip_path"])
         return res
+
+    def _autopilot_secrets_path(self) -> Path:
+        return self.config.data_dir / "autopilot_secrets.json"
+
+    def _get_ig_token(self, rule_id: str) -> str:
+        sp = self._autopilot_secrets_path()
+        if not sp.is_file():
+            return ""
+        try:
+            data = json.loads(sp.read_text(encoding="utf-8"))
+            return str(data.get(rule_id) or "").strip()
+        except (OSError, json.JSONDecodeError):
+            return ""
+
+    def _set_ig_token(self, rule_id: str, token: str) -> None:
+        sp = self._autopilot_secrets_path()
+        data: dict[str, str] = {}
+        if sp.is_file():
+            try:
+                data = json.loads(sp.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                data = {}
+        if token.strip():
+            data[rule_id] = token.strip()
+        else:
+            data.pop(rule_id, None)
+        sp.parent.mkdir(parents=True, exist_ok=True)
+        sp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    def run_autopilot_rule(self, rule_id: str) -> dict[str, Any]:
+        rule = self.db.get_autopilot_rule(rule_id)
+        if not rule:
+            raise KeyError(f"Autopilot rule not found: {rule_id}")
+        prof = self.db.get_creator_profile(rule["profile_id"])
+        if not prof:
+            raise KeyError(f"Creator profile not found: {rule['profile_id']}")
+        cal_items = sorted(
+            [it for it in (prof.get("items") or []) if int(it.get("day_num") or 0) > 0 and not it.get("published_at")],
+            key=lambda x: int(x.get("day_num") or 0),
+        )
+        if not cal_items:
+            raise ValueError("All 30 days are already published (or generate the 30-day calendar first)")
+        item = cal_items[0]
+        day_num = int(item["day_num"])
+        media_path_str = str(item.get("media_path") or "")
+        if not media_path_str or not Path(media_path_str).is_file():
+            queued = self.queue_creator_calendar_day(item["id"])
+            jid = queued["job_id"]
+            deadline = time.time() + 60.0
+            job = None
+            while time.time() < deadline:
+                job = self.db.get_job(jid)
+                if job and job["state"] in ("done", "failed", "cancelled"):
+                    break
+                time.sleep(0.1)
+            if not job or job["state"] != "done":
+                err = (job or {}).get("error") or "render timed out"
+                run = self.db.add_autopilot_run(rule_id, rule["profile_id"], day_num, "failed", rule["target_type"], detail=err)
+                raise RuntimeError(f"Autopilot render failed for Day {day_num}: {err}")
+            refreshed = self.db.get_creator_item(item["id"]) or item
+            media_path_str = str(refreshed.get("media_path") or "")
+
+        media_url = self._media_url(media_path_str) or ""
+        try:
+            pub = dispatch_publish(
+                rule["target_type"],
+                rule=rule,
+                item=item,
+                media_path=Path(media_path_str),
+                media_url=media_url,
+                ig_token=self._get_ig_token(rule_id),
+            )
+        except Exception as exc:
+            self.db.add_autopilot_run(
+                rule_id, rule["profile_id"], day_num, "failed", rule["target_type"], media_path=media_path_str, detail=str(exc)
+            )
+            raise
+
+        self.db.mark_creator_item_published(item["id"])
+        self.db.touch_autopilot_rule(rule_id)
+        run = self.db.add_autopilot_run(
+            rule_id,
+            rule["profile_id"],
+            day_num,
+            "published",
+            rule["target_type"],
+            media_path=media_path_str,
+            detail=str(pub.get("detail") or "Published"),
+        )
+        run["media_url"] = media_url
+        return run
 
     def _decorate_episode(self, ep: dict) -> dict:
         out = dict(ep)
@@ -1458,6 +1556,8 @@ class MythicStudio:
                 "providers": remote_be.store.list_public(),
                 "models": remote_be.store.list_configured_models(),
             }
+        if name == "run_autopilot_rule":
+            return self.run_autopilot_rule(str(args["rule_id"]))
         if name == "review_take":
             take = self.db.review_take(str(args["take_id"]), str(args["status"]), str(args.get("note", "")))
             if not take:
@@ -1817,6 +1917,20 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             if p == "/api/edit-room/recent":
                 self._send_json(200, {"clips": studio.list_recent_video_clips(), "operations": EDIT_OPERATIONS})
                 return
+            if p == "/api/autopilot":
+                rules = []
+                for r in studio.db.list_autopilot_rules():
+                    rr = dict(r)
+                    rr["has_ig_token"] = bool(studio._get_ig_token(r["id"]))
+                    rules.append(rr)
+                self._send_json(
+                    200,
+                    {"rules": rules, "runs": studio.db.list_autopilot_runs(), "scheduler_running": studio.autopilot.running},
+                )
+                return
+            if p == "/api/autopilot/n8n-template":
+                self._send_json(200, build_n8n_workflow_template())
+                return
             if p == "/api/drama/meta":
                 self._send_json(200, {"voice_profiles": VOICE_PROFILES, "sample_script": SAMPLE_THRILLER_SCRIPT})
                 return
@@ -1938,6 +2052,15 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         "models": remote_be.store.list_configured_models(),
                     },
                 )
+                return
+            if p.startswith("/api/autopilot/rules/"):
+                rid = p.split("/")[4]
+                deleted = studio.db.delete_autopilot_rule(rid)
+                studio._set_ig_token(rid, "")
+                if not deleted:
+                    self._send_json(404, {"error": "Autopilot rule not found"})
+                    return
+                self._send_json(200, {"deleted": True, "id": rid})
                 return
             if p.startswith("/api/bible/"):
                 eid = p.split("/")[3]
@@ -2085,6 +2208,32 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     op = body.get("operation")
                     ops = body.get("operations") if isinstance(body.get("operations"), list) else None
                     self._send_json(200, studio.run_edit_room_operation(ref, operation=op, operations=ops))
+                    return
+
+                if p == "/api/autopilot/rules":
+                    pid = str(body.get("profile_id") or "").strip()
+                    if not pid:
+                        raise ValueError("profile_id is required")
+                    rule = studio.db.save_autopilot_rule(
+                        rule_id=body.get("id") or None,
+                        name=str(body.get("name") or "Creator Autopilot"),
+                        profile_id=pid,
+                        target_type=str(body.get("target_type") or "n8n_webhook"),
+                        webhook_url=str(body.get("webhook_url") or "").strip(),
+                        export_dir=str(body.get("export_dir") or "").strip(),
+                        ig_user_id=str(body.get("ig_user_id") or "").strip(),
+                        schedule_minutes=int(body.get("schedule_minutes") or 0),
+                        enabled=bool(body.get("enabled", True)),
+                    )
+                    if body.get("ig_access_token"):
+                        studio._set_ig_token(rule["id"], str(body["ig_access_token"]))
+                    rule["has_ig_token"] = bool(studio._get_ig_token(rule["id"]))
+                    self._send_json(201, rule)
+                    return
+
+                if p.startswith("/api/autopilot/rules/") and p.endswith("/run"):
+                    rid = p.split("/")[4]
+                    self._send_json(200, studio.run_autopilot_rule(rid))
                     return
 
                 if p == "/api/benchmark/run":

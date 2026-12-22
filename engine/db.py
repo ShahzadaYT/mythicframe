@@ -70,6 +70,9 @@ class StudioDB:
             ov_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(model_overrides)").fetchall()}
             if ov_cols and "extra_json" not in ov_cols:
                 self._conn.execute("ALTER TABLE model_overrides ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
+            cc_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(creator_calendar)").fetchall()}
+            if cc_cols and "published_at" not in cc_cols:
+                self._conn.execute("ALTER TABLE creator_calendar ADD COLUMN published_at TEXT")
 
     def close(self) -> None:
         with self._lock:
@@ -213,6 +216,33 @@ class StudioDB:
                     caption TEXT NOT NULL DEFAULT '',
                     media_path TEXT,
                     kept INTEGER NOT NULL DEFAULT 1,
+                    published_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS autopilot_rules (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    profile_id TEXT NOT NULL,
+                    target_type TEXT NOT NULL,
+                    webhook_url TEXT NOT NULL DEFAULT '',
+                    export_dir TEXT NOT NULL DEFAULT '',
+                    ig_user_id TEXT NOT NULL DEFAULT '',
+                    schedule_minutes INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS autopilot_runs (
+                    id TEXT PRIMARY KEY,
+                    rule_id TEXT NOT NULL,
+                    profile_id TEXT NOT NULL,
+                    day_num INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    target_type TEXT NOT NULL,
+                    media_path TEXT,
+                    detail TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
 
@@ -333,6 +363,33 @@ class StudioDB:
                     job_id TEXT,
                     media_path TEXT,
                     kept INTEGER NOT NULL DEFAULT 1,
+                    published_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS autopilot_rules (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    profile_id TEXT NOT NULL,
+                    target_type TEXT NOT NULL,
+                    webhook_url TEXT NOT NULL DEFAULT '',
+                    export_dir TEXT NOT NULL DEFAULT '',
+                    ig_user_id TEXT NOT NULL DEFAULT '',
+                    schedule_minutes INTEGER NOT NULL DEFAULT 0,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_run_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS autopilot_runs (
+                    id TEXT PRIMARY KEY,
+                    rule_id TEXT NOT NULL,
+                    profile_id TEXT NOT NULL,
+                    day_num INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    target_type TEXT NOT NULL,
+                    media_path TEXT,
+                    detail TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
                 );
 
@@ -1579,3 +1636,123 @@ class StudioDB:
     def sync_creator_item_media(self, job_id: str, media_path: str) -> None:
         with self._lock, self._conn:
             self._conn.execute("UPDATE creator_calendar SET media_path = ? WHERE job_id = ?", (media_path, job_id))
+
+    def mark_creator_item_published(self, item_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE creator_calendar SET published_at = ? WHERE id = ?", (_now(), item_id))
+
+    # --- Autopilot & Auto-Publish ---
+
+    def save_autopilot_rule(
+        self,
+        *,
+        rule_id: str | None = None,
+        name: str = "Creator Autopilot",
+        profile_id: str,
+        target_type: str = "n8n_webhook",
+        webhook_url: str = "",
+        export_dir: str = "",
+        ig_user_id: str = "",
+        schedule_minutes: int = 0,
+        enabled: bool = True,
+    ) -> dict:
+        rid = rule_id or _new_id("apr")
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO autopilot_rules
+                    (id, name, profile_id, target_type, webhook_url, export_dir, ig_user_id, schedule_minutes, enabled, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    profile_id = excluded.profile_id,
+                    target_type = excluded.target_type,
+                    webhook_url = excluded.webhook_url,
+                    export_dir = excluded.export_dir,
+                    ig_user_id = excluded.ig_user_id,
+                    schedule_minutes = excluded.schedule_minutes,
+                    enabled = excluded.enabled
+                """,
+                (
+                    rid,
+                    name,
+                    profile_id,
+                    target_type,
+                    webhook_url,
+                    export_dir,
+                    ig_user_id,
+                    int(schedule_minutes),
+                    1 if enabled else 0,
+                    now,
+                ),
+            )
+        return self.get_autopilot_rule(rid) or {}
+
+    def get_autopilot_rule(self, rule_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM autopilot_rules WHERE id = ?", (rule_id,)).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["enabled"] = bool(d.get("enabled"))
+        return d
+
+    def list_autopilot_rules(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM autopilot_rules ORDER BY created_at DESC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["enabled"] = bool(d.get("enabled"))
+            out.append(d)
+        return out
+
+    def delete_autopilot_rule(self, rule_id: str) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM autopilot_rules WHERE id = ?", (rule_id,))
+            return (cur.rowcount or 0) > 0
+
+    def touch_autopilot_rule(self, rule_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE autopilot_rules SET last_run_at = ? WHERE id = ?", (_now(), rule_id))
+
+    def add_autopilot_run(
+        self,
+        rule_id: str,
+        profile_id: str,
+        day_num: int,
+        status: str,
+        target_type: str,
+        *,
+        media_path: str | None = None,
+        detail: str = "",
+    ) -> dict:
+        run_id = _new_id("apn")
+        now = _now()
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO autopilot_runs (id, rule_id, profile_id, day_num, status, target_type, media_path, detail, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (run_id, rule_id, profile_id, int(day_num), status, target_type, media_path, detail, now),
+            )
+        return {
+            "id": run_id,
+            "rule_id": rule_id,
+            "profile_id": profile_id,
+            "day_num": int(day_num),
+            "status": status,
+            "target_type": target_type,
+            "media_path": media_path,
+            "detail": detail,
+            "created_at": now,
+        }
+
+    def list_autopilot_runs(self, limit: int = 25) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM autopilot_runs ORDER BY created_at DESC LIMIT ?", (int(limit),)
+            ).fetchall()
+        return [dict(r) for r in rows]
