@@ -39,3 +39,17 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 # Optional: also create a Desktop shortcut
 .\setup.ps1 -CreateShortcut
+```
+
+---
+
+## Highlights (v2.6.3)
+
+- **Unified 4-Stage Film Studio (`BUILD → Film Studio`):**
+  1. **Pre-Prod (Blueprint & Bible):** 6 zero-LLM Cinematic Blueprints (*Noir Thriller*, *Product Commercial*, *Sci-Fi Trailer*, *Mini-Doc*, *Music Video*, *Vertical Short Drama*), editable Beat-Card Sequencer, and Story Bible (0 MB extra LLM VRAM).
+  2. **Production (Shots & Queue):** Locked storyboard sequence, prompt preview, batch shoot, and live queue (optional Starter Templates drawer).
+  3. **Review & QC (Takes & Gates):** Video / `4×3 Sheet`, **`Approve`/`Reject`**, 1-click **`Promote 1080p`**, WebP poster thumbnails (`preload="none"`), local RGB32 consistency QC scorer, and mandatory **Director Approval Gates**.
+  4. **Post & Export (Cut & Master):** Visual timeline, transitions, 5 color looks, BGM mix, **`-14 LUFS`** mastering, MP4, and **FCPXML 1.9**.
+- **Consumer VRAM × System RAM Auto-Tuning (`v2.4.0`):** Automatically probes **4 / 8 / 12 / 16+ GB VRAM** and **8 / 16 / 32+ GB RAM**, enforces strict 8 GB RAM warm-cache guards, applies native resolution caps with automatic **2-stage Turbo-HD** Lanczos+unsharp (or optional `realesrgan-ncnn-vulkan`) upscale, attention slicing on ≤8 GB, optional `torchao` FP8 resident promotion on 16 GB, and tier-aware `sd-cli` offload flags.
+- **Smart Parent-Folder Scan & Batch SQLite Upserts:** Recursively classifies ComfyUI/Forge/A1111 subfolders (`diffusion_models/`, `vae/`, `text_encoders/`, `loras/`, `clip_vision/`, `audio_*`), auto-pairs stacks in one transaction, remembers **`Default`** and **`Last Working`** presets, and provides a smart **`Optimize (H3-IR / Model) ▾`** dropdown.
+- **Dual-Profile MCP Server & Security:** 8-tool Core Smart Router (`?profile=core` / `--profile core`) for local 7B–32B models, 42 Full tools, Resources, Prompts, live OpenAPI 3.1.0 (`/openapi.json`), CSP/DNS-rebinding/same-origin/SSRF guards, secret redaction, optional `--api-token` Bearer auth, `uv` wheel cache in `setup.ps1`, and GitHub Actions CI smoke gate.

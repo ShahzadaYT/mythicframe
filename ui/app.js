@@ -43,7 +43,14 @@ const FILM_VIEWS = new Set(["bible", "shots", "takes", "cut"]);
 let showAllProjects = false;
 
 function switchView(viewName) {
-  document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
+  document.querySelectorAll(".view").forEach((v) => {
+    v.querySelectorAll("video").forEach((vid) => {
+      try {
+        vid.pause();
+      } catch {}
+    });
+    v.classList.add("hidden");
+  });
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.remove("hidden");
   const ws = document.querySelector(".workspace");

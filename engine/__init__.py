@@ -1,3 +1,3 @@
 """MythicFrame clean-room unified local AI video & image studio engine."""
 
-__version__ = "2.6.2"
+__version__ = "2.6.3"

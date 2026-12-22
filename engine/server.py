@@ -1610,7 +1610,12 @@ class MythicStudio:
             try:
                 self._execute_job(job_id)
             except Exception as exc:
-                self.db.update_job(job_id, state="failed", error=str(exc))
+                import sqlite3
+
+                try:
+                    self.db.update_job(job_id, state="failed", error=str(exc))
+                except sqlite3.ProgrammingError:
+                    return
 
     def _execute_job(self, job_id: str) -> None:
         job = self.db.get_job(job_id)
