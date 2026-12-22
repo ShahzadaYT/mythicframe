@@ -416,6 +416,97 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
         self.assertNotIn("--offload-to-cpu", cmd_12gb)
         self.assertIn("--vae-tiling", cmd_12gb)
 
+    def test_v250_batch_upsert_poster_promote_and_qc_score(self) -> None:
+        from engine.timeline import generate_poster_webp, score_reference_consistency
+
+        # 1. Batch upsert in one SQLite transaction
+        rows = self.studio.db.upsert_models_batch(
+            [
+                {
+                    "name": "m_batch_1",
+                    "path": str(self.data_dir / "b1.safetensors"),
+                    "format": "safetensors",
+                    "architecture": "flux",
+                    "size_bytes": 100,
+                    "sha256_fingerprint": "aaa1",
+                },
+                {
+                    "name": "m_batch_2",
+                    "path": str(self.data_dir / "b2.safetensors"),
+                    "format": "safetensors",
+                    "architecture": "ltx",
+                    "size_bytes": 200,
+                    "sha256_fingerprint": "bbb2",
+                },
+            ]
+        )
+        self.assertEqual(len(rows), 2)
+        names = {r["name"] for r in self.studio.db.list_models()}
+        self.assertTrue({"m_batch_1", "m_batch_2"}.issubset(names))
+
+        # 2. Poster WebP/JPG + QC consistency scoring
+        if shutil.which("ffmpeg"):
+            vid = self.data_dir / "sample.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=navy:s=320x180:d=0.5",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(vid),
+                ],
+                check=True,
+            )
+            poster = generate_poster_webp(vid, self.data_dir / "sample_poster.webp", width=160)
+            self.assertIsNotNone(poster)
+            self.assertTrue(poster.is_file())  # type: ignore[union-attr]
+
+            qc_same = score_reference_consistency(poster, poster)  # type: ignore[arg-type]
+            self.assertEqual(qc_same["score"], 100)
+            self.assertEqual(qc_same["verdict"], "pass")
+
+            # 3. Promote take to 1080p HD via REST + QC score via REST
+            proj = self.studio.db.create_project("Promote Test")
+            shot = self.studio.db.add_shot(proj["id"], "Draft", "neon alley", task="t2v", width=640, height=360, seed=77)
+            job = self.studio.db.create_job(proj["id"], shot["id"])
+            take = self.studio.db.create_take(
+                shot_id=shot["id"],
+                project_id=proj["id"],
+                job_id=job["id"],
+                backend="ffmpeg_local",
+                media_path=str(vid),
+                contact_sheet_path=None,
+                duration_sec=0.5,
+                render_ms=10,
+                seed=77,
+                provenance={},
+            )
+            p_code, _, p_res = _http_json(
+                f"{self.base}/api/takes/{take['id']}/promote-hd",
+                method="POST",
+                payload={"resolution": "1080p", "steps": 14},
+            )
+            self.assertEqual(p_code, 202)
+            self.assertEqual(p_res["locked_seed"], 77)
+            self.assertEqual(p_res["resolution"], "1080p")
+
+            q_code, _, q_res = _http_json(
+                f"{self.base}/api/takes/{take['id']}/qc-score",
+                method="POST",
+                payload={"ref_path": str(poster)},
+            )
+            self.assertEqual(q_code, 200)
+            self.assertGreaterEqual(q_res["score"], 90)
+            self.assertEqual(q_res["verdict"], "pass")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -380,16 +380,39 @@ def process_edit_room_chain(
 
 
 def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> Path:
-    """Detail-preserving FFmpeg Lanczos + unsharp finishing upscale for images and videos."""
-    ff = shutil.which("ffmpeg")
-    if not ff:
-        raise RuntimeError("ffmpeg not found on PATH for hi-res upscale")
+    """Detail-preserving upscale: uses optional Real-ESRGAN neural upscaler for images, else FFmpeg Lanczos + unsharp."""
     tw = max(2, (int(target_w) // 2) * 2)
     th = max(2, (int(target_h) // 2) * 2)
-    vf = f"scale={tw}:{th}:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.75:5:5:0.0"
     is_image = src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf", vf]
+
+    work_src = src
+    neural_tmp: Path | None = None
+    esrgan = shutil.which("realesrgan-ncnn-vulkan")
+    if is_image and esrgan:
+        try:
+            neural_tmp = dst.with_name(f"{dst.stem}_esrgan.png")
+            r_esr = subprocess.run(
+                [esrgan, "-i", str(src), "-o", str(neural_tmp), "-s", "2"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=120,
+            )
+            if r_esr.returncode == 0 and neural_tmp.is_file():
+                work_src = neural_tmp
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        if neural_tmp and neural_tmp.is_file():
+            shutil.move(str(neural_tmp), str(dst))
+            return dst
+        raise RuntimeError("ffmpeg not found on PATH for hi-res upscale")
+
+    vf = f"scale={tw}:{th}:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.75:5:5:0.0"
+    cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(work_src), "-vf", vf]
     if is_image:
         cmd.extend(["-frames:v", "1", str(dst)])
     else:
@@ -408,7 +431,97 @@ def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> P
                 str(dst),
             ]
         )
-    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
-    if res.returncode != 0 or not dst.is_file():
-        raise RuntimeError(f"Hi-res upscale failed: {res.stderr[-300:]}")
-    return dst
+    try:
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+        if res.returncode != 0 or not dst.is_file():
+            raise RuntimeError(f"Hi-res upscale failed: {res.stderr[-300:]}")
+        return dst
+    finally:
+        if neural_tmp and neural_tmp.is_file():
+            try:
+                neural_tmp.unlink()
+            except OSError:
+                pass
+
+
+def generate_poster_webp(video_path: Path, poster_path: Path, width: int = 480) -> Path | None:
+    """Extract a lightweight WebP poster frame (falling back to JPEG if libwebp is unavailable)."""
+    ff = shutil.which("ffmpeg")
+    if not ff or not video_path.is_file():
+        return None
+    poster_path.parent.mkdir(parents=True, exist_ok=True)
+    for target in (poster_path, poster_path.with_suffix(".jpg")):
+        cmd = [
+            ff,
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            "0.1",
+            "-i",
+            str(video_path),
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale={int(width)}:-2",
+        ]
+        if target.suffix.lower() == ".webp":
+            cmd.extend(["-quality", "78"])
+        else:
+            cmd.extend(["-q:v", "5"])
+        cmd.append(str(target))
+        try:
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=20)
+            if res.returncode == 0 and target.is_file() and target.stat().st_size > 0:
+                return target
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
+
+
+def _extract_rgb32(media_path: Path) -> bytes:
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        raise RuntimeError("ffmpeg not found on PATH for QC consistency scoring")
+    cmd = [
+        ff,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(media_path),
+        "-frames:v",
+        "1",
+        "-vf",
+        "scale=32:32",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-",
+    ]
+    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    if res.returncode != 0 or len(res.stdout) < 32 * 32 * 3:
+        raise RuntimeError(f"Could not extract frame from {media_path.name}")
+    return res.stdout[: 32 * 32 * 3]
+
+
+def score_reference_consistency(take_media: Path, ref_media: Path) -> dict[str, object]:
+    """Fast local reference-consistency QC score (0–100) using 32×32 RGB L1 similarity."""
+    if not take_media.is_file():
+        raise FileNotFoundError(f"Take media not found: {take_media}")
+    if not ref_media.is_file():
+        raise FileNotFoundError(f"Reference media not found: {ref_media}")
+    a = _extract_rgb32(take_media)
+    b = _extract_rgb32(ref_media)
+    mad = sum(abs(x - y) for x, y in zip(a, b)) / (len(a) * 255.0)
+    score = int(round(max(0.0, min(100.0, (1.0 - mad) * 100.0))))
+    verdict = "pass" if score >= 75 else ("review" if score >= 50 else "drift")
+    return {
+        "score": score,
+        "verdict": verdict,
+        "take_path": str(take_media),
+        "ref_path": str(ref_media),
+        "method": "rgb32-l1-local",
+    }

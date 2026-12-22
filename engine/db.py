@@ -642,6 +642,63 @@ class StudioDB:
             row = self._conn.execute("SELECT * FROM models WHERE id = ?", (mid,)).fetchone()
         return dict(row)
 
+    def upsert_models_batch(self, infos: list[dict]) -> list[dict]:
+        """Insert/update many scanned models in a single SQLite transaction (much faster on large folders)."""
+        if not infos:
+            return []
+        ts = _now()
+        mids: list[str] = []
+        with self._lock, self._conn:
+            for info in infos:
+                existing = self._conn.execute("SELECT id FROM models WHERE path = ?", (info["path"],)).fetchone()
+                if existing:
+                    mid = existing["id"]
+                    self._conn.execute(
+                        """
+                        UPDATE models
+                        SET name=?, format=?, architecture=?, size_bytes=?, sha256_fingerprint=?,
+                            tensor_count=?, license=?, license_tier=?
+                        WHERE id=?
+                        """,
+                        (
+                            info["name"],
+                            info["format"],
+                            info["architecture"],
+                            info["size_bytes"],
+                            info["sha256_fingerprint"],
+                            info.get("tensor_count", 0),
+                            info.get("license"),
+                            info.get("license_tier", "unknown"),
+                            mid,
+                        ),
+                    )
+                else:
+                    mid = _new_id("mdl")
+                    self._conn.execute(
+                        """
+                        INSERT INTO models (id, name, path, format, architecture, size_bytes, sha256_fingerprint, tensor_count, license, license_tier, created_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            mid,
+                            info["name"],
+                            info["path"],
+                            info["format"],
+                            info["architecture"],
+                            info["size_bytes"],
+                            info["sha256_fingerprint"],
+                            info.get("tensor_count", 0),
+                            info.get("license"),
+                            info.get("license_tier", "unknown"),
+                            ts,
+                        ),
+                    )
+                mids.append(mid)
+            placeholders = ",".join("?" for _ in mids)
+            rows = self._conn.execute(f"SELECT * FROM models WHERE id IN ({placeholders})", mids).fetchall()
+        by_id = {r["id"]: dict(r) for r in rows}
+        return [by_id[m] for m in mids if m in by_id]
+
     def list_models(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM models ORDER BY created_at DESC").fetchall()

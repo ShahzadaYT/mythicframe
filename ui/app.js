@@ -996,6 +996,8 @@ async function selectProject(id) {
       mediaWrap.className = "take-media";
       const vid = document.createElement("video");
       vid.controls = true;
+      vid.preload = "none";
+      if (t.poster_url) vid.poster = t.poster_url;
       vid.src = t.media_url || "";
       const img = document.createElement("img");
       img.src = t.contact_sheet_url || "";
@@ -1053,8 +1055,26 @@ async function selectProject(id) {
       const badBtn = document.createElement("button");
       badBtn.className = "btn-reject";
       badBtn.innerHTML = `${ICO.x} Reject`;
+      const hdBtn = document.createElement("button");
+      hdBtn.className = "btn-secondary btn-sm";
+      hdBtn.textContent = "Promote 1080p";
+      hdBtn.title = "Re-render this exact seed at 1080p with 2-stage Turbo-HD";
+      hdBtn.onclick = async () => {
+        hdBtn.disabled = true;
+        try {
+          const pr = await api(`/api/takes/${t.id}/promote-hd`, {
+            method: "POST",
+            body: JSON.stringify({ resolution: "1080p", steps: 14 }),
+          });
+          showToast(`Queued 1080p Turbo-HD (seed ${pr.locked_seed})`, "ok");
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          hdBtn.disabled = false;
+        }
+      };
       badBtn.onclick = () => reviewTake(t.id, "rejected", noteInput.value);
-      actions.append(okBtn, badBtn);
+      actions.append(okBtn, badBtn, hdBtn);
 
       body.append(metaRow, prov, noteInput, actions);
       card.append(mediaWrap, body);

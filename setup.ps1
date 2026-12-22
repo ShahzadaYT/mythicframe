@@ -53,6 +53,11 @@ $resolvedMode = if ($Mode -eq "auto") {
 Write-Host "Setup mode: $resolvedMode" -ForegroundColor Cyan
 
 if ($resolvedMode -eq "nvidia" -or $resolvedMode -eq "amd") {
+    if ($hasUv) {
+        $env:UV_CACHE_DIR = Join-Path $Repo ".mythicframe\uv-cache"
+        $env:UV_LINK_MODE = "copy"
+        Write-Host "[ok] uv wheel cache enabled at $env:UV_CACHE_DIR" -ForegroundColor DarkGreen
+    }
     $venvDir = Join-Path $Repo ".venv"
     if (-not (Test-Path -LiteralPath $venvDir)) {
         if ($hasUv) {

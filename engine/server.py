@@ -86,9 +86,11 @@ from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import (
     EDIT_OPERATIONS,
+    generate_poster_webp,
     process_edit_room_chain,
     process_edit_room_clip,
     render_project_cut,
+    score_reference_consistency,
 )
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
@@ -206,8 +208,18 @@ class MythicStudio:
 
     def _decorate_take(self, take: dict) -> dict:
         out = dict(take)
-        out["media_url"] = self._media_url(take.get("media_path"))
+        mp = take.get("media_path")
+        out["media_url"] = self._media_url(mp)
         out["contact_sheet_url"] = self._media_url(take.get("contact_sheet_path"))
+        poster_url = None
+        if mp:
+            p = Path(mp)
+            for ext in (".webp", ".jpg"):
+                cand = p.with_name(f"{p.stem}_poster{ext}")
+                if cand.is_file():
+                    poster_url = self._media_url(str(cand))
+                    break
+        out["poster_url"] = poster_url
         return out
 
     def _decorate_cut(self, cut: dict) -> dict:
@@ -1051,6 +1063,7 @@ class MythicStudio:
 
     def scan_models_folder(self, raw_path: str, *, recursive: bool = True, auto_pair: bool = True) -> dict:
         infos = scan_models_folder(raw_path, recursive=recursive)
+        batch_rows = self.db.upsert_models_batch([i.to_dict() for i in infos])
         registered = []
         counts: dict[str, int] = {
             "diffusion": 0,
@@ -1061,8 +1074,7 @@ class MythicStudio:
             "vision": 0,
             "other": 0,
         }
-        for i in infos:
-            rec = self.db.upsert_model(i.to_dict())
+        for i, rec in zip(infos, batch_rows):
             rec["role"] = i.role
             rec["component_type"] = i.component_type
             registered.append(rec)
@@ -1204,6 +1216,51 @@ class MythicStudio:
         job = self.db.create_job(shot["project_id"], shot_id, backend=backend)
         self._jobs.put(job["id"])
         return job
+
+    def promote_take_to_hd(
+        self,
+        take_id: str,
+        *,
+        resolution: str = "1080p",
+        steps: int = 14,
+    ) -> dict[str, Any]:
+        take = self.db.get_take(take_id)
+        if not take:
+            raise KeyError(f"Take not found: {take_id}")
+        proj = self.db.get_project(take["project_id"])
+        shot = next((s for s in (proj or {}).get("shots", []) if s["id"] == take["shot_id"]), None)
+        if not shot:
+            raise KeyError(f"Shot not found for take: {take_id}")
+        sw, sh = int(shot.get("width") or 640), int(shot.get("height") or 360)
+        if abs(sw - sh) < 16:
+            aspect = "1:1"
+        elif sh > sw:
+            aspect = "9:16"
+        elif abs((sw / max(1, sh)) - (4 / 3)) < 0.15:
+            aspect = "4:3"
+        else:
+            aspect = "16:9"
+        res = self.quick_create(
+            str(shot["prompt"]),
+            task=str(shot.get("task") or "t2v"),
+            style="",
+            aspect=aspect,
+            resolution=resolution,
+            duration_sec=float(shot.get("duration_sec") or 2.0),
+            steps=max(4, min(50, int(steps))),
+            seed=int(take.get("seed") or shot.get("seed") or 42),
+            model_name=shot.get("model_name") or None,
+            accel_profile="fast",
+            hires_fix=True,
+            project_name=(proj or {}).get("name") or None,
+        )
+        return {**res, "promoted_from_take_id": take_id, "resolution": resolution, "locked_seed": int(take.get("seed") or 42)}
+
+    def score_take_consistency(self, take_id: str, ref_path: str) -> dict[str, Any]:
+        take = self.db.get_take(take_id)
+        if not take or not take.get("media_path"):
+            raise KeyError(f"Take not found: {take_id}")
+        return score_reference_consistency(Path(str(take["media_path"])), Path(self._clean_path_str(ref_path)))
 
     def retry_job(self, job_id: str) -> dict:
         job = self.db.get_job(job_id)
@@ -1590,6 +1647,11 @@ class MythicStudio:
                 seed=shot["seed"],
                 provenance=provenance,
             )
+            if res.media_path.suffix.lower() in (".mp4", ".mov", ".webm"):
+                try:
+                    generate_poster_webp(res.media_path, res.media_path.with_name(f"{res.media_path.stem}_poster.webp"))
+                except Exception:
+                    pass
             self.db.sync_dataset_item_media(job_id, str(res.media_path))
             self.db.sync_creator_item_media(job_id, str(res.media_path))
             hook = self._persona_hooks.pop(job_id, None)
@@ -3210,6 +3272,33 @@ def create_http_server(
                         self._send_json(404, {"error": "Take not found"})
                         return
                     self._send_json(200, studio._decorate_take(take))
+                    return
+
+                if p.startswith("/api/takes/") and p.endswith("/promote-hd"):
+                    tid = p.split("/")[3]
+                    try:
+                        res = studio.promote_take_to_hd(
+                            tid,
+                            resolution=str(body.get("resolution", "1080p")),
+                            steps=int(body.get("steps", 14)),
+                        )
+                    except KeyError:
+                        self._send_json(404, {"error": "Take not found"})
+                        return
+                    self._send_json(202, res)
+                    return
+
+                if p.startswith("/api/takes/") and p.endswith("/qc-score"):
+                    tid = p.split("/")[3]
+                    ref = str(body.get("ref_path", "")).strip()
+                    if not ref:
+                        raise ValueError("ref_path is required")
+                    try:
+                        res = studio.score_take_consistency(tid, ref)
+                    except KeyError:
+                        self._send_json(404, {"error": "Take not found"})
+                        return
+                    self._send_json(200, res)
                     return
 
                 self._send_json(404, {"error": f"Unknown endpoint: {p}"})
