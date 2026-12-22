@@ -307,21 +307,21 @@
             <div class="dock-group">
               <div class="dock-label">Visual Style</div>
               <div class="style-grid" id="style-cards">
-                <button type="button" class="style-card active" data-style="Cinematic">
-                  <span class="style-dot swatch-cine"></span>
-                  <span>Cinematic</span>
+                <button type="button" class="style-card has-thumb active" data-style="Cinematic">
+                  <img src="/assets/playbooks/rain_alley.jpg" alt="Cinematic" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Cinematic</span>
                 </button>
-                <button type="button" class="style-card" data-style="Product Studio">
-                  <span class="style-dot swatch-studio"></span>
-                  <span>Product</span>
+                <button type="button" class="style-card has-thumb" data-style="Product Studio">
+                  <img src="/assets/playbooks/product_still.jpg" alt="Product" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Product</span>
                 </button>
-                <button type="button" class="style-card" data-style="Documentary">
-                  <span class="style-dot swatch-forest"></span>
-                  <span>Docu</span>
+                <button type="button" class="style-card has-thumb" data-style="Documentary">
+                  <img src="/assets/playbooks/ig_creator.jpg" alt="Docu" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Docu</span>
                 </button>
-                <button type="button" class="style-card" data-style="Social Energy">
-                  <span class="style-dot swatch-neon"></span>
-                  <span>Social</span>
+                <button type="button" class="style-card has-thumb" data-style="Social Energy">
+                  <img src="/assets/playbooks/vertical_thriller.jpg" alt="Social" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Social</span>
                 </button>
               </div>
               <input type="hidden" id="quick-style" value="Cinematic" />
@@ -526,21 +526,21 @@
             <div class="dock-group">
               <div class="dock-label">Photo Style</div>
               <div class="style-grid" id="photo-style-cards">
-                <button type="button" class="style-card active" data-style="Photoreal">
-                  <span class="style-dot swatch-cine"></span>
-                  <span>Photoreal</span>
+                <button type="button" class="style-card has-thumb active" data-style="Photoreal">
+                  <img src="/assets/playbooks/rain_alley.jpg" alt="Photoreal" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Photoreal</span>
                 </button>
-                <button type="button" class="style-card" data-style="Product">
-                  <span class="style-dot swatch-studio"></span>
-                  <span>Product</span>
+                <button type="button" class="style-card has-thumb" data-style="Product">
+                  <img src="/assets/playbooks/product_still.jpg" alt="Product" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Product</span>
                 </button>
-                <button type="button" class="style-card" data-style="Editorial">
-                  <span class="style-dot swatch-forest"></span>
-                  <span>Editorial</span>
+                <button type="button" class="style-card has-thumb" data-style="Editorial">
+                  <img src="/assets/playbooks/ig_creator.jpg" alt="Editorial" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Editorial</span>
                 </button>
-                <button type="button" class="style-card" data-style="Concept Art">
-                  <span class="style-dot swatch-neon"></span>
-                  <span>Concept</span>
+                <button type="button" class="style-card has-thumb" data-style="Concept Art">
+                  <img src="/assets/playbooks/model_lab.jpg" alt="Concept" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Concept</span>
                 </button>
               </div>
               <input type="hidden" id="photo-style" value="Photoreal" />
@@ -956,11 +956,17 @@
             </div>
           </div>
 
-          <!-- Right: Series/Cast, Episode Script, Beat List -->
+          <!-- Right: Tabbed Cast / Script / Storyboard Beats -->
           <div class="drama-work-col">
-            <div class="card">
-              <div class="row-between" style="margin-bottom:8px">
-                <h3>1. Series &amp; Cast Lock</h3>
+            <div class="segmented" id="drama-subtab-pills" style="margin-bottom:10px;width:fit-content;max-width:100%;flex-wrap:wrap">
+              <button type="button" class="seg" data-dtab="cast" style="white-space:nowrap">1. Cast &amp; Series</button>
+              <button type="button" class="seg" data-dtab="script" style="white-space:nowrap">2. Episode Script</button>
+              <button type="button" class="seg active" data-dtab="beats" style="white-space:nowrap">3. Storyboard Beats</button>
+            </div>
+
+            <div class="card hidden" id="drama-pane-cast">
+              <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+                <h3 style="margin:0">Series &amp; Cast Lock</h3>
                 <select id="drama-series-select" style="width:210px"><option value="">Select series…</option></select>
               </div>
               <div class="drama-inline-3">
@@ -983,9 +989,9 @@
               <div id="drama-cast-list" class="cast-pills" style="margin-top:10px"></div>
             </div>
 
-            <div class="card">
-              <div class="row-between" style="margin-bottom:8px">
-                <h3>2. Episode Script (9:16 Shot / Reverse-Shot)</h3>
+            <div class="card hidden" id="drama-pane-script">
+              <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+                <h3 style="margin:0">Episode Script (9:16 Shot / Reverse-Shot)</h3>
                 <div class="row-gap">
                   <select id="drama-episode-select" style="width:180px"><option value="">Select episode…</option></select>
                   <button id="drama-sample-btn" type="button" class="btn-secondary btn-sm">Load Sample Thriller</button>
@@ -996,17 +1002,17 @@
                 <div class="dock-group"><label class="dock-label" for="drama-ep-title">Episode Title</label><input id="drama-ep-title" type="text" placeholder="The Ledger" /></div>
                 <div class="dock-group"><label class="dock-label" for="drama-ep-location">Location</label><input id="drama-ep-location" type="text" placeholder="Rain-slicked rooftop" /></div>
               </div>
-              <textarea id="drama-script-input" rows="5" placeholder="Maya [whisper]: Don't turn around.&#10;Kai [tense]: Only two people had the code."></textarea>
-              <div class="row-between" style="margin-top:8px">
+              <textarea id="drama-script-input" rows="6" placeholder="Maya [whisper]: Don't turn around.&#10;Kai [tense]: Only two people had the code."></textarea>
+              <div class="row-between" style="margin-top:8px;flex-wrap:wrap;gap:8px">
                 <span class="muted tiny">Format: <code>Name [emotion]: dialogue</code> — 1 speaker per shot prevents merging.</span>
                 <button id="drama-plan-btn" type="button" class="btn-primary btn-sm">Plan 9:16 Beats</button>
               </div>
             </div>
 
-            <div class="card">
-              <div class="row-between" style="margin-bottom:8px">
+            <div class="card" id="drama-pane-beats">
+              <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
                 <div>
-                  <h3>3. Episode Beats</h3>
+                  <h3 style="margin:0">Storyboard Beats</h3>
                   <span class="muted tiny mono" id="drama-render-status">No episode selected</span>
                 </div>
                 <button id="drama-render-all-btn" type="button" class="btn-primary btn-sm">Render All Beats</button>
@@ -1119,46 +1125,56 @@
               <button type="button" id="creator-calendar-btn" class="btn-primary btn-sm">Write First 30 Days</button>
             </div>
           </div>
-          <div id="creator-autopilot-box" class="edit-chain-bar" style="margin-bottom:12px">
-            <div class="row-between" style="flex-wrap:wrap;gap:8px">
-              <strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em;color:var(--accent,#e5a93c)">Autopilot &amp; Auto-Publish (n8n · Webhook · Instagram)</strong>
-              <span id="ap-status-pill" class="badge-status">Manual</span>
-            </div>
-            <div style="display:grid;grid-template-columns:180px minmax(0,1fr) 140px auto;gap:8px;align-items:center">
-              <select id="ap-target-type">
-                <option value="n8n_webhook">n8n / Website Webhook</option>
-                <option value="local_folder">Local Auto-Drop Folder</option>
-                <option value="instagram_graph">Instagram Graph API</option>
-              </select>
-              <input id="ap-target-input" type="text" placeholder="https://your-n8n/webhook/mythicframe-autopost" />
-              <select id="ap-schedule">
-                <option value="0">Manual Run</option>
-                <option value="360">Every 6 Hours</option>
-                <option value="720">Every 12 Hours</option>
-                <option value="1440">Daily (24h)</option>
-              </select>
-              <label class="row-gap tiny muted" style="cursor:pointer;white-space:nowrap">
-                <input id="ap-enabled" type="checkbox" checked />
-                <span>Enabled</span>
-              </label>
-            </div>
-            <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <div id="creator-autopilot-box" class="ap-compact-bar">
+            <div class="ap-compact-row">
               <div class="row-gap" style="flex-wrap:wrap">
-                <button type="button" id="ap-save-btn" class="btn-secondary btn-sm">Save Autopilot</button>
+                <strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em;color:var(--accent,#e5a93c)">Autopilot</strong>
+                <span id="ap-status-pill" class="badge-status">Manual</span>
+                <span id="ap-runs-summary" class="muted tiny mono">No autopilot runs yet</span>
+              </div>
+              <div class="row-gap">
                 <button type="button" id="ap-run-now-btn" class="btn-primary btn-sm">Auto-Run Next Day →</button>
+                <button type="button" id="ap-toggle-config-btn" class="btn-secondary btn-sm">Configure ▾</button>
+              </div>
+            </div>
+            <div id="ap-config-drawer" class="ap-config-drawer hidden">
+              <div style="display:grid;grid-template-columns:180px minmax(0,1fr) 140px auto;gap:8px;align-items:center">
+                <select id="ap-target-type">
+                  <option value="n8n_webhook">n8n / Website Webhook</option>
+                  <option value="local_folder">Local Auto-Drop Folder</option>
+                  <option value="instagram_graph">Instagram Graph API</option>
+                </select>
+                <input id="ap-target-input" type="text" placeholder="https://your-n8n/webhook/mythicframe-autopost" />
+                <select id="ap-schedule">
+                  <option value="0">Manual Run</option>
+                  <option value="360">Every 6 Hours</option>
+                  <option value="720">Every 12 Hours</option>
+                  <option value="1440">Daily (24h)</option>
+                </select>
+                <label class="row-gap tiny muted" style="cursor:pointer;white-space:nowrap">
+                  <input id="ap-enabled" type="checkbox" checked />
+                  <span>Enabled</span>
+                </label>
+              </div>
+              <div class="row-gap">
+                <button type="button" id="ap-save-btn" class="btn-secondary btn-sm">Save Autopilot</button>
                 <button type="button" id="ap-export-n8n-btn" class="btn-secondary btn-sm">Export n8n .json</button>
               </div>
-              <span id="ap-runs-summary" class="muted tiny mono">No autopilot runs yet</span>
             </div>
           </div>
           <div class="segmented" id="creator-week-filter" style="margin-bottom:12px;width:fit-content;max-width:100%;flex-wrap:wrap">
-            <button type="button" class="seg active" data-week="all">All 30</button>
-            <button type="button" class="seg" data-week="1">W1 Intro</button>
+            <button type="button" class="seg active" data-week="1">W1 Intro</button>
             <button type="button" class="seg" data-week="2">W2 Lifestyle</button>
             <button type="button" class="seg" data-week="3">W3 Craft</button>
             <button type="button" class="seg" data-week="4">W4 Growth</button>
+            <button type="button" class="seg" data-week="all">All 30</button>
           </div>
-          <div id="creator-calendar-grid" class="calendar-grid"></div>
+          <div class="cal-workspace">
+            <div id="creator-calendar-grid" class="calendar-grid"></div>
+            <aside id="cal-inspector" class="cal-inspector">
+              <div class="muted tiny">Select any day tile to inspect its caption, wardrobe, location, and render controls.</div>
+            </aside>
+          </div>
         </div>
       </section>
 
@@ -1362,14 +1378,14 @@ validate_model_stack, retry_job, ...</div>
                 </label>
               </div>
               <div class="edit-ops-grid">
-                <button type="button" class="edit-op-btn" data-edit-op="upscale"><strong>2× Upscale</strong><span>Lanczos + subtle sharpen</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="fps_boost"><strong>60fps Boost</strong><span>Smooth 60fps output</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="relight_golden"><strong>Relight · Golden</strong><span>Warm sunlit grade</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="relight_neon"><strong>Relight · Neon</strong><span>Cool cyan night bounce</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="relight_noir"><strong>Relight · Noir</strong><span>High-contrast monochrome</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="color_cinematic"><strong>Color · Cinematic</strong><span>Vintage film contrast</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="color_warm"><strong>Color · Warm</strong><span>Soft amber warmth</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="stabilize_lufs"><strong>Clean &amp; -14 LUFS</strong><span>Denoise + YouTube audio</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="upscale"><div class="edit-op-swatch sw-upscale"></div><strong>2× Upscale</strong><span>Lanczos + subtle sharpen</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="fps_boost"><div class="edit-op-swatch sw-fps_boost"></div><strong>60fps Boost</strong><span>Smooth 60fps output</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="relight_golden"><div class="edit-op-swatch sw-relight_golden"></div><strong>Relight · Golden</strong><span>Warm sunlit grade</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="relight_neon"><div class="edit-op-swatch sw-relight_neon"></div><strong>Relight · Neon</strong><span>Cool cyan night bounce</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="relight_noir"><div class="edit-op-swatch sw-relight_noir"></div><strong>Relight · Noir</strong><span>High-contrast monochrome</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="color_cinematic"><div class="edit-op-swatch sw-color_cinematic"></div><strong>Color · Cinematic</strong><span>Vintage film contrast</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="color_warm"><div class="edit-op-swatch sw-color_warm"></div><strong>Color · Warm</strong><span>Soft amber warmth</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="stabilize_lufs"><div class="edit-op-swatch sw-stabilize_lufs"></div><strong>Clean &amp; -14 LUFS</strong><span>Denoise + YouTube audio</span></button>
               </div>
               <div id="edit-chain-bar" class="edit-chain-bar hidden">
                 <div id="edit-chain-summary" class="tiny muted mono">Select 2+ operations to chain in one pass.</div>

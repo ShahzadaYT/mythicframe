@@ -3538,7 +3538,7 @@ async function loadDramaSeries(seriesId) {
   if (castBox) {
     const cast = ser.cast || [];
     castBox.innerHTML = cast.length
-      ? cast.map((c) => `<span class="cast-pill"><strong>${c.name}</strong> · ${c.voice_profile}</span>`).join("")
+      ? cast.map((c) => `<span class="cast-pill"><span class="cast-avatar">${String(c.name || "?").slice(0, 1).toUpperCase()}</span><strong>${c.name}</strong> · ${c.voice_profile}</span>`).join("")
       : `<span class="muted tiny">No cast locked yet. Add characters above so their look &amp; voice carry across episodes.</span>`;
   }
   const epSel = document.getElementById("drama-episode-select");
@@ -3575,14 +3575,17 @@ async function loadDramaEpisode(epId) {
     list.innerHTML = "";
     for (const b of beats) {
       const card = document.createElement("div");
-      card.className = "beat-card";
-      const typeCls = b.beat_type === "hook" ? "beat-type-hook" : b.beat_type === "cliffhanger" ? "beat-type-cliffhanger" : "";
+      card.className = "beat-card drama-beat-visual";
+      const bt = String(b.beat_type || "dialogue").toLowerCase();
+      const thumbCls = bt === "hook" ? "bt-hook" : bt === "cliffhanger" ? "bt-cliffhanger" : "";
+      const tagShort = bt === "hook" ? "HOOK" : bt === "cliffhanger" ? "END" : "SHOT";
       card.innerHTML =
-        `<div class="row-between">` +
-        `<div class="stack-meta"><span class="badge-status ${typeCls}">${b.beat_type.toUpperCase()}</span><strong class="tiny">${b.speaker || "Narrator"}</strong><span class="muted tiny">${b.duration_sec}s</span></div>` +
-        `<span class="badge-status ${b.rendered ? "status-done" : "status-pending_review"}">${b.rendered ? "ready" : "pending"}</span>` +
+        `<div class="drama-beat-thumb ${thumbCls}">${tagShort}</div>` +
+        `<div style="min-width:0">` +
+        `<div class="stack-meta"><strong class="tiny">${b.speaker || "Narrator"}</strong><span class="muted tiny">${b.duration_sec}s</span></div>` +
+        `<div class="tiny" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d4d4d8">${b.dialogue || b.camera}</div>` +
         `</div>` +
-        `<div class="tiny">${b.dialogue || b.camera}</div>`;
+        `<span class="badge-status ${b.rendered ? "status-done" : "status-pending_review"}">${b.rendered ? "ready" : "pending"}</span>`;
       if (b.media_url) {
         card.onclick = () => showDramaPhoneVideo(b.media_url);
       }
@@ -3629,6 +3632,17 @@ function pollDramaEpisode(epId) {
 }
 
 async function initShortDrama() {
+  const setDramaSubtab = (tab) => {
+    document.querySelectorAll("#drama-subtab-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.dtab === tab));
+    ["cast", "script", "beats"].forEach((t) => {
+      document.getElementById(`drama-pane-${t}`)?.classList.toggle("hidden", t !== tab);
+    });
+  };
+  document.querySelectorAll("#drama-subtab-pills .seg").forEach((b) => {
+    b.onclick = () => setDramaSubtab(b.dataset.dtab);
+  });
+  window._setDramaSubtab = setDramaSubtab;
+
   const safeToggle = document.getElementById("drama-safezone-toggle");
   const overlay = document.getElementById("drama-safezone-overlay");
   if (safeToggle && overlay) {
@@ -3753,6 +3767,7 @@ async function initShortDrama() {
         });
         activeDramaEpisodeId = ep.id;
         await refreshDramaSeries();
+        if (window._setDramaSubtab) window._setDramaSubtab("beats");
         showToast(`Planned ${ep.beats.length} 9:16 beats`, "ok");
       } catch (err) {
         showToast(err.message, "error");
@@ -3943,8 +3958,114 @@ async function refreshCreatorProfiles() {
 }
 
 let creatorQcFilter = "all";
-let creatorWeekFilter = "all";
+let creatorWeekFilter = "1";
+let selectedCalendarDayId = null;
 let lastCreatorProfile = null;
+
+function _fmtThumbClass(fmt) {
+  const f = String(fmt || "").toLowerCase();
+  if (f.includes("reel")) return "t-reel";
+  if (f.includes("carousel")) return "t-carousel";
+  if (f.includes("story")) return "t-story";
+  return "t-feed";
+}
+
+function renderCalendarInspector(prof, item) {
+  const insp = document.getElementById("cal-inspector");
+  if (!insp) return;
+  if (!item) {
+    insp.innerHTML = `<div class="muted tiny">Click Write First 30 Days to populate your visual weekly planner.</div>`;
+    return;
+  }
+  const wk = Math.min(4, Math.ceil(Number(item.day_num) / 7));
+  insp.innerHTML = "";
+  const preview = document.createElement("div");
+  preview.className = "cal-insp-preview";
+  if (item.media_url) {
+    const img = document.createElement("img");
+    img.src = item.media_url;
+    img.alt = item.hook || "";
+    img.onclick = () => openLightbox(item.media_url);
+    preview.appendChild(img);
+  } else {
+    preview.textContent = `${item.format || "4:5 Feed"} · Not rendered yet`;
+  }
+  insp.appendChild(preview);
+
+  const head = document.createElement("div");
+  head.className = "row-between";
+  head.innerHTML = `<strong>Day ${item.day_num} <span class="muted tiny">· Week ${wk}</span></strong><span class="badge-status ${_fmtBadgeClass(item.format)}">${item.format}</span>`;
+  insp.appendChild(head);
+
+  const hookEl = document.createElement("div");
+  hookEl.style.cssText = "font-size:14px;font-weight:700;line-height:1.3";
+  hookEl.textContent = item.hook || "";
+  insp.appendChild(hookEl);
+
+  const capEl = document.createElement("div");
+  capEl.className = "muted tiny";
+  capEl.style.lineHeight = "1.48";
+  capEl.textContent = item.caption || "";
+  insp.appendChild(capEl);
+
+  const chips = document.createElement("div");
+  chips.className = "creator-chips";
+  if (item.published_at) {
+    const pub = document.createElement("span");
+    pub.className = "badge-status status-done";
+    pub.textContent = "Published ✓";
+    chips.appendChild(pub);
+  }
+  if (item.wardrobe) {
+    const c = document.createElement("span");
+    c.className = "creator-chip";
+    c.textContent = item.wardrobe;
+    chips.appendChild(c);
+  }
+  if (item.location) {
+    const c = document.createElement("span");
+    c.className = "creator-chip";
+    c.textContent = item.location;
+    chips.appendChild(c);
+  }
+  insp.appendChild(chips);
+
+  const btns = document.createElement("div");
+  btns.className = "row-gap";
+  btns.style.flexWrap = "wrap";
+  const qBtn = document.createElement("button");
+  qBtn.type = "button";
+  qBtn.className = "btn-primary btn-sm";
+  qBtn.textContent = item.media_url ? "Re-render" : "Queue Shot";
+  qBtn.onclick = async () => {
+    await api(`/api/creator/items/${item.id}/queue`, { method: "POST", body: "{}" });
+    showToast(`Queued Day ${item.day_num}`, "info");
+    pollCreatorProfile(prof.id);
+  };
+  const cpBtn = document.createElement("button");
+  cpBtn.type = "button";
+  cpBtn.className = "btn-secondary btn-sm";
+  cpBtn.textContent = "Copy Caption";
+  cpBtn.onclick = () => {
+    navigator.clipboard?.writeText(item.caption || "").catch(() => {});
+    showToast("Caption copied", "ok");
+  };
+  const stBtn = document.createElement("button");
+  stBtn.type = "button";
+  stBtn.className = "btn-secondary btn-sm";
+  stBtn.textContent = "Open in Studio →";
+  stBtn.onclick = () => {
+    const isReel = String(item.format || "").toLowerCase().includes("reel");
+    switchView(isReel ? "quick" : "photo");
+    const inp = document.getElementById(isReel ? "quick-prompt-input" : "photo-prompt-input");
+    if (inp && item.prompt) inp.value = item.prompt;
+    showToast(`Loaded Day ${item.day_num} into ${isReel ? "Video" : "Photo"} Studio`, "info");
+  };
+  btns.appendChild(qBtn);
+  btns.appendChild(cpBtn);
+  btns.appendChild(stBtn);
+  insp.appendChild(btns);
+}
 
 function _fmtBadgeClass(fmt) {
   const f = String(fmt || "").toLowerCase();
@@ -4081,7 +4202,7 @@ function renderCreatorGalleryAndCalendar(prof) {
     }
   }
 
-  // 30-day calendar (day_num > 0) with Week filter + color-coded format pills + single-reflow DocumentFragment
+  // 30-day calendar (day_num > 0) — visual weekly tiles + sticky right-hand Day Inspector
   const calGrid = document.getElementById("creator-calendar-grid");
   const allCal = items.filter((it) => it.day_num > 0);
   const calItems = allCal.filter((it) => {
@@ -4093,41 +4214,33 @@ function renderCreatorGalleryAndCalendar(prof) {
     calGrid.innerHTML = "";
     if (!calItems.length) {
       calGrid.innerHTML = `<div class="muted tiny">Click Write First 30 Days to generate a story-driven monthly plan.</div>`;
+      renderCalendarInspector(prof, null);
     } else {
+      let activeItem = calItems.find((x) => x.id === selectedCalendarDayId) || calItems[0];
+      selectedCalendarDayId = activeItem.id;
       const frag = document.createDocumentFragment();
       for (const it of calItems) {
-        const wk = Math.min(4, Math.ceil(Number(it.day_num) / 7));
         const card = document.createElement("div");
-        card.className = "cal-card";
+        card.className = `cal-card ${it.id === activeItem.id ? "active" : ""}`;
+        card.dataset.calId = it.id;
         card.innerHTML =
-          `<div class="row-between"><strong class="tiny">Day ${it.day_num} <span class="muted">· W${wk}</span>${it.published_at ? ` <span class="badge-status status-done" style="font-size:10px">Published ✓</span>` : ""}</strong><span class="badge-status ${_fmtBadgeClass(it.format)}">${it.format}</span></div>` +
-          `<div class="tiny" style="font-weight:600">${it.hook}</div>` +
-          `<div class="ds-caption">${it.caption}</div>`;
-        const row = document.createElement("div");
-        row.className = "row-gap";
-        const qBtn = document.createElement("button");
-        qBtn.type = "button";
-        qBtn.className = "btn-secondary btn-sm";
-        qBtn.textContent = it.media_url ? "Re-render" : "Queue Shot";
-        qBtn.onclick = async () => {
-          await api(`/api/creator/items/${it.id}/queue`, { method: "POST", body: "{}" });
-          showToast(`Queued Day ${it.day_num}`, "info");
-          pollCreatorProfile(prof.id);
+          `<div class="cal-tile-thumb ${_fmtThumbClass(it.format)}">` +
+          (it.media_url ? `<img src="${it.media_url}" alt="Day ${it.day_num}" loading="lazy" decoding="async" />` : "") +
+          `<div class="cal-thumb-scrim"><strong class="tiny" style="text-shadow:0 1px 4px rgba(0,0,0,0.8)">Day ${it.day_num}</strong><span class="badge-status ${_fmtBadgeClass(it.format)}">${it.format}</span></div>` +
+          `</div>` +
+          `<div class="cal-tile-body">` +
+          `<div class="cal-tile-hook">${it.hook}</div>` +
+          (it.published_at ? `<span class="badge-status status-done" style="width:fit-content;font-size:10px">Published ✓</span>` : "") +
+          `</div>`;
+        card.onclick = () => {
+          selectedCalendarDayId = it.id;
+          calGrid.querySelectorAll(".cal-card").forEach((el) => el.classList.toggle("active", el === card));
+          renderCalendarInspector(prof, it);
         };
-        const cpBtn = document.createElement("button");
-        cpBtn.type = "button";
-        cpBtn.className = "btn-secondary btn-sm";
-        cpBtn.textContent = "Copy";
-        cpBtn.onclick = () => {
-          navigator.clipboard?.writeText(it.caption || "").catch(() => {});
-          showToast("Caption copied", "ok");
-        };
-        row.appendChild(qBtn);
-        row.appendChild(cpBtn);
-        card.appendChild(row);
         frag.appendChild(card);
       }
       calGrid.appendChild(frag);
+      renderCalendarInspector(prof, activeItem);
     }
   }
 }
@@ -4397,6 +4510,14 @@ function initAutopilot() {
   const saveBtn = document.getElementById("ap-save-btn");
   const runBtn = document.getElementById("ap-run-now-btn");
   const expBtn = document.getElementById("ap-export-n8n-btn");
+  const toggleCfgBtn = document.getElementById("ap-toggle-config-btn");
+  const cfgDrawer = document.getElementById("ap-config-drawer");
+  if (toggleCfgBtn && cfgDrawer) {
+    toggleCfgBtn.onclick = () => {
+      cfgDrawer.classList.toggle("hidden");
+      toggleCfgBtn.textContent = cfgDrawer.classList.contains("hidden") ? "Configure ▾" : "Hide ▴";
+    };
+  }
   if (!tSel || !saveBtn || !runBtn) return;
 
   tSel.onchange = () => {
