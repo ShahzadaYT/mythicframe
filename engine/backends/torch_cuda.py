@@ -18,12 +18,13 @@ from engine.pipeline import compute_turbo_hd_plan
 from engine.timeline import hires_upscale_media
 
 VRAM_PROFILES: dict[str, dict] = {
-    "8gb-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 7200},
-    "12gb-balanced": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 10800},
-    "16gb-rtx4080": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 15200},
-    "24gb-fast": {"offload": "none", "vae_tiling": False, "vae_slicing": False, "max_vram_mib": 22500},
-    "amd-rocm": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 15200},
-    "amd-vulkan-dml": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 10800},
+    "4gb-ultra-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 3600, "native_video_cap": 480, "native_photo_cap": 768},
+    "8gb-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 7200, "native_video_cap": 576, "native_photo_cap": 1024},
+    "12gb-balanced": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": False, "max_vram_mib": 10800, "native_video_cap": 720, "native_photo_cap": 1024},
+    "16gb-rtx4080": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "attention_slicing": False, "max_vram_mib": 15200, "native_video_cap": 720, "native_photo_cap": 1280},
+    "24gb-fast": {"offload": "none", "vae_tiling": False, "vae_slicing": False, "attention_slicing": False, "max_vram_mib": 22500, "native_video_cap": 1080, "native_photo_cap": 1536},
+    "amd-rocm": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "attention_slicing": False, "max_vram_mib": 15200, "native_video_cap": 720, "native_photo_cap": 1280},
+    "amd-vulkan-dml": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 10800, "native_video_cap": 576, "native_photo_cap": 1024},
 }
 
 ACCEL_PROFILES: dict[str, dict] = {
@@ -41,6 +42,8 @@ def _has(mod: str) -> bool:
 def select_vram_profile(vram_total_mib: int | None) -> str:
     if vram_total_mib is None:
         return "16gb-rtx4080"
+    if vram_total_mib <= 5200:
+        return "4gb-ultra-low"
     if vram_total_mib <= 9000:
         return "8gb-low"
     if vram_total_mib <= 13500:
@@ -347,10 +350,18 @@ class TorchCudaBackend(EngineBackend):
 
                 active_scheduler = _configure_scheduler(pipe, req.architecture, preset, diffusers)
 
-                if accel_profile in ("turbo", "fast") and not use_directml and vcfg["max_vram_mib"] <= 16500:
+                if accel_profile in ("turbo", "fast", "balanced") and not use_directml and vcfg["max_vram_mib"] <= 16500:
                     if _try_quantize_fp8(pipe):
                         applied_accel.append("fp8_torchao")
-                        vcfg = {**vcfg, "offload": "none"}
+                        if prof_name == "16gb-rtx4080":
+                            vcfg = {**vcfg, "offload": "none"}
+
+                if vcfg.get("attention_slicing") and hasattr(pipe, "enable_attention_slicing"):
+                    try:
+                        pipe.enable_attention_slicing("auto")
+                        applied_accel.append("attention_slicing")
+                    except Exception:
+                        pass
 
                 if use_directml:
                     import torch_directml  # type: ignore[import-not-found]
@@ -370,7 +381,10 @@ class TorchCudaBackend(EngineBackend):
                     if vcfg["vae_slicing"] and hasattr(pipe.vae, "enable_slicing"):
                         pipe.vae.enable_slicing()
 
-                if pm is not None and hasattr(pm, "set_pipe_handle"):
+                from engine.config import _probe_system_ram
+
+                ram_info = _probe_system_ram()
+                if pm is not None and hasattr(pm, "set_pipe_handle") and ram_info.get("ram_tier") != "8gb":
                     pm.set_pipe_handle(eff_key, pipe)
 
             if acfg.get("use_tf32") and not use_directml and torch.cuda.is_available():
@@ -445,6 +459,7 @@ class TorchCudaBackend(EngineBackend):
                 req.architecture,
                 accel_profile,
                 hires_fix=bool(getattr(req, "hires_fix", False)),
+                native_cap=vcfg.get("native_photo_cap" if req.task == "t2i" else "native_video_cap"),
             )
             gen_w, gen_h = hd_plan["gen_width"], hd_plan["gen_height"]
             if hd_plan["upscale_needed"]:

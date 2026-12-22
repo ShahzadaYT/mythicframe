@@ -3182,9 +3182,12 @@ async function refreshPipeline() {
     if (gpuBanner && health && health.hardware && health.hardware.gpu_profile) {
       const gp = health.hardware.gpu_profile;
       const vramTxt = gp.vram_gb ? `${gp.vram_gb} GB` : "shared/auto";
+      const ramTxt = gp.ram_total_gb ? `${gp.ram_total_gb} GB (${gp.ram_tier || "auto"})` : "auto";
+      const quantTxt = gp.recommended_quant ? ` · quant: ${gp.recommended_quant}` : "";
+      const capTxt = gp.native_video_cap ? ` · native cap: ${gp.native_video_cap}p → Turbo-HD` : "";
       gpuBanner.innerHTML =
         `<span class="tiny"><strong>GPU:</strong> ${gp.gpu_name} <span class="badge-status">${gp.vendor.toUpperCase()}</span></span>` +
-        `<span class="tiny mono muted">profile: ${gp.vram_profile} · precision: ${gp.precision} · offload: ${gp.offload} · backend: ${gp.recommended_backend} (${vramTxt})</span>`;
+        `<span class="tiny mono muted">profile: ${gp.vram_profile} · RAM: ${ramTxt} · precision: ${gp.precision} · offload: ${gp.offload}${quantTxt}${capTxt} (${vramTxt})</span>`;
     }
 
     const mgr = data.manager || {};

@@ -350,6 +350,72 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
         self.assertEqual(rst_res["stack"]["model_id"], mid)
         self.assertEqual(rst_res["pipeline"]["default_pairing"]["model_id"], mid)
 
+    def test_consumer_vram_and_ram_optimization_matrix(self) -> None:
+        from engine.config import recommend_gpu_profile
+
+        # 4 GB VRAM + 8 GB RAM
+        p4_8 = recommend_gpu_profile(
+            {
+                "nvidia": {"name": "GTX 1650", "vram_total_mib": 4096},
+                "memory": {"ram_total_gb": 8.0, "ram_tier": "8gb"},
+                "packages": {"cuda": True, "diffusers": True},
+                "sd_cpp": "sd-cli",
+            }
+        )
+        self.assertEqual(p4_8["vram_profile"], "4gb-ultra-low")
+        self.assertFalse(p4_8["keep_warm_cache"])
+        self.assertEqual(p4_8["native_video_cap"], 480)
+        self.assertEqual(p4_8["prompt_cache_max"], 4)
+        self.assertEqual(p4_8["recommended_backend"], "sd_cpp")
+
+        # 8 GB VRAM + 16 GB RAM
+        p8_16 = recommend_gpu_profile(
+            {
+                "nvidia": {"name": "RTX 4060", "vram_total_mib": 8192},
+                "memory": {"ram_total_gb": 16.0, "ram_tier": "16gb"},
+                "packages": {"cuda": True, "diffusers": True},
+            }
+        )
+        self.assertEqual(p8_16["vram_profile"], "8gb-low")
+        self.assertTrue(p8_16["attention_slicing"])
+        self.assertEqual(p8_16["prompt_cache_max"], 12)
+        plan_8 = compute_turbo_hd_plan(1920, 1080, "t2v", "ltx", "balanced", hires_fix=False, native_cap=p8_16["native_video_cap"])
+        self.assertTrue(plan_8["upscale_needed"])
+        self.assertLessEqual(plan_8["gen_width"], 576)
+
+        # 12 GB VRAM + 16 GB RAM
+        p12_16 = recommend_gpu_profile(
+            {
+                "nvidia": {"name": "RTX 4070", "vram_total_mib": 12288},
+                "memory": {"ram_total_gb": 16.0, "ram_tier": "16gb"},
+                "packages": {"cuda": True, "diffusers": True},
+            }
+        )
+        self.assertEqual(p12_16["vram_profile"], "12gb-balanced")
+        self.assertFalse(p12_16["attention_slicing"])
+
+        # 16 GB VRAM + 32 GB RAM
+        p16_32 = recommend_gpu_profile(
+            {
+                "nvidia": {"name": "RTX 4080 Super", "vram_total_mib": 16384},
+                "memory": {"ram_total_gb": 32.0, "ram_tier": "32gb+"},
+                "packages": {"cuda": True, "diffusers": True},
+            }
+        )
+        self.assertEqual(p16_32["vram_profile"], "16gb-rtx4080")
+        self.assertTrue(p16_32["keep_warm_cache"])
+        self.assertEqual(p16_32["prompt_cache_max"], 32)
+
+        # sd_cpp flags per VRAM/RAM tier
+        be = SdCppBackend()
+        req = GenerationRequest(job_id="t1", task="t2i", prompt="test", width=512, height=512, model_path="m.gguf", architecture="flux")
+        cmd_4gb = be.build_command("sd-cli", req, self.data_dir / "a.png", vram_gb=4.0, ram_tier="8gb")
+        self.assertIn("--vae-on-cpu", cmd_4gb)
+        self.assertIn("--offload-to-cpu", cmd_4gb)
+        cmd_12gb = be.build_command("sd-cli", req, self.data_dir / "b.png", vram_gb=12.0, ram_tier="16gb")
+        self.assertNotIn("--offload-to-cpu", cmd_12gb)
+        self.assertIn("--vae-tiling", cmd_12gb)
+
 
 if __name__ == "__main__":
     unittest.main()

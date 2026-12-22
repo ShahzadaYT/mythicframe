@@ -40,7 +40,9 @@ class SdCppBackend(EngineBackend):
         *,
         steps: int = 20,
         cfg_scale: float | None = None,
-        low_vram: bool = True,
+        low_vram: bool | None = None,
+        vram_gb: float | None = None,
+        ram_tier: str | None = None,
         lora_dir: str | None = None,
     ) -> list[str]:
         if not req.model_path:
@@ -100,7 +102,18 @@ class SdCppBackend(EngineBackend):
                 if flag and flag not in emitted_flags:
                     cmd.extend([flag, enc_path])
                     emitted_flags.add(flag)
-        if low_vram:
+        if low_vram is True:
+            cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"])
+        elif low_vram is None and vram_gb is not None:
+            if vram_gb <= 4.5 or ram_tier == "8gb":
+                cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-on-cpu", "--vae-tiling"])
+            elif vram_gb <= 8.5:
+                cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"])
+            elif vram_gb >= 12.0:
+                cmd.extend(["--vae-tiling"])
+            else:
+                cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"])
+        elif low_vram is None:
             cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"])
         if lora_dir:
             cmd.extend(["--lora-model-dir", lora_dir])

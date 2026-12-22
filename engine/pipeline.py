@@ -593,11 +593,17 @@ def compute_turbo_hd_plan(
     accel_profile: str,
     *,
     hires_fix: bool = False,
+    native_cap: int | None = None,
 ) -> dict[str, Any]:
     """Compute a fast native sweet-spot generation size + optional crisp HD upscale plan."""
     tw, th = snap_resolution_bucket(width, height, architecture)
     max_target = max(tw, th)
-    should_two_stage = (hires_fix and max_target >= 1080) or (accel_profile == "turbo" and max_target >= 1280)
+    exceeds_cap = native_cap is not None and int(native_cap) > 0 and max_target > int(native_cap)
+    should_two_stage = (
+        exceeds_cap
+        or (hires_fix and max_target >= 1080)
+        or (accel_profile == "turbo" and max_target >= 1280)
+    )
     if not should_two_stage:
         return {
             "gen_width": tw,
@@ -606,7 +612,7 @@ def compute_turbo_hd_plan(
             "target_height": th,
             "upscale_needed": False,
         }
-    sweet_long = 1280 if task == "t2i" else 960
+    sweet_long = int(native_cap) if exceeds_cap and native_cap else (1280 if task == "t2i" else 960)
     if max_target <= sweet_long:
         return {
             "gen_width": tw,

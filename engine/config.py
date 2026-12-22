@@ -135,18 +135,149 @@ def _probe_rocm_smi() -> dict | None:
         return None
 
 
+def _probe_system_ram() -> dict:
+    """Detect total and available system RAM (stdlib only) and map to 8gb / 16gb / 32gb+ tier."""
+    total_bytes = 0
+    avail_bytes = 0
+    if platform.system().lower() == "windows":
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                total_bytes = int(stat.ullTotalPhys)
+                avail_bytes = int(stat.ullAvailPhys)
+        except Exception:
+            total_bytes = 0
+    else:
+        try:
+            with open("/proc/meminfo", "r", encoding="utf-8") as fh:
+                for ln in fh:
+                    if ln.startswith("MemTotal:"):
+                        total_bytes = int(ln.split()[1]) * 1024
+                    elif ln.startswith("MemAvailable:"):
+                        avail_bytes = int(ln.split()[1]) * 1024
+        except OSError:
+            try:
+                total_bytes = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+            except (AttributeError, ValueError, OSError):
+                total_bytes = 0
+
+    ram_total_gb = round(total_bytes / (1024**3), 1) if total_bytes > 0 else 16.0
+    ram_avail_gb = round(avail_bytes / (1024**3), 1) if avail_bytes > 0 else 0.0
+    if ram_total_gb <= 10.5:
+        ram_tier = "8gb"
+    elif ram_total_gb <= 20.5:
+        ram_tier = "16gb"
+    else:
+        ram_tier = "32gb+"
+    return {"ram_total_gb": ram_total_gb, "ram_avail_gb": ram_avail_gb, "ram_tier": ram_tier}
+
+
+_TIER_TUNING: dict[str, dict] = {
+    "4gb-ultra-low": {
+        "native_video_cap": 480,
+        "native_photo_cap": 768,
+        "attention_slicing": True,
+        "recommended_quant": "Q4_K_M / Q3_K_M GGUF",
+    },
+    "igpu-low": {
+        "native_video_cap": 480,
+        "native_photo_cap": 768,
+        "attention_slicing": True,
+        "recommended_quant": "Q4_K_M / Q3_K_M GGUF",
+    },
+    "8gb-low": {
+        "native_video_cap": 576,
+        "native_photo_cap": 1024,
+        "attention_slicing": True,
+        "recommended_quant": "FP8 / Q4_K_M GGUF",
+    },
+    "12gb-balanced": {
+        "native_video_cap": 720,
+        "native_photo_cap": 1024,
+        "attention_slicing": False,
+        "recommended_quant": "FP8 / Q6_K GGUF",
+    },
+    "16gb-rtx4080": {
+        "native_video_cap": 720,
+        "native_photo_cap": 1280,
+        "attention_slicing": False,
+        "recommended_quant": "FP8 Resident / Q8_0",
+    },
+    "amd-rocm": {
+        "native_video_cap": 720,
+        "native_photo_cap": 1280,
+        "attention_slicing": False,
+        "recommended_quant": "FP8 Resident / Q8_0",
+    },
+    "amd-vulkan-dml": {
+        "native_video_cap": 576,
+        "native_photo_cap": 1024,
+        "attention_slicing": True,
+        "recommended_quant": "FP16 / Q4_K_M GGUF",
+    },
+    "24gb-fast": {
+        "native_video_cap": 1080,
+        "native_photo_cap": 1536,
+        "attention_slicing": False,
+        "recommended_quant": "BF16 Native",
+    },
+}
+
+
+def _apply_ram_and_tier_tuning(prof: dict, mem: dict, *, has_sd_cpp: bool) -> dict:
+    ram_total_gb = float(mem.get("ram_total_gb") or 16.0)
+    ram_tier = str(mem.get("ram_tier") or ("8gb" if ram_total_gb <= 10.5 else ("16gb" if ram_total_gb <= 20.5 else "32gb+")))
+    tier = _TIER_TUNING.get(prof["vram_profile"], _TIER_TUNING["8gb-low"])
+    out = {**prof, **tier, "ram_total_gb": ram_total_gb, "ram_tier": ram_tier}
+    if ram_tier == "8gb":
+        out["keep_warm_cache"] = False
+        out["prompt_cache_max"] = 4
+        out["ram_guard"] = "strict-8gb"
+        out["offload"] = "sequential"
+        if has_sd_cpp and float(out.get("vram_gb") or 0.0) <= 8.5:
+            out["recommended_backend"] = "sd_cpp"
+    elif ram_tier == "16gb":
+        out["keep_warm_cache"] = True
+        out["prompt_cache_max"] = 12
+        out["ram_guard"] = "balanced-16gb"
+    else:
+        out["keep_warm_cache"] = True
+        out["prompt_cache_max"] = 32
+        out["ram_guard"] = "full-32gb+"
+    return out
+
+
 def recommend_gpu_profile(hw: dict) -> dict:
-    """Compute optimal backend, precision, offload, and VRAM profile for NVIDIA, AMD, Intel, or CPU."""
+    """Compute optimal backend, precision, offload, and VRAM×RAM profile for NVIDIA, AMD, Intel, or CPU."""
     nvidia = hw.get("nvidia")
     rocm = hw.get("rocm")
     gpus = hw.get("gpus") or []
     pkgs = hw.get("packages") or {}
     has_sd_cpp = bool(hw.get("sd_cpp"))
+    mem = hw.get("memory") or {"ram_total_gb": 16.0, "ram_tier": "16gb"}
 
     if nvidia:
         vram_mib = int(nvidia.get("vram_total_mib") or 0)
         vram_gb = round(vram_mib / 1024.0, 1) if vram_mib else 0.0
-        if vram_mib and vram_mib <= 9000:
+        if vram_mib and vram_mib <= 5200:
+            vp, offload = "4gb-ultra-low", "sequential"
+        elif vram_mib and vram_mib <= 9000:
             vp, offload = "8gb-low", "sequential"
         elif vram_mib and vram_mib <= 13500:
             vp, offload = "12gb-balanced", "sequential"
@@ -154,16 +285,20 @@ def recommend_gpu_profile(hw: dict) -> dict:
             vp, offload = "16gb-rtx4080", "model"
         else:
             vp, offload = "24gb-fast", "none"
-        return {
-            "vendor": "nvidia",
-            "gpu_name": nvidia.get("name", "NVIDIA GPU"),
-            "vram_gb": vram_gb,
-            "recommended_backend": "torch_cuda" if (pkgs.get("cuda") and pkgs.get("diffusers")) else ("sd_cpp" if has_sd_cpp else "ffmpeg_local"),
-            "vram_profile": vp,
-            "precision": "bf16",
-            "offload": offload,
-            "notes": "NVIDIA CUDA auto-profile (bf16 + VAE tiling + optional SageAttention/cache-dit).",
-        }
+        return _apply_ram_and_tier_tuning(
+            {
+                "vendor": "nvidia",
+                "gpu_name": nvidia.get("name", "NVIDIA GPU"),
+                "vram_gb": vram_gb,
+                "recommended_backend": "torch_cuda" if (pkgs.get("cuda") and pkgs.get("diffusers")) else ("sd_cpp" if has_sd_cpp else "ffmpeg_local"),
+                "vram_profile": vp,
+                "precision": "bf16",
+                "offload": offload,
+                "notes": "NVIDIA CUDA auto-profile (VRAM×RAM tuned + VAE tiling + optional SageAttention/cache-dit/FP8).",
+            },
+            mem,
+            has_sd_cpp=has_sd_cpp,
+        )
 
     amd_gpu = next((g for g in gpus if any(t in g.get("name", "").lower() for t in ("amd", "radeon"))), None)
     if rocm or amd_gpu:
@@ -171,40 +306,53 @@ def recommend_gpu_profile(hw: dict) -> dict:
         vram_mib = (amd_gpu or {}).get("vram_mib") or 0
         vram_gb = round(vram_mib / 1024.0, 1) if vram_mib else 0.0
         has_accel = bool(pkgs.get("rocm") or pkgs.get("directml")) and bool(pkgs.get("diffusers"))
-        return {
-            "vendor": "amd",
-            "gpu_name": name,
-            "vram_gb": vram_gb,
-            "recommended_backend": "torch_cuda" if has_accel else ("sd_cpp" if has_sd_cpp else "ffmpeg_local"),
-            "vram_profile": "amd-rocm" if (rocm or pkgs.get("rocm")) else "amd-vulkan-dml",
-            "precision": "fp16",
-            "offload": "model",
-            "notes": "AMD Radeon profile (ROCm / DirectML fp16 or Vulkan GGUF via sd-cli).",
-        }
+        vp = "amd-rocm" if (rocm or pkgs.get("rocm")) else ("4gb-ultra-low" if (0 < vram_mib <= 5200) else "amd-vulkan-dml")
+        return _apply_ram_and_tier_tuning(
+            {
+                "vendor": "amd",
+                "gpu_name": name,
+                "vram_gb": vram_gb,
+                "recommended_backend": "torch_cuda" if has_accel else ("sd_cpp" if has_sd_cpp else "ffmpeg_local"),
+                "vram_profile": vp,
+                "precision": "fp16",
+                "offload": "sequential" if vp == "4gb-ultra-low" else "model",
+                "notes": "AMD Radeon profile (ROCm / DirectML fp16 or Vulkan GGUF via sd-cli).",
+            },
+            mem,
+            has_sd_cpp=has_sd_cpp,
+        )
 
     intel_gpu = next((g for g in gpus if "intel" in g.get("name", "").lower()), None)
     if intel_gpu:
-        return {
-            "vendor": "intel",
-            "gpu_name": intel_gpu.get("name", "Intel GPU"),
+        return _apply_ram_and_tier_tuning(
+            {
+                "vendor": "intel",
+                "gpu_name": intel_gpu.get("name", "Intel GPU"),
+                "vram_gb": 0.0,
+                "recommended_backend": "sd_cpp" if has_sd_cpp else "ffmpeg_local",
+                "vram_profile": "igpu-low",
+                "precision": "fp16",
+                "offload": "sequential",
+                "notes": "Intel iGPU/Arc profile (Vulkan GGUF via sd-cli or local FFmpeg preview).",
+            },
+            mem,
+            has_sd_cpp=has_sd_cpp,
+        )
+
+    return _apply_ram_and_tier_tuning(
+        {
+            "vendor": "cpu",
+            "gpu_name": "CPU",
             "vram_gb": 0.0,
             "recommended_backend": "sd_cpp" if has_sd_cpp else "ffmpeg_local",
             "vram_profile": "igpu-low",
             "precision": "fp16",
             "offload": "sequential",
-            "notes": "Intel iGPU/Arc profile (Vulkan GGUF via sd-cli or local FFmpeg preview).",
-        }
-
-    return {
-        "vendor": "cpu",
-        "gpu_name": "CPU",
-        "vram_gb": 0.0,
-        "recommended_backend": "sd_cpp" if has_sd_cpp else "ffmpeg_local",
-        "vram_profile": "igpu-low",
-        "precision": "fp16",
-        "offload": "sequential",
-        "notes": "CPU / iGPU safe mode (zero extra dependencies).",
-    }
+            "notes": "CPU / iGPU safe mode (zero extra dependencies).",
+        },
+        mem,
+        has_sd_cpp=has_sd_cpp,
+    )
 
 
 def probe_hardware() -> dict:
@@ -240,6 +388,7 @@ def probe_hardware() -> dict:
         "nvidia": nvidia,
         "rocm": rocm,
         "gpus": gpus,
+        "memory": _probe_system_ram(),
         "gpu_class": "cuda" if (nvidia or cuda_available) else ("amd-rocm" if (rocm or rocm_available) else ("directml" if directml_installed else "igpu-or-cpu")),
         "packages": {
             "torch": torch_installed,
