@@ -25,7 +25,7 @@
         <span class="live-dot" id="backend-dot"></span>
         <span id="backend-label">backend: …</span>
       </span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 42 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 8 core / 42 full</button>
       <button class="status-pill clickable" id="shortcuts-open-btn" type="button" title="Keyboard shortcuts (?)">?</button>
     </div>
 
@@ -1323,12 +1323,12 @@
                 <button type="button" class="btn-secondary btn-sm" data-pb-goto="cloud" style="margin-top:auto">Open Cloud APIs →</button>
               </div>
 
-              <!-- Card 6: 41 MCP Agent Tools -->
+              <!-- Card 6: MCP Agent Tools -->
               <div class="pb-bento-card">
-                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Agent MCP Server</strong><span class="badge-status">41 Tools</span></div>
-                <div class="pb-code mono" style="font-size:11px">POST http://127.0.0.1:4200/mcp
-tools: quick_create, compile_prompt,
-validate_model_stack, retry_job, ...</div>
+                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Agent MCP Server</strong><span class="badge-status">8 Core · 42 Full</span></div>
+                <div class="pb-code mono" style="font-size:11px">POST http://127.0.0.1:4200/mcp?profile=core
+GET  http://127.0.0.1:4200/openapi.json
+core: mf_status, mf_create, mf_job, mf_prompt</div>
                 <div class="row-gap" style="margin-top:auto">
                   <button type="button" class="btn-secondary btn-sm" id="pb-copy-mcp-btn">Copy URL</button>
                   <button type="button" class="btn-secondary btn-sm" data-pb-goto="agents">Open Agents →</button>
@@ -1778,7 +1778,7 @@ validate_model_stack, retry_job, ...</div>
         <div class="page-head">
           <div>
             <h1>Agents &amp; MCP</h1>
-            <p class="subtitle">Connect cloud or local AI agents to the exact same 38 token-lean tools with automatic GPU lock handoff.</p>
+            <p class="subtitle">Connect Antigravity, Claude, ChatGPT, or local 7B–32B models via 8 core smart-router tools or all 42 studio tools, with OpenAPI, Resources, and Prompts.</p>
           </div>
           <div class="row-gap">
             <button class="status-pill clickable" id="gate-toggle-btn" type="button" title="Click to toggle memory admission gate between report and enforce">
@@ -1789,28 +1789,72 @@ validate_model_stack, retry_job, ...</div>
           </div>
         </div>
 
-        <div class="two-col">
-          <div class="card">
+        <div class="card" style="margin-bottom:16px">
+          <div class="row-between" style="margin-bottom:12px">
+            <div>
+              <h3>Client Quick-Connect</h3>
+              <p class="tiny muted" style="margin:2px 0 0">Pick your agent platform for a ready-to-paste config. Use <span class="mono">core</span> (8 tools) for small local models or token-lean sessions.</p>
+            </div>
+            <div class="seg-group" id="mcp-client-tabs" role="tablist">
+              <button type="button" class="seg active" data-mcp-tab="antigravity">Antigravity</button>
+              <button type="button" class="seg" data-mcp-tab="claude">Claude</button>
+              <button type="button" class="seg" data-mcp-tab="chatgpt">ChatGPT</button>
+              <button type="button" class="seg" data-mcp-tab="local">Local LLMs (8-Tool)</button>
+            </div>
+          </div>
+
+          <div class="mcp-pane" data-mcp-pane="antigravity">
             <div class="row-between">
-              <h3>HTTP Streamable Endpoint</h3>
+              <span class="tiny muted">Streamable HTTP MCP endpoint for Antigravity (<span class="mono">mcp_config.json</span>)</span>
               <button type="button" class="btn-secondary btn-sm" id="copy-http-btn">Copy</button>
             </div>
             <pre class="code-box mono" id="mcp-http-box">http://127.0.0.1:4200/mcp</pre>
           </div>
 
-          <div class="card">
+          <div class="mcp-pane hidden" data-mcp-pane="claude">
             <div class="row-between">
-              <h3>stdio MCP Config</h3>
+              <span class="tiny muted">stdio MCP config for Claude Desktop / Claude Code (<span class="mono">--profile full</span> or <span class="mono">core</span>)</span>
               <button type="button" class="btn-secondary btn-sm" id="copy-stdio-btn">Copy</button>
             </div>
             <pre class="code-box mono" id="mcp-stdio-box">{
   "mcpServers": {
     "mythicframe": {
       "command": "python",
-      "args": ["-m", "engine", "mcp"]
+      "args": ["-m", "engine", "mcp", "--profile", "full"]
     }
   }
 }</pre>
+          </div>
+
+          <div class="mcp-pane hidden" data-mcp-pane="chatgpt">
+            <div class="row-between">
+              <span class="tiny muted">OpenAPI 3.1.0 schema URL for ChatGPT Actions &amp; OpenAI SDK</span>
+              <button type="button" class="btn-secondary btn-sm" id="copy-openapi-btn">Copy</button>
+            </div>
+            <pre class="code-box mono" id="mcp-openapi-box">http://127.0.0.1:4200/openapi.json</pre>
+          </div>
+
+          <div class="mcp-pane hidden" data-mcp-pane="local">
+            <div class="row-between">
+              <span class="tiny muted">8-tool Smart Router profile for Ollama / LM Studio / Qwen / Llama local models</span>
+              <button type="button" class="btn-secondary btn-sm" id="copy-core-btn">Copy</button>
+            </div>
+            <pre class="code-box mono" id="mcp-core-box">{
+  "url": "http://127.0.0.1:4200/mcp?profile=core",
+  "tools": ["mf_status", "mf_create", "mf_job", "mf_prompt", "mf_project", "mf_creator", "mf_drama_edit", "mf_models"],
+  "stdio": "python -m engine mcp --profile core"
+}</pre>
+          </div>
+        </div>
+
+        <div class="two-col" style="margin-bottom:16px">
+          <div class="card">
+            <h3>Security Hardening</h3>
+            <p class="tiny muted">CSP · X-Frame-Options: DENY · X-Content-Type-Options: nosniff · DNS-Rebinding Host Guard · Same-Origin Mutation Guard · SSRF Metadata Block · Secret Redaction · Optional <span class="mono">--api-token</span> Bearer Auth.</p>
+          </div>
+          <div class="card">
+            <h3>Engine Squeeze (Speed &amp; Resolution)</h3>
+            <p class="tiny muted">FlowMatch <span class="mono">flow_shift</span> · <span class="mono">inference_mode()</span> · Resolution Bucket Snapping · Prompt Embed LRU Cache · 2-Stage Turbo-HD Lanczos+Unsharp · Optional <span class="mono">torchao</span> FP8 · <span class="mono">sd-cli --diffusion-fa</span>.</p>
           </div>
         </div>
 

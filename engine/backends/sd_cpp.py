@@ -69,7 +69,10 @@ class SdCppBackend(EngineBackend):
         ]
         arch_low = (req.architecture or "").lower()
         if preset.get("scheduler") == "flow_match_euler" or arch_low in ("flux", "ltx", "wan", "z-image", "minimax-h3"):
-            cmd.extend(["--sampling-method", "euler"])
+            cmd.extend(["--sampling-method", "euler", "--diffusion-fa"])
+            flow_shift = preset.get("flow_shift")
+            if flow_shift is not None:
+                cmd.extend(["--flow-shift", f"{float(flow_shift):.2f}"])
         if req.negative_prompt:
             cmd.extend(["-n", req.negative_prompt])
         if req.vae_path:

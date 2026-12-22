@@ -14,6 +14,8 @@ from typing import Callable
 
 from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult
 from engine.backends.ffmpeg_local import build_contact_sheet
+from engine.pipeline import compute_turbo_hd_plan
+from engine.timeline import hires_upscale_media
 
 VRAM_PROFILES: dict[str, dict] = {
     "8gb-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "max_vram_mib": 7200},
@@ -149,14 +151,25 @@ def _safe_load_loras(pipe, lora_paths: list[str] | None) -> tuple[list[str], lis
 
 
 def _configure_scheduler(pipe, arch: str | None, preset: dict | None, diffusers) -> str | None:
-    """Apply optimal FlowMatch / DPM scheduler for the target model family when supported."""
+    """Apply optimal FlowMatch (with flow_shift) / DPM scheduler for the target model family."""
     sched_name = (preset or {}).get("scheduler")
     if not sched_name or not hasattr(pipe, "scheduler") or getattr(pipe, "scheduler", None) is None:
         return None
     try:
         cfg = pipe.scheduler.config
         if sched_name == "flow_match_euler" and hasattr(diffusers, "FlowMatchEulerDiscreteScheduler"):
-            pipe.scheduler = diffusers.FlowMatchEulerDiscreteScheduler.from_config(cfg)
+            flow_shift = (preset or {}).get("flow_shift")
+            kwargs: dict = {}
+            if flow_shift is not None:
+                try:
+                    sig = inspect.signature(diffusers.FlowMatchEulerDiscreteScheduler.from_config)
+                    if "shift" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    ):
+                        kwargs["shift"] = float(flow_shift)
+                except Exception:
+                    pass
+            pipe.scheduler = diffusers.FlowMatchEulerDiscreteScheduler.from_config(cfg, **kwargs)
             return "flow_match_euler"
         if sched_name == "dpm_multistep" and hasattr(diffusers, "DPMSolverMultistepScheduler"):
             pipe.scheduler = diffusers.DPMSolverMultistepScheduler.from_config(cfg)
@@ -164,6 +177,19 @@ def _configure_scheduler(pipe, arch: str | None, preset: dict | None, diffusers)
     except Exception:
         return None
     return None
+
+
+def _try_quantize_fp8(pipe) -> bool:
+    """Best-effort Apache-2.0 torchao FP8 weight-only quantization to keep models resident in 16 GB."""
+    try:
+        from torchao.quantization import float8_weight_only, quantize_  # type: ignore[import-not-found]
+
+        if hasattr(pipe, "transformer"):
+            quantize_(pipe.transformer, float8_weight_only())
+            return True
+    except Exception:
+        return False
+    return False
 
 
 class TorchCudaBackend(EngineBackend):
@@ -321,6 +347,11 @@ class TorchCudaBackend(EngineBackend):
 
                 active_scheduler = _configure_scheduler(pipe, req.architecture, preset, diffusers)
 
+                if accel_profile in ("turbo", "fast") and not use_directml and vcfg["max_vram_mib"] <= 16500:
+                    if _try_quantize_fp8(pipe):
+                        applied_accel.append("fp8_torchao")
+                        vcfg = {**vcfg, "offload": "none"}
+
                 if use_directml:
                     import torch_directml  # type: ignore[import-not-found]
 
@@ -346,6 +377,7 @@ class TorchCudaBackend(EngineBackend):
                 try:
                     torch.backends.cuda.matmul.allow_tf32 = True
                     torch.backends.cudnn.allow_tf32 = True
+                    torch.backends.cudnn.benchmark = True
                     applied_accel.append("tf32")
                 except Exception:
                     pass
@@ -406,55 +438,76 @@ class TorchCudaBackend(EngineBackend):
                             pipe.vae.enable_slicing()
                     return pipe(**call_kwargs), oom_rec
 
+            hd_plan = compute_turbo_hd_plan(
+                req.width,
+                req.height,
+                req.task,
+                req.architecture,
+                accel_profile,
+                hires_fix=bool(getattr(req, "hires_fix", False)),
+            )
+            gen_w, gen_h = hd_plan["gen_width"], hd_plan["gen_height"]
+            if hd_plan["upscale_needed"]:
+                applied_accel.append("turbo_hd_2stage")
+
             oom_recovered = False
             try:
                 call_params = set(inspect.signature(pipe.__call__).parameters)
             except Exception:
                 call_params = set()
-            if req.task == "t2i":
-                img_kwargs: dict = {
-                    "prompt": req.prompt,
-                    "negative_prompt": req.negative_prompt or None,
-                    "width": req.width,
-                    "height": req.height,
-                    "num_inference_steps": max(4, int(req.steps)),
-                    "generator": gen,
-                    "callback_on_step_end": _step_cb,
-                }
-                if eff_guidance is not None and "guidance_scale" in call_params:
-                    img_kwargs["guidance_scale"] = eff_guidance
-                out, oom_recovered = _call_pipe(img_kwargs)
-                media_path = output_dir / f"{req.job_id}.png"
-                out.images[0].save(media_path)
-                sheet_path = None
-                out_dur = 0.0
-            else:
-                num_frames = max(9, int(round(req.duration_sec * req.fps)))
-                vid_kwargs: dict = {
-                    "prompt": req.prompt,
-                    "negative_prompt": req.negative_prompt or None,
-                    "width": req.width,
-                    "height": req.height,
-                    "num_frames": num_frames,
-                    "num_inference_steps": max(4, int(req.steps)),
-                    "generator": gen,
-                    "callback_on_step_end": _step_cb,
-                }
-                if eff_guidance is not None and "guidance_scale" in call_params:
-                    vid_kwargs["guidance_scale"] = eff_guidance
-                if req.task == "i2v" and req.start_image and Path(req.start_image).is_file():
-                    try:
-                        if "image" in call_params:
-                            from PIL import Image  # type: ignore[import-not-found]
+            with torch.inference_mode():
+                if req.task == "t2i":
+                    img_kwargs: dict = {
+                        "prompt": req.prompt,
+                        "negative_prompt": req.negative_prompt or None,
+                        "width": gen_w,
+                        "height": gen_h,
+                        "num_inference_steps": max(4, int(req.steps)),
+                        "generator": gen,
+                        "callback_on_step_end": _step_cb,
+                    }
+                    if eff_guidance is not None and "guidance_scale" in call_params:
+                        img_kwargs["guidance_scale"] = eff_guidance
+                    out, oom_recovered = _call_pipe(img_kwargs)
+                    media_path = output_dir / f"{req.job_id}.png"
+                    out.images[0].save(media_path)
+                    if hd_plan["upscale_needed"]:
+                        up_path = output_dir / f"{req.job_id}_hd.png"
+                        hires_upscale_media(media_path, up_path, hd_plan["target_width"], hd_plan["target_height"])
+                        media_path = up_path
+                    sheet_path = None
+                    out_dur = 0.0
+                else:
+                    num_frames = max(9, int(round(req.duration_sec * req.fps)))
+                    vid_kwargs: dict = {
+                        "prompt": req.prompt,
+                        "negative_prompt": req.negative_prompt or None,
+                        "width": gen_w,
+                        "height": gen_h,
+                        "num_frames": num_frames,
+                        "num_inference_steps": max(4, int(req.steps)),
+                        "generator": gen,
+                        "callback_on_step_end": _step_cb,
+                    }
+                    if eff_guidance is not None and "guidance_scale" in call_params:
+                        vid_kwargs["guidance_scale"] = eff_guidance
+                    if req.task == "i2v" and req.start_image and Path(req.start_image).is_file():
+                        try:
+                            if "image" in call_params:
+                                from PIL import Image  # type: ignore[import-not-found]
 
-                            vid_kwargs["image"] = Image.open(req.start_image).convert("RGB")
-                    except Exception:
-                        pass
-                out, oom_recovered = _call_pipe(vid_kwargs)
-                media_path = output_dir / f"{req.job_id}.mp4"
-                export_to_video(out.frames[0], str(media_path), fps=req.fps)
-                sheet_path = build_contact_sheet(media_path, output_dir / f"{req.job_id}_sheet.png", req.duration_sec)
-                out_dur = req.duration_sec
+                                vid_kwargs["image"] = Image.open(req.start_image).convert("RGB")
+                        except Exception:
+                            pass
+                    out, oom_recovered = _call_pipe(vid_kwargs)
+                    media_path = output_dir / f"{req.job_id}.mp4"
+                    export_to_video(out.frames[0], str(media_path), fps=req.fps)
+                    if hd_plan["upscale_needed"]:
+                        up_path = output_dir / f"{req.job_id}_hd.mp4"
+                        hires_upscale_media(media_path, up_path, hd_plan["target_width"], hd_plan["target_height"])
+                        media_path = up_path
+                    sheet_path = build_contact_sheet(media_path, output_dir / f"{req.job_id}_sheet.png", req.duration_sec)
+                    out_dur = req.duration_sec
 
             peak_vram_gib = round(torch.cuda.max_memory_allocated() / (1024**3), 3) if (not use_directml and torch.cuda.is_available()) else 0.0
             render_ms = int((time.perf_counter() - t0) * 1000)

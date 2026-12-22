@@ -564,6 +564,110 @@ def resolve_stack_for_request(
     return None
 
 
+_ARCH_STRIDE: dict[str, int] = {
+    "ltx": 32,
+    "wan": 32,
+    "minimax-h3": 32,
+    "hunyuan": 32,
+    "flux": 16,
+    "z-image": 16,
+    "sdxl": 8,
+}
+
+
+def snap_resolution_bucket(width: int, height: int, architecture: str | None) -> tuple[int, int]:
+    """Snap WxH to the architecture's optimal tensor-core / VAE stride multiple."""
+    arch = (architecture or "").strip().lower()
+    stride = _ARCH_STRIDE.get(arch, 16)
+    w = max(stride, (int(width) // stride) * stride)
+    h = max(stride, (int(height) // stride) * stride)
+    return w, h
+
+
+def compute_turbo_hd_plan(
+    width: int,
+    height: int,
+    task: str,
+    architecture: str | None,
+    accel_profile: str,
+    *,
+    hires_fix: bool = False,
+) -> dict[str, Any]:
+    """Compute a fast native sweet-spot generation size + optional crisp HD upscale plan."""
+    tw, th = snap_resolution_bucket(width, height, architecture)
+    max_target = max(tw, th)
+    should_two_stage = (hires_fix and max_target >= 1080) or (accel_profile == "turbo" and max_target >= 1280)
+    if not should_two_stage:
+        return {
+            "gen_width": tw,
+            "gen_height": th,
+            "target_width": tw,
+            "target_height": th,
+            "upscale_needed": False,
+        }
+    sweet_long = 1280 if task == "t2i" else 960
+    if max_target <= sweet_long:
+        return {
+            "gen_width": tw,
+            "gen_height": th,
+            "target_width": tw,
+            "target_height": th,
+            "upscale_needed": False,
+        }
+    scale = sweet_long / float(max_target)
+    gw, gh = snap_resolution_bucket(round(tw * scale), round(th * scale), architecture)
+    return {
+        "gen_width": gw,
+        "gen_height": gh,
+        "target_width": tw,
+        "target_height": th,
+        "upscale_needed": (gw != tw or gh != th),
+    }
+
+
+class PromptEmbedCache:
+    """Thread-safe LRU cache for encoded prompt embeddings across batch seeds."""
+
+    def __init__(self, max_entries: int = 32) -> None:
+        self._max_entries = max(1, int(max_entries))
+        self._lock = threading.Lock()
+        self._data: dict[str, Any] = {}
+        self.hits = 0
+        self.misses = 0
+
+    @staticmethod
+    def make_key(stack_key: str, prompt: str, negative_prompt: str = "") -> str:
+        raw = f"{stack_key}|{prompt}|{negative_prompt}".encode("utf-8", errors="replace")
+        return hashlib.sha256(raw).hexdigest()[:24]
+
+    def get(self, key: str) -> Any | None:
+        with self._lock:
+            if key in self._data:
+                val = self._data.pop(key)
+                self._data[key] = val
+                self.hits += 1
+                return val
+            self.misses += 1
+            return None
+
+    def put(self, key: str, value: Any) -> None:
+        with self._lock:
+            if key in self._data:
+                self._data.pop(key)
+            self._data[key] = value
+            while len(self._data) > self._max_entries:
+                oldest = next(iter(self._data))
+                del self._data[oldest]
+
+    def clear(self) -> None:
+        with self._lock:
+            self._data.clear()
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            return {"size": len(self._data), "hits": self.hits, "misses": self.misses, "max": self._max_entries}
+
+
 class PipelineManager:
     """Thread-safe warm pipeline cache & zero-leak model/component switcher."""
 
@@ -572,6 +676,7 @@ class PipelineManager:
         self.active_stack: ResolvedStack | None = None
         self.active_components: dict[str, str] = {}
         self._pipe_handle: Any = None
+        self.prompt_cache = PromptEmbedCache(max_entries=32)
         self.switch_count: int = 0
         self.cache_hits: int = 0
         self.last_switch_ms: int = 0
@@ -626,6 +731,7 @@ class PipelineManager:
                 self._pipe_handle = None
 
             if evicted or self.active_stack is not None:
+                self.prompt_cache.clear()
                 self._clear_accelerator_memory()
 
             switch_ms = int((time.perf_counter() - t0) * 1000)
@@ -681,6 +787,7 @@ class PipelineManager:
             self.active_stack = None
             self.active_components = {}
             if had_stack:
+                self.prompt_cache.clear()
                 self._clear_accelerator_memory()
             return {"unloaded": had_stack, "evicted_components": evicted}
 
@@ -695,6 +802,7 @@ class PipelineManager:
                 "loaded_components": dict(self.active_components),
                 "switch_count": self.switch_count,
                 "cache_hits": self.cache_hits,
+                "prompt_cache": self.prompt_cache.stats(),
                 "last_switch_ms": self.last_switch_ms,
                 "history": list(self.history),
             }

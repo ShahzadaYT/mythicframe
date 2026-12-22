@@ -373,6 +373,27 @@ document.getElementById("copy-http-btn").onclick = () =>
   copyText(document.getElementById("mcp-http-box").textContent.trim(), "HTTP MCP URL");
 document.getElementById("copy-stdio-btn").onclick = () =>
   copyText(document.getElementById("mcp-stdio-box").textContent.trim(), "stdio config");
+const copyOpenApiBtn = document.getElementById("copy-openapi-btn");
+if (copyOpenApiBtn) {
+  copyOpenApiBtn.onclick = () =>
+    copyText(document.getElementById("mcp-openapi-box").textContent.trim(), "OpenAPI schema URL");
+}
+const copyCoreBtn = document.getElementById("copy-core-btn");
+if (copyCoreBtn) {
+  copyCoreBtn.onclick = () =>
+    copyText(document.getElementById("mcp-core-box").textContent.trim(), "Local 8-tool config");
+}
+document.querySelectorAll("#mcp-client-tabs [data-mcp-tab]").forEach((btn) => {
+  btn.onclick = () => {
+    const target = btn.getAttribute("data-mcp-tab");
+    document.querySelectorAll("#mcp-client-tabs [data-mcp-tab]").forEach((b) =>
+      b.classList.toggle("active", b === btn)
+    );
+    document.querySelectorAll(".mcp-pane[data-mcp-pane]").forEach((pane) =>
+      pane.classList.toggle("hidden", pane.getAttribute("data-mcp-pane") !== target)
+    );
+  };
+});
 
 // Health
 async function refreshHealth() {

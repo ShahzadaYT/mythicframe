@@ -112,6 +112,9 @@ def _http_json(
     timeout: int = 30,
 ) -> dict[str, Any]:
     hdrs = {"Accept": "application/json", **(headers or {})}
+    from engine.safety import redact_secrets, validate_outbound_url
+
+    url = validate_outbound_url(url)
     data: bytes | None = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
@@ -123,12 +126,15 @@ def _http_json(
             return json.loads(raw) if raw.strip() else {}
     except urlerror.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")[:300]
-        raise RuntimeError(f"Provider HTTP {exc.code}: {body}") from exc
+        raise RuntimeError(f"Provider HTTP {exc.code}: {redact_secrets(body)}") from exc
     except Exception as exc:
-        raise RuntimeError(f"Provider request failed: {type(exc).__name__}: {exc}") from exc
+        raise RuntimeError(f"Provider request failed: {type(exc).__name__}: {redact_secrets(str(exc))}") from exc
 
 
 def _download_file(url: str, dest: Path, headers: dict[str, str] | None = None, timeout: int = 120) -> Path:
+    from engine.safety import validate_outbound_url
+
+    url = validate_outbound_url(url)
     dest.parent.mkdir(parents=True, exist_ok=True)
     req = urlrequest.Request(url, headers=headers or {})
     with urlrequest.urlopen(req, timeout=timeout) as resp, dest.open("wb") as out:

@@ -240,3 +240,81 @@ def safe_resolve_path(base_dir: Path, user_path: str | Path) -> Path:
     except ValueError as exc:
         raise ValueError(f"Path escapes allowed directory: {user_path}") from exc
     return resolved
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+_BLOCKED_METADATA_HOSTS = frozenset(
+    {
+        "169.254.169.254",
+        "169.254.170.2",
+        "metadata.google.internal",
+        "fd00:ec2::254",
+    }
+)
+
+
+def _strip_host_port(host_header: str) -> str:
+    raw = host_header.strip().lower()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[: end + 1] if end != -1 else raw
+    if raw.count(":") == 1:
+        return raw.rsplit(":", 1)[0]
+    return raw
+
+
+def is_allowed_host(host_header: str | None, bound_host: str = "127.0.0.1") -> bool:
+    """Reject DNS-rebinding Host headers; permit loopback and the explicitly bound host."""
+    if not host_header or not host_header.strip():
+        return True
+    hostname = _strip_host_port(host_header)
+    allowed = set(_LOOPBACK_HOSTS)
+    if bound_host and bound_host.strip() not in ("", "0.0.0.0", "::"):
+        bh = bound_host.strip().lower()
+        allowed.add(bh)
+        allowed.add(f"[{bh}]" if ":" in bh and not bh.startswith("[") else bh)
+    if bound_host in ("0.0.0.0", "::"):
+        return True
+    return hostname in allowed
+
+
+def is_allowed_origin(origin_header: str | None, bound_host: str = "127.0.0.1") -> bool:
+    """Block cross-site browser mutations while permitting non-browser clients (empty Origin)."""
+    if not origin_header or not origin_header.strip():
+        return True
+    from urllib.parse import urlparse
+
+    parsed = urlparse(origin_header.strip())
+    if parsed.scheme not in ("http", "https"):
+        return False
+    return is_allowed_host(parsed.netloc, bound_host=bound_host)
+
+
+def validate_outbound_url(url: str) -> str:
+    """Allow only http/https outbound URLs and block cloud metadata endpoints (SSRF guard)."""
+    from urllib.parse import urlparse
+
+    cleaned = str(url or "").strip()
+    if not cleaned:
+        raise ValueError("URL must not be empty")
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https"):
+        raise ValueError(f"Blocked outbound URL scheme: {parsed.scheme!r} (only http/https allowed)")
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("Outbound URL is missing a valid hostname")
+    if host in _BLOCKED_METADATA_HOSTS:
+        raise ValueError(f"Blocked outbound metadata host: {host}")
+    return cleaned
+
+
+def redact_secrets(text: str) -> str:
+    """Redact common bearer tokens, API keys, and query-string credentials from logs/errors."""
+    import re
+
+    out = str(text or "")
+    out = re.sub(r"(?i)(bearer\s+)[A-Za-z0-9._\-+/=]{8,}", r"\1[REDACTED]", out)
+    out = re.sub(r"(?i)(key\s+)[A-Za-z0-9._\-:/]{8,}", r"\1[REDACTED]", out)
+    out = re.sub(r"(?i)(access_token=)[^&\s\"']+", r"\1[REDACTED]", out)
+    out = re.sub(r"\b(sk-[A-Za-z0-9_\-]{12,}|r8_[A-Za-z0-9_\-]{12,})", "[REDACTED]", out)
+    return out

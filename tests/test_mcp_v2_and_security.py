@@ -1,0 +1,270 @@
+"""Tests for MCP v2.3 (8-tool Core, Resources, Prompts, OpenAPI), Security Hardening, and Turbo-HD Boosters."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import threading
+import unittest
+from urllib import error as urlerror
+from urllib import request as urlrequest
+
+from engine.backends.base import GenerationRequest
+from engine.backends.sd_cpp import SdCppBackend
+from engine.config import EngineConfig
+from engine.mcp_server import CORE_TOOLS, TOOLS
+from engine.pipeline import PromptEmbedCache, compute_turbo_hd_plan, snap_resolution_bucket
+from engine.safety import is_allowed_host, is_allowed_origin, redact_secrets, validate_outbound_url
+from engine.server import MythicStudio, create_http_server
+from engine.timeline import hires_upscale_media
+
+
+def _http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict | None = None,
+    headers: dict | None = None,
+) -> tuple[int, dict, dict]:
+    hdrs = dict(headers or {})
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urlrequest.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urlrequest.urlopen(req, timeout=10) as resp:
+            return resp.status, dict(resp.headers), json.loads(resp.read().decode("utf-8"))
+    except urlerror.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        try:
+            parsed = json.loads(body)
+        except Exception:
+            parsed = {"raw": body}
+        return exc.code, dict(exc.headers), parsed
+
+
+class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.data_dir = Path(self._tmp.name)
+        self.studio = MythicStudio(EngineConfig(data_dir=self.data_dir))
+        self.httpd = create_http_server(self.studio, host="127.0.0.1", port=0)
+        self.port = self.httpd.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self._t = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self._t.start()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self._t.join(timeout=2)
+        self.studio.close()
+        self._tmp.cleanup()
+
+    def test_mcp_profiles_resources_prompts_and_openapi(self) -> None:
+        code, hdrs, init_res = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs.get("Mcp-Protocol-Version"), "2024-11-05")
+        caps = init_res["result"]["capabilities"]
+        self.assertIn("tools", caps)
+        self.assertIn("resources", caps)
+        self.assertIn("prompts", caps)
+
+        _, _, core_list = _http_json(
+            f"{self.base}/mcp?profile=core",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        self.assertEqual(len(core_list["result"]["tools"]), 8)
+        self.assertEqual(len(CORE_TOOLS), 8)
+
+        _, _, full_list = _http_json(
+            f"{self.base}/mcp?profile=full",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+        )
+        self.assertEqual(len(full_list["result"]["tools"]), len(TOOLS))
+        self.assertEqual(len(TOOLS), 42)
+
+        # Call core router tools
+        _, _, st_res = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "mf_status", "arguments": {}}},
+        )
+        self.assertFalse(st_res["result"]["isError"])
+        self.assertIn("model_count", st_res["result"]["structuredContent"])
+
+        _, _, pr_res = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {"name": "mf_prompt", "arguments": {"story": "@maya walks in rain", "model": "ltx"}},
+            },
+        )
+        self.assertFalse(pr_res["result"]["isError"])
+
+        _, _, mod_res = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {"name": "mf_models", "arguments": {"action": "list"}},
+            },
+        )
+        self.assertFalse(mod_res["result"]["isError"])
+
+        # Resources
+        _, _, res_list = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 7, "method": "resources/list"},
+        )
+        uris = [r["uri"] for r in res_list["result"]["resources"]]
+        self.assertIn("mythicframe://status", uris)
+        _, _, res_read = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 8, "method": "resources/read", "params": {"uri": "mythicframe://status"}},
+        )
+        self.assertEqual(res_read["result"]["contents"][0]["mimeType"], "application/json")
+
+        # Prompts
+        _, _, p_list = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 9, "method": "prompts/list"},
+        )
+        self.assertEqual(len(p_list["result"]["prompts"]), 4)
+        _, _, p_get = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 10, "method": "prompts/get", "params": {"name": "cinematic_video", "arguments": {"idea": "neon street"}}},
+        )
+        self.assertTrue(len(p_get["result"]["messages"]) >= 1)
+
+        # OpenAPI schema for ChatGPT Actions
+        o_code, _, schema = _http_json(f"{self.base}/openapi.json")
+        self.assertEqual(o_code, 200)
+        self.assertEqual(schema["openapi"], "3.1.0")
+        self.assertIn("/api/quick-create", schema["paths"])
+        self.assertIn("/mcp", schema["paths"])
+
+    def test_security_headers_and_guards(self) -> None:
+        code, hdrs, _ = _http_json(f"{self.base}/api/health")
+        self.assertEqual(code, 200)
+        self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(hdrs.get("X-Frame-Options"), "DENY")
+        self.assertIn("default-src 'self'", hdrs.get("Content-Security-Policy", ""))
+
+        # DNS rebinding guard
+        reb_code, _, _ = _http_json(f"{self.base}/api/health", headers={"Host": "evil.example"})
+        self.assertEqual(reb_code, 403)
+
+        # Cross-origin mutation guard
+        x_code, _, _ = _http_json(
+            f"{self.base}/mcp",
+            method="POST",
+            payload={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(x_code, 403)
+
+        # Helpers
+        self.assertTrue(is_allowed_host("127.0.0.1:4200"))
+        self.assertFalse(is_allowed_host("attacker.com"))
+        self.assertTrue(is_allowed_origin(None))
+        self.assertFalse(is_allowed_origin("https://attacker.com"))
+
+        with self.assertRaises(ValueError):
+            validate_outbound_url("file:///etc/passwd")
+        with self.assertRaises(ValueError):
+            validate_outbound_url("http://169.254.169.254/latest/meta-data/")
+        self.assertEqual(validate_outbound_url("https://example.com/hook"), "https://example.com/hook")
+
+        masked = redact_secrets("Authorization: Bearer sk-1234567890abcdef and access_token=tok99999")
+        self.assertNotIn("sk-1234567890abcdef", masked)
+        self.assertNotIn("tok99999", masked)
+
+    def test_optional_bearer_token_auth(self) -> None:
+        tok_httpd = create_http_server(self.studio, host="127.0.0.1", port=0, api_token="secret-mf-token-123")
+        tok_port = tok_httpd.server_address[1]
+        t = threading.Thread(target=tok_httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            unauth_code, _, _ = _http_json(f"http://127.0.0.1:{tok_port}/api/models")
+            self.assertEqual(unauth_code, 401)
+            ok_code, _, _ = _http_json(
+                f"http://127.0.0.1:{tok_port}/api/models",
+                headers={"Authorization": "Bearer secret-mf-token-123"},
+            )
+            self.assertEqual(ok_code, 200)
+            # /api/health stays accessible for liveness checks
+            h_code, _, _ = _http_json(f"http://127.0.0.1:{tok_port}/api/health")
+            self.assertEqual(h_code, 200)
+        finally:
+            tok_httpd.shutdown()
+            tok_httpd.server_close()
+            t.join(timeout=2)
+
+    def test_engine_squeeze_helpers_and_upscale(self) -> None:
+        self.assertEqual(snap_resolution_bucket(1000, 580, "ltx"), (992, 576))
+        self.assertEqual(snap_resolution_bucket(1000, 580, "flux"), (992, 576))
+        self.assertEqual(snap_resolution_bucket(1005, 505, "sdxl"), (1000, 504))
+
+        plan = compute_turbo_hd_plan(1920, 1080, "t2v", "ltx", "turbo", hires_fix=True)
+        self.assertTrue(plan["upscale_needed"])
+        self.assertLess(plan["gen_width"], 1920)
+        self.assertEqual(plan["target_width"], 1920)
+
+        cache = PromptEmbedCache(max_entries=2)
+        k1 = cache.make_key("s1", "hello")
+        cache.put(k1, "emb1")
+        self.assertEqual(cache.get(k1), "emb1")
+        self.assertEqual(cache.stats()["hits"], 1)
+
+        be = SdCppBackend()
+        cmd = be.build_command(
+            "sd-cli",
+            GenerationRequest(
+                job_id="j1",
+                task="t2i",
+                prompt="test",
+                width=1024,
+                height=1024,
+                model_path="model.gguf",
+                architecture="flux",
+                inference_preset={"scheduler": "flow_match_euler", "flow_shift": 3.0, "guidance_scale": 3.5},
+            ),
+            self.data_dir / "out.png",
+        )
+        self.assertIn("--diffusion-fa", cmd)
+        self.assertIn("--flow-shift", cmd)
+
+        if shutil.which("ffmpeg"):
+            src_img = self.data_dir / "src.png"
+            dst_img = self.data_dir / "dst.png"
+            subprocess.run(
+                ["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x180", "-frames:v", "1", str(src_img)],
+                check=True,
+            )
+            hires_upscale_media(src_img, dst_img, 640, 360)
+            self.assertTrue(dst_img.is_file())
+            self.assertGreater(dst_img.stat().st_size, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -37,6 +37,7 @@ class GenerationRequest:
     vocoder_path: str | None = None
     accel_profile: str = "balanced"
     inference_preset: dict | None = None
+    hires_fix: bool = False
     title: str = ""
 
 

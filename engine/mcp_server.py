@@ -6,7 +6,202 @@ import json
 import sys
 from typing import Any, Callable
 
+from engine import __version__
+
 MCP_PROTOCOL_VERSION = "2024-11-05"
+
+CORE_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "mf_status",
+        "description": "Studio health, GPU class, active backends, VRAM lock, model count, and queue depth.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "mf_create",
+        "description": "Generate a photo (t2i), video (t2v/i2v), or 4-seed batch (batch_4x) from one prompt.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string"},
+                "task": {"type": "string", "enum": ["t2i", "t2v", "i2v", "batch_4x"], "default": "t2v"},
+                "resolution": {"type": "string", "enum": ["360p", "480p", "720p", "1080p", "1440p", "2160p", "custom"]},
+                "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1", "4:3"]},
+                "steps": {"type": "integer"},
+                "model_name": {"type": "string"},
+                "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"]},
+                "hires_fix": {"type": "boolean"},
+                "auto_compile": {"type": "boolean"},
+                "duration_sec": {"type": "number"},
+                "style": {"type": "string"},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "mf_job",
+        "description": "Inspect, list, cancel, or retry generation jobs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["get", "list", "cancel", "retry"]},
+                "job_id": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "mf_prompt",
+        "description": "Compile plain story prose with @tags into model-optimal format (OpenH3, LTX, Wan, FLUX, Z-Image).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "story": {"type": "string"},
+                "model": {"type": "string"},
+                "task": {"type": "string"},
+                "duration_sec": {"type": "number"},
+                "dialogue": {"type": "string"},
+                "audio_cue": {"type": "string"},
+            },
+            "required": ["story"],
+        },
+    },
+    {
+        "name": "mf_project",
+        "description": "Manage projects, Story Bible entries, script planning, shots, and final cut export.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "create", "add_bible", "plan_script", "add_shot", "render_cut"],
+                },
+                "project_id": {"type": "string"},
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "kind": {"type": "string", "enum": ["character", "location", "prop", "style"]},
+                "script": {"type": "string"},
+                "title": {"type": "string"},
+                "prompt": {"type": "string"},
+                "task": {"type": "string", "enum": ["t2v", "i2v", "t2i"]},
+                "transition": {"type": "string", "enum": ["cut", "crossfade"]},
+                "look": {"type": "string"},
+                "normalize_lufs": {"type": "boolean"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "mf_creator",
+        "description": "AI Creator personas, Instagram multi-shot packs, 30-day calendar, and autopilot.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list_profiles", "create_profile", "instagram_pack", "month_plan", "autopilot_run"],
+                },
+                "profile_id": {"type": "string"},
+                "name": {"type": "string"},
+                "niche": {"type": "string"},
+                "pack_id": {"type": "string"},
+                "fmt_id": {"type": "string"},
+                "rule_id": {"type": "string"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "mf_drama_edit",
+        "description": "Short Drama episodes and Editing Room post-processing (single op or chained pipeline).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["plan_drama", "export_drama", "edit_clip", "edit_chain"]},
+                "series_id": {"type": "string"},
+                "episode_id": {"type": "string"},
+                "script": {"type": "string"},
+                "title": {"type": "string"},
+                "input_path": {"type": "string"},
+                "operation": {"type": "string"},
+                "operations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["action"],
+        },
+    },
+    {
+        "name": "mf_models",
+        "description": "List/scan local models, validate mix-and-match stacks, list cloud APIs, or benchmark.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "scan", "validate_stack", "cloud_providers", "benchmark"],
+                },
+                "path": {"type": "string"},
+                "model_id": {"type": "string"},
+                "override": {"type": "object"},
+            },
+            "required": ["action"],
+        },
+    },
+]
+
+MCP_RESOURCES: list[dict[str, Any]] = [
+    {
+        "uri": "mythicframe://status",
+        "name": "Studio Status",
+        "description": "Live hardware, backends, queue depth, VRAM lock, and safety gate mode.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "mythicframe://models",
+        "name": "Local Model Registry",
+        "description": "Registered local models, auto-paired stacks, and active warm cache.",
+        "mimeType": "application/json",
+    },
+    {
+        "uri": "mythicframe://projects",
+        "name": "Projects Overview",
+        "description": "All projects with shot and approved-take counts.",
+        "mimeType": "application/json",
+    },
+]
+
+MCP_PROMPTS: list[dict[str, Any]] = [
+    {
+        "name": "cinematic_video",
+        "description": "Craft a model-optimized cinematic video shot using MythicFrame.",
+        "arguments": [
+            {"name": "idea", "description": "Short scene idea", "required": True},
+            {"name": "model", "description": "Target model (ltx, wan, minimax-h3, auto)", "required": False},
+        ],
+    },
+    {
+        "name": "instagram_creator_pack",
+        "description": "Generate a multi-shot photorealistic Instagram pack with consistent persona.",
+        "arguments": [
+            {"name": "profile_id", "description": "Creator profile ID", "required": True},
+            {"name": "pack_id", "description": "daily-trio | carousel-4 | lifestyle-6 | lora-12", "required": False},
+        ],
+    },
+    {
+        "name": "short_drama_episode",
+        "description": "Plan and export a 9:16 vertical Short Drama episode with safe-zone captions.",
+        "arguments": [
+            {"name": "series_id", "description": "Drama series ID", "required": True},
+            {"name": "premise", "description": "Episode conflict premise", "required": True},
+        ],
+    },
+    {
+        "name": "character_sheet",
+        "description": "Build a multi-view Character Sheet prompt to lock identity before animating.",
+        "arguments": [
+            {"name": "name", "description": "Character name", "required": True},
+            {"name": "traits", "description": "Hair, eyes, clothing, signature marks", "required": True},
+        ],
+    },
+]
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -475,10 +670,28 @@ TOOLS: list[dict[str, Any]] = [
 class McpDispatcher:
     """Shared JSON-RPC 2.0 MCP handler used by both HTTP `/mcp` and `stdio`."""
 
-    def __init__(self, tool_handler: Callable[[str, dict[str, Any]], Any]) -> None:
+    def __init__(
+        self,
+        tool_handler: Callable[[str, dict[str, Any]], Any],
+        *,
+        resource_handler: Callable[[str], dict[str, Any]] | None = None,
+        prompt_handler: Callable[[str, dict[str, Any]], dict[str, Any]] | None = None,
+        default_profile: str = "full",
+    ) -> None:
         self._tool_handler = tool_handler
+        self._resource_handler = resource_handler
+        self._prompt_handler = prompt_handler
+        self._default_profile = default_profile if default_profile in ("core", "full", "all") else "full"
 
-    def handle(self, message: dict[str, Any]) -> dict[str, Any] | None:
+    def _tools_for_profile(self, profile: str | None) -> list[dict[str, Any]]:
+        eff = (profile or self._default_profile).strip().lower()
+        if eff == "core":
+            return CORE_TOOLS
+        if eff == "all":
+            return CORE_TOOLS + TOOLS
+        return TOOLS
+
+    def handle(self, message: dict[str, Any], *, profile: str | None = None) -> dict[str, Any] | None:
         msg_id = message.get("id")
         method = message.get("method", "")
         params = message.get("params") or {}
@@ -492,8 +705,8 @@ class McpDispatcher:
                 "id": msg_id,
                 "result": {
                     "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "mythicframe", "version": "2.0.0"},
+                    "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
+                    "serverInfo": {"name": "mythicframe", "version": __version__},
                 },
             }
 
@@ -501,8 +714,70 @@ class McpDispatcher:
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
-                "result": {"tools": TOOLS},
+                "result": {"tools": self._tools_for_profile(profile)},
             }
+
+        if method == "resources/list":
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {"resources": MCP_RESOURCES},
+            }
+
+        if method == "resources/read":
+            uri = str(params.get("uri", ""))
+            if not self._resource_handler:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32601, "message": "Resources not configured"},
+                }
+            try:
+                res = self._resource_handler(uri)
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "result": {
+                        "contents": [
+                            {
+                                "uri": uri,
+                                "mimeType": "application/json",
+                                "text": json.dumps(res, separators=(",", ":")),
+                            }
+                        ]
+                    },
+                }
+            except Exception as exc:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32602, "message": f"Resource error: {exc}"},
+                }
+
+        if method == "prompts/list":
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {"prompts": MCP_PROMPTS},
+            }
+
+        if method == "prompts/get":
+            pname = str(params.get("name", ""))
+            pargs = params.get("arguments") or {}
+            if not self._prompt_handler:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32601, "message": "Prompts not configured"},
+                }
+            try:
+                return {"jsonrpc": "2.0", "id": msg_id, "result": self._prompt_handler(pname, pargs)}
+            except Exception as exc:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": msg_id,
+                    "error": {"code": -32602, "message": f"Prompt error: {exc}"},
+                }
 
         if method == "tools/call":
             name = str(params.get("name", ""))
@@ -533,6 +808,155 @@ class McpDispatcher:
             "id": msg_id,
             "error": {"code": -32601, "message": f"Method not found: {method}"},
         }
+
+
+def build_openapi_schema(base_url: str = "http://127.0.0.1:4200") -> dict[str, Any]:
+    """Generate an OpenAPI 3.1.0 schema for ChatGPT Actions, OpenAI SDK, and REST clients."""
+    return {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "MythicFrame Local AI Studio API",
+            "version": __version__,
+            "description": "Local-first video, photo, Short Drama, AI Creator, Editing Room, and MCP API.",
+        },
+        "servers": [{"url": base_url.rstrip("/")}],
+        "paths": {
+            "/api/health": {
+                "get": {
+                    "operationId": "getStudioHealth",
+                    "summary": "Check hardware, active backends, VRAM lock, and queue depth.",
+                    "responses": {"200": {"description": "Studio health snapshot"}},
+                }
+            },
+            "/api/models": {
+                "get": {
+                    "operationId": "listLocalModels",
+                    "summary": "List registered local models and auto-paired stacks.",
+                    "responses": {"200": {"description": "Registered models"}},
+                }
+            },
+            "/api/quick-create": {
+                "post": {
+                    "operationId": "quickCreateMedia",
+                    "summary": "Generate a photo (t2i) or video (t2v/i2v) from one prompt.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["prompt"],
+                                    "properties": {
+                                        "prompt": {"type": "string"},
+                                        "task": {"type": "string", "enum": ["t2v", "i2v", "t2i"]},
+                                        "resolution": {"type": "string"},
+                                        "aspect": {"type": "string"},
+                                        "steps": {"type": "integer"},
+                                        "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"]},
+                                        "hires_fix": {"type": "boolean"},
+                                        "model_name": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"202": {"description": "Queued job"}},
+                }
+            },
+            "/api/quick-create/batch": {
+                "post": {
+                    "operationId": "quickCreateBatchSeeds",
+                    "summary": "Generate 4 seed variations in one call.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["prompt"],
+                                    "properties": {
+                                        "prompt": {"type": "string"},
+                                        "task": {"type": "string", "enum": ["t2v", "i2v", "t2i"]},
+                                        "count": {"type": "integer", "default": 4},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"202": {"description": "Queued batch jobs"}},
+                }
+            },
+            "/api/jobs/{job_id}": {
+                "get": {
+                    "operationId": "getJobStatus",
+                    "summary": "Poll status and output take for a generation job.",
+                    "parameters": [{"name": "job_id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                    "responses": {"200": {"description": "Job status"}},
+                }
+            },
+            "/api/prompt/compile": {
+                "post": {
+                    "operationId": "compileModelPrompt",
+                    "summary": "Compile plain story prose with @tags into model-optimal format.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["story"],
+                                    "properties": {
+                                        "story": {"type": "string"},
+                                        "model": {"type": "string"},
+                                        "task": {"type": "string"},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Compiled prompt"}},
+                }
+            },
+            "/api/edit-room/process": {
+                "post": {
+                    "operationId": "processEditRoomClip",
+                    "summary": "Apply Editing Room upscale, FPS boost, relight, or color look.",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": ["input_path"],
+                                    "properties": {
+                                        "input_path": {"type": "string"},
+                                        "operation": {"type": "string"},
+                                        "operations": {"type": "array", "items": {"type": "string"}},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Processed clip"}},
+                }
+            },
+            "/mcp": {
+                "post": {
+                    "operationId": "mcpJsonRpc",
+                    "summary": "JSON-RPC 2.0 MCP endpoint (supports ?profile=core|full|all).",
+                    "parameters": [
+                        {
+                            "name": "profile",
+                            "in": "query",
+                            "required": False,
+                            "schema": {"type": "string", "enum": ["core", "full", "all"]},
+                        }
+                    ],
+                    "responses": {"200": {"description": "JSON-RPC 2.0 response"}},
+                }
+            },
+        },
+    }
 
 
 def run_stdio(dispatcher: McpDispatcher) -> None:

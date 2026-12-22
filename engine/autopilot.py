@@ -19,6 +19,8 @@ from typing import Any, Callable
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
+from engine.safety import redact_secrets, validate_outbound_url
+
 
 def build_n8n_workflow_template(webhook_path: str = "mythicframe-autopost") -> dict[str, Any]:
     """Return a valid, ready-to-import n8n workflow JSON that receives MythicFrame posts."""
@@ -121,9 +123,7 @@ def dispatch_publish(
         return {"ok": True, "detail": f"Dropped into {day_dir}"}
 
     if target_type == "n8n_webhook":
-        hook_url = str(rule.get("webhook_url") or "").strip()
-        if not hook_url:
-            raise ValueError("webhook_url is required for n8n_webhook autopilot")
+        hook_url = validate_outbound_url(str(rule.get("webhook_url") or "").strip())
         payload = json.dumps(
             {
                 "event": "mythicframe.post.ready",
@@ -150,9 +150,9 @@ def dispatch_publish(
                 return {"ok": True, "detail": f"Webhook HTTP {resp.status}"}
         except urlerror.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")[:200]
-            raise RuntimeError(f"Webhook HTTP {exc.code}: {body}") from exc
+            raise RuntimeError(f"Webhook HTTP {exc.code}: {redact_secrets(body)}") from exc
         except Exception as exc:
-            raise RuntimeError(f"Webhook failed: {type(exc).__name__}: {exc}") from exc
+            raise RuntimeError(f"Webhook failed: {type(exc).__name__}: {redact_secrets(str(exc))}") from exc
 
     if target_type == "instagram_graph":
         ig_uid = str(rule.get("ig_user_id") or "").strip()

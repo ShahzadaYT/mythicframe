@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from engine import __version__
 from engine.autopilot import (
@@ -39,7 +39,7 @@ from engine.chainer import (
 from engine.compiler import compile_comfy_workflow
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
-from engine.mcp_server import McpDispatcher
+from engine.mcp_server import McpDispatcher, build_openapi_schema
 from engine.models import inspect_model_file, scan_models_folder
 from engine.pipeline import (
     PipelineManager,
@@ -53,6 +53,9 @@ from engine.safety import (
     MemoryReading,
     VramCoordinator,
     evaluate_admission,
+    is_allowed_host,
+    is_allowed_origin,
+    redact_secrets,
     safe_resolve_path,
 )
 from engine.story import compile_shot_prompt, plan_film_from_script
@@ -1467,7 +1470,218 @@ class MythicStudio:
 
     # --- MCP Tool Dispatch ---
 
+    def read_mcp_resource(self, uri: str) -> dict[str, Any]:
+        if uri == "mythicframe://status":
+            return self.health()
+        if uri == "mythicframe://models":
+            return {
+                "models": self.db.list_models(),
+                "pipeline": self.pipeline.status(),
+            }
+        if uri == "mythicframe://projects":
+            return {"projects": self.db.list_projects()}
+        raise ValueError(f"Unknown resource URI: {uri}")
+
+    def get_mcp_prompt(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
+        if name == "cinematic_video":
+            idea = str(args.get("idea", "a rain-slicked neon alley at dusk"))
+            model = str(args.get("model", "auto"))
+            return {
+                "description": "Craft a model-optimized cinematic video shot",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Call mf_prompt(story={idea!r}, model={model!r}, task='t2v') to optimize the prompt, "
+                                "then call mf_create(task='t2v', accel_profile='fast', hires_fix=true) to render it."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if name == "instagram_creator_pack":
+            pid = str(args.get("profile_id", ""))
+            pack = str(args.get("pack_id", "carousel-4"))
+            return {
+                "description": "Queue a multi-shot photorealistic Instagram pack",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": f"Call mf_creator(action='instagram_pack', profile_id={pid!r}, pack_id={pack!r}).",
+                        },
+                    }
+                ],
+            }
+        if name == "short_drama_episode":
+            sid = str(args.get("series_id", ""))
+            premise = str(args.get("premise", ""))
+            return {
+                "description": "Plan and export a 9:16 Short Drama episode",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Write a crisp 5-line thriller dialogue for premise {premise!r} and call "
+                                f"mf_drama_edit(action='plan_drama', series_id={sid!r}, script=...)."
+                            ),
+                        },
+                    }
+                ],
+            }
+        if name == "character_sheet":
+            cname = str(args.get("name", "Lead Character"))
+            traits = str(args.get("traits", ""))
+            return {
+                "description": "Build a multi-view Character Sheet prompt",
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                f"Call mf_create(task='t2i', prompt='character turnaround sheet, {cname}, {traits}, "
+                                "front side back 3/4 view, neutral studio lighting, no logos, no lettering')."
+                            ),
+                        },
+                    }
+                ],
+            }
+        raise ValueError(f"Unknown MCP prompt: {name}")
+
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
+        # --- Core 8 Smart-Router MCP Tools (Local 7B-32B & Frontier Token-Lean) ---
+        if name == "mf_status":
+            h = self.health()
+            return {
+                "app": h["app"],
+                "version": h["version"],
+                "gpu_class": h["gpu_class"],
+                "gate_mode": h["gate_mode"],
+                "queue_depth": h["queue_depth"],
+                "vram_busy": h["vram"]["busy"],
+                "model_count": len(self.db.list_models()),
+                "backends": [{k: b[k] for k in ("name", "available", "kind")} for b in h["backends"]],
+            }
+        if name == "mf_create":
+            prompt_text = str(args["prompt"])
+            task = str(args.get("task", "t2v"))
+            if bool(args.get("auto_compile", False)):
+                comp = self.compile_prompt_for_model(
+                    prompt_text,
+                    model=str(args.get("model_name") or "auto"),
+                    task="t2i" if task == "t2i" else "t2v",
+                )
+                prompt_text = str(comp.get("compiled_prompt") or prompt_text)
+            if task == "batch_4x":
+                return self.quick_create_batch(
+                    prompt_text,
+                    task="t2i",
+                    count=4,
+                    style=str(args.get("style", "Cinematic")),
+                    aspect=str(args.get("aspect", "16:9")),
+                    resolution=str(args.get("resolution", "480p")),
+                    steps=int(args.get("steps", 12)),
+                    model_name=args.get("model_name") or None,
+                    accel_profile=str(args.get("accel_profile", "fast")),
+                )
+            return self.quick_create(
+                prompt_text,
+                task=task,
+                style=str(args.get("style", "Cinematic")),
+                aspect=str(args.get("aspect", "16:9")),
+                resolution=str(args.get("resolution", "480p")),
+                steps=int(args.get("steps", 12)),
+                model_name=args.get("model_name") or None,
+                accel_profile=str(args.get("accel_profile", "balanced")),
+                duration_sec=float(args.get("duration_sec", 2.0)),
+            )
+        if name == "mf_job":
+            action = str(args["action"])
+            if action == "list":
+                return {"jobs": self.db.list_jobs()[:20]}
+            jid = str(args["job_id"])
+            if action == "get":
+                return self.dispatch_tool("get_job", {"job_id": jid})
+            if action == "cancel":
+                return self.dispatch_tool("cancel_job", {"job_id": jid})
+            if action == "retry":
+                return self.dispatch_tool("retry_job", {"job_id": jid})
+            raise ValueError(f"Unknown mf_job action: {action}")
+        if name == "mf_prompt":
+            return self.dispatch_tool("compile_model_prompt", args)
+        if name == "mf_project":
+            action = str(args["action"])
+            if action == "list":
+                return self.db.list_projects()
+            if action == "create":
+                return self.db.create_project(str(args["name"]), str(args.get("description", "")))
+            if action == "add_bible":
+                return self.db.add_bible_entry(
+                    str(args["project_id"]),
+                    str(args.get("kind", "character")),
+                    str(args["name"]),
+                    str(args.get("description", "")),
+                )
+            if action == "plan_script":
+                return self.plan_from_script(str(args["project_id"]), str(args["script"]))
+            if action == "add_shot":
+                return self.dispatch_tool("add_shot", args)
+            if action == "render_cut":
+                return self.render_cut(
+                    str(args["project_id"]),
+                    transition=str(args.get("transition", "cut")),
+                    look=str(args.get("look", "none")),
+                    normalize_lufs=bool(args.get("normalize_lufs", False)),
+                )
+            raise ValueError(f"Unknown mf_project action: {action}")
+        if name == "mf_creator":
+            action = str(args["action"])
+            if action == "list_profiles":
+                return {"profiles": [self._decorate_creator_profile(p) for p in self.db.list_creator_profiles()]}
+            if action == "create_profile":
+                return self.db.create_creator_profile(
+                    str(args.get("name", "Creator")),
+                    niche=str(args.get("niche", "Fitness / Gym")),
+                )
+            if action == "instagram_pack":
+                return self.dispatch_tool("generate_instagram_pack", args)
+            if action == "month_plan":
+                return self.generate_creator_month(str(args["profile_id"]))
+            if action == "autopilot_run":
+                return self.run_autopilot_rule(str(args["rule_id"]))
+            raise ValueError(f"Unknown mf_creator action: {action}")
+        if name == "mf_drama_edit":
+            action = str(args["action"])
+            if action == "plan_drama":
+                return self.dispatch_tool("create_drama_episode", args)
+            if action == "export_drama":
+                return self.dispatch_tool("export_drama_episode", args)
+            if action == "edit_clip":
+                return self.run_edit_room(str(args["input_path"]), str(args.get("operation", "upscale_1080p")))
+            if action == "edit_chain":
+                ops = args.get("operations") or []
+                return self.run_edit_room_chain(str(args["input_path"]), [str(x) for x in ops])
+            raise ValueError(f"Unknown mf_drama_edit action: {action}")
+        if name == "mf_models":
+            action = str(args["action"])
+            if action == "list":
+                return self.db.list_models()
+            if action == "scan":
+                return self.scan_models_folder(str(args["path"]))
+            if action == "validate_stack":
+                return self.validate_model_override(str(args["model_id"]), dict(args.get("override") or {}))
+            if action == "cloud_providers":
+                return self.dispatch_tool("list_cloud_providers", {})
+            if action == "benchmark":
+                return self.run_benchmark()
+            raise ValueError(f"Unknown mf_models action: {action}")
+
         if name == "studio_health":
             h = self.health()
             return {
@@ -1723,24 +1937,88 @@ class MythicStudio:
         raise ValueError(f"Unknown MCP tool: {name}")
 
 
-def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int = 4200) -> ThreadingHTTPServer:
-    """Create the loopback-only HTTP server mounting Studio UI, REST API, and POST /mcp."""
-    mcp = McpDispatcher(studio.dispatch_tool)
+def create_http_server(
+    studio: MythicStudio,
+    host: str = "127.0.0.1",
+    port: int = 4200,
+    api_token: str | None = None,
+) -> ThreadingHTTPServer:
+    """Create the hardened HTTP server mounting Studio UI, REST API, OpenAPI, and POST /mcp."""
+    mcp = McpDispatcher(
+        studio.dispatch_tool,
+        resource_handler=studio.read_mcp_resource,
+        prompt_handler=studio.get_mcp_prompt,
+    )
+    bound_host = host
+    required_token = (api_token or "").strip() or None
+
+    def _log_server_error(path: str, exc: Exception) -> None:
+        try:
+            log_path = studio.config.data_dir / "server.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {path} {type(exc).__name__}: {redact_secrets(str(exc))}\n"
+            with log_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+        except OSError:
+            pass
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+        def _send_security_headers(self) -> None:
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; "
+                "style-src 'self' 'unsafe-inline'; script-src 'self'",
+            )
+
+        def _check_request_security(self, path: str, *, mutating: bool = False) -> bool:
+            if not is_allowed_host(self.headers.get("Host"), bound_host=bound_host):
+                self._send_json(403, {"error": "Forbidden host header"})
+                return False
+            if mutating and not is_allowed_origin(self.headers.get("Origin"), bound_host=bound_host):
+                self._send_json(403, {"error": "Forbidden cross-origin request"})
+                return False
+            if required_token and (path == "/mcp" or (path.startswith("/api/") and path != "/api/health")):
+                auth = (self.headers.get("Authorization") or "").strip()
+                if auth != f"Bearer {required_token}":
+                    self._send_json(401, {"error": "Missing or invalid Bearer token"})
+                    return False
+            return True
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            origin = self.headers.get("Origin")
+            if not is_allowed_origin(origin, bound_host=bound_host):
+                self._send_json(403, {"error": "Forbidden origin"})
+                return
+            self.send_response(HTTPStatus.NO_CONTENT)
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Mcp-Protocol-Version")
+            self._send_security_headers()
+            self.end_headers()
+
         def _wants_gzip(self) -> bool:
             return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
 
-        def _send_json(self, code: int, payload: Any) -> None:
+        def _send_json(self, code: int, payload: Any, extra_headers: dict[str, str] | None = None) -> None:
             raw = json.dumps(payload).encode("utf-8")
             use_gz = len(raw) > 1024 and self._wants_gzip()
             body = gzip.compress(raw, compresslevel=5) if use_gz else raw
             try:
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json")
+                self._send_security_headers()
+                if extra_headers:
+                    for hk, hv in extra_headers.items():
+                        self.send_header(hk, hv)
                 if use_gz:
                     self.send_header("Content-Encoding", "gzip")
                     self.send_header("Vary", "Accept-Encoding")
@@ -1847,6 +2125,7 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self.send_header("Content-Encoding", "gzip")
                     self.send_header("Vary", "Accept-Encoding")
                     self.send_header("Content-Length", str(len(body)))
+                    self._send_security_headers()
                     self.end_headers()
                     self.wfile.write(body)
                 else:
@@ -1856,6 +2135,7 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self.send_header("Accept-Ranges", "bytes")
                     self.send_header("Cache-Control", "no-cache")
                     self.send_header("Content-Length", str(size))
+                    self._send_security_headers()
                     self.end_headers()
                     with path.open("rb") as fh:
                         while True:
@@ -1868,7 +2148,13 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
         def do_GET(self) -> None:  # noqa: N802
             p = urlparse(self.path).path
+            if not self._check_request_security(p, mutating=False):
+                return
 
+            if p == "/openapi.json":
+                base = f"http://{self.headers.get('Host') or f'{bound_host}:{port}'}"
+                self._send_json(200, build_openapi_schema(base))
+                return
             if p == "/api/health":
                 self._send_json(200, studio.health())
                 return
@@ -2035,6 +2321,8 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
         def do_DELETE(self) -> None:  # noqa: N802
             p = urlparse(self.path).path
+            if not self._check_request_security(p, mutating=True):
+                return
             if p.startswith("/api/providers/"):
                 pid = p.split("/")[3]
                 remote_be = studio.registry._by_name["remote_api"]
@@ -2098,6 +2386,8 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
         def do_PATCH(self) -> None:  # noqa: N802
             p = urlparse(self.path).path
+            if not self._check_request_security(p, mutating=True):
+                return
             try:
                 body = self._read_json()
             except Exception as exc:
@@ -2114,7 +2404,10 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             self._send_json(404, {"error": f"Unknown endpoint: {p}"})
 
         def do_POST(self) -> None:  # noqa: N802
-            p = urlparse(self.path).path
+            parsed_url = urlparse(self.path)
+            p = parsed_url.path
+            if not self._check_request_security(p, mutating=True):
+                return
             try:
                 body = self._read_json()
             except Exception as exc:
@@ -2123,12 +2416,16 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
             try:
                 if p == "/mcp":
-                    reply = mcp.handle(body)
+                    qs = parse_qs(parsed_url.query)
+                    prof = (qs.get("profile") or [None])[0]
+                    reply = mcp.handle(body, profile=prof)
                     if reply is None:
                         self.send_response(204)
+                        self.send_header("Mcp-Protocol-Version", "2024-11-05")
+                        self._send_security_headers()
                         self.end_headers()
                     else:
-                        self._send_json(200, reply)
+                        self._send_json(200, reply, extra_headers={"Mcp-Protocol-Version": "2024-11-05"})
                     return
 
                 if p == "/api/settings/gate-mode":
@@ -2775,8 +3072,9 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
                 self._send_json(404, {"error": f"Unknown endpoint: {p}"})
             except (KeyError, ValueError, FileNotFoundError, NotADirectoryError, PermissionError) as exc:
-                self._send_json(400, {"error": str(exc)})
+                self._send_json(400, {"error": redact_secrets(str(exc))})
             except Exception as exc:
-                self._send_json(500, {"error": str(exc)})
+                _log_server_error(p, exc)
+                self._send_json(500, {"error": redact_secrets(str(exc))})
 
     return ThreadingHTTPServer((host, port), Handler)

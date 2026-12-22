@@ -377,3 +377,38 @@ def process_edit_room_chain(
         "render_ms": int((time.perf_counter() - t0) * 1000),
         "bytes": out.stat().st_size,
     }
+
+
+def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> Path:
+    """Detail-preserving FFmpeg Lanczos + unsharp finishing upscale for images and videos."""
+    ff = shutil.which("ffmpeg")
+    if not ff:
+        raise RuntimeError("ffmpeg not found on PATH for hi-res upscale")
+    tw = max(2, (int(target_w) // 2) * 2)
+    th = max(2, (int(target_h) // 2) * 2)
+    vf = f"scale={tw}:{th}:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.75:5:5:0.0"
+    is_image = src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(src), "-vf", vf]
+    if is_image:
+        cmd.extend(["-frames:v", "1", str(dst)])
+    else:
+        cmd.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "copy",
+                "-movflags",
+                "+faststart",
+                str(dst),
+            ]
+        )
+    res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+    if res.returncode != 0 or not dst.is_file():
+        raise RuntimeError(f"Hi-res upscale failed: {res.stderr[-300:]}")
+    return dst

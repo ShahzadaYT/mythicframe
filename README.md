@@ -28,7 +28,14 @@ Then double-click **`MythicFrame.exe`** (or run `.\mythicframe.bat`) to open the
 - **Shots & Queue:** Starter templates, **Preview Prompt** (`#hash`), inline shot editor, reorder, batch generate, and cancel.
 - **Takes & QC:** Video / 4×3 sheet toggle, Lightbox, review notes, and in-place Approve/Reject.
 - **Cut & Export:** Visual Timeline, `cut`/`crossfade`, 5 color looks, background music mixing, `-14 LUFS` mastering, and FCPXML 1.9 export.
-- **Agents / MCP:** **30 token-lean tools** over both HTTP `POST http://127.0.0.1:4200/mcp` and `stdio` (`python -m engine mcp`) with shared VRAM lock handoff.
+- **Agents / MCP (v2.3.0):**
+  - **8 Core Smart-Router Tools (`?profile=core` / `--profile core`):** `mf_status`, `mf_create`, `mf_job`, `mf_prompt`, `mf_project`, `mf_creator`, `mf_drama_edit`, `mf_models` — engineered for local 7B–32B models (Ollama / LM Studio / Qwen / Llama) and token-lean frontier agent runs.
+  - **42 Full Studio Tools (`?profile=full` / `--profile full`):** Complete granular control over every studio endpoint.
+  - **MCP Resources & Prompts:** `mythicframe://status`, `mythicframe://models`, `mythicframe://projects` + 4 reusable workflow prompt templates.
+  - **ChatGPT Actions / OpenAI SDK:** Live OpenAPI 3.1.0 schema at `GET http://127.0.0.1:4200/openapi.json`.
+  - **Client Quick-Connect UI:** 4-tab switcher for **Antigravity**, **Claude**, **ChatGPT**, and **Local LLMs (8-Tool Core)**.
+- **Security Hardening (v2.3.0):** CSP, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, DNS-rebinding `Host` guard, same-origin mutation guard, SSRF metadata/scheme block, secret redaction in logs/errors, and optional `--api-token` / `MF_API_TOKEN` Bearer auth.
+- **Engine Squeeze — Speed & Resolution Boosters (v2.3.0):** Architecture-aware resolution bucket snapping (`32`/`16`/`8`), FlowMatch `flow_shift` scheduler tuning, `torch.inference_mode()` + `cudnn.benchmark`, `PromptEmbedCache` LRU across batch seeds, 2-stage **Turbo-HD** Lanczos+unsharp finishing upscale, optional `torchao` FP8 weight-only quantization on ≤16 GB VRAM, and `sd-cli --diffusion-fa --flow-shift`.
 
 ## Testing & Gaming GPU Benchmark
 
