@@ -53,6 +53,11 @@ class StudioDB:
         except sqlite3.OperationalError:
             self._conn.execute("PRAGMA journal_mode = DELETE;")
         self._conn.execute("PRAGMA busy_timeout = 5000;")
+        try:
+            self._conn.execute("PRAGMA synchronous = NORMAL;")
+            self._conn.execute("PRAGMA temp_store = MEMORY;")
+        except sqlite3.OperationalError:
+            pass
         self.journal_mode = self._conn.execute("PRAGMA journal_mode;").fetchone()[0]
         self._init_schema()
         self._migrate_schema()
@@ -327,6 +332,13 @@ class StudioDB:
                     kept INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL
                 );
+
+                CREATE INDEX IF NOT EXISTS idx_shots_project ON shots(project_id, sort_order);
+                CREATE INDEX IF NOT EXISTS idx_takes_project ON takes(project_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_takes_shot ON takes(shot_id);
+                CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state);
+                CREATE INDEX IF NOT EXISTS idx_creator_cal_profile ON creator_calendar(profile_id, day_num);
+                CREATE INDEX IF NOT EXISTS idx_drama_beats_ep ON drama_beats(episode_id, sort_order);
                 """
             )
 

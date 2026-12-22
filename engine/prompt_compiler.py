@@ -13,6 +13,16 @@ from urllib import request as urlrequest
 
 _AT_TAG_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_-]{0,31})")
 
+MODEL_SAMPLING_DEFAULTS: dict[str, dict[str, Any]] = {
+    "minimax-h3": {"recommended_steps": 16, "recommended_cfg": 4.0, "recommended_fps": 24},
+    "ltx": {"recommended_steps": 8, "recommended_cfg": 3.0, "recommended_fps": 24},
+    "wan": {"recommended_steps": 16, "recommended_cfg": 5.0, "recommended_fps": 16},
+    "flux-schnell": {"recommended_steps": 4, "recommended_cfg": 1.0, "recommended_fps": 1},
+    "flux": {"recommended_steps": 16, "recommended_cfg": 3.5, "recommended_fps": 1},
+    "z-image": {"recommended_steps": 6, "recommended_cfg": 1.5, "recommended_fps": 1},
+    "sdxl": {"recommended_steps": 20, "recommended_cfg": 5.5, "recommended_fps": 1},
+}
+
 
 def extract_at_tags(text: str) -> list[str]:
     """Return unique `@tag` names in first-seen order (excluding @speaks)."""
@@ -104,11 +114,22 @@ def compile_model_prompt(
         raise ValueError("Story or prompt text is required")
 
     family = _infer_family(model, task)
+    model_low = (model or "").lower()
+    sampling_key = "flux-schnell" if (family == "flux" and "schnell" in model_low) else family
+    sampling = dict(MODEL_SAMPLING_DEFAULTS.get(sampling_key, MODEL_SAMPLING_DEFAULTS["ltx"]))
     tags = extract_at_tags(clean_story)
     refs_in = references or {}
+    refs_lower = {str(k).lower(): str(v).strip() for k, v in refs_in.items() if str(v).strip()}
     for k in refs_in.keys():
         if k.lower() not in {t.lower() for t in tags}:
             tags.append(k)
+
+    def _expand_tags_inline(text: str) -> str:
+        def _repl(match: re.Match[str]) -> str:
+            t = match.group(1)
+            traits = refs_lower.get(t.lower())
+            return f"{t} ({traits})" if traits else t
+        return re.sub(r"@([A-Za-z][A-Za-z0-9_-]*)", _repl, text)
 
     bindings: dict[str, str] = {}
     for idx, tag in enumerate(tags, start=1):
@@ -163,7 +184,7 @@ def compile_model_prompt(
     elif family == "ltx":
         # Flowing present-tense cinematic paragraph (camera -> motion -> light/texture -> audio)
         parts = [clean_cam.capitalize() + "."]
-        body = re.sub(r"@([A-Za-z][A-Za-z0-9_-]*)", r"\1", clean_story)
+        body = _expand_tags_inline(clean_story)
         parts.append(body.rstrip(".") + ".")
         parts.append(f"Illuminated by {clean_light}, natural skin and material texture.")
         if clean_style:
@@ -178,7 +199,7 @@ def compile_model_prompt(
 
     elif family == "wan":
         # Motion-first visual brief (no dialogue tags)
-        body = re.sub(r"@([A-Za-z][A-Za-z0-9_-]*)", r"\1", clean_story)
+        body = _expand_tags_inline(clean_story)
         parts = [
             body.rstrip(".") + ".",
             f"Camera motion: {clean_cam}.",
@@ -193,7 +214,7 @@ def compile_model_prompt(
 
     else:
         # FLUX / Z-Image / SDXL: natural photographic brief, zero tag spam, no logos/lettering
-        body = re.sub(r"@([A-Za-z][A-Za-z0-9_-]*)", r"\1", clean_story)
+        body = _expand_tags_inline(clean_story)
         opt = clean_cam if clean_cam else "35mm candid lens, natural depth of field"
         parts = [body.rstrip(".") + ".", f"Shot on {opt}, {clean_light}."]
         if clean_style:
@@ -209,6 +230,7 @@ def compile_model_prompt(
         "negative_prompt": negative,
         "reference_bindings": bindings,
         "timecodes": timecodes,
+        "sampling": sampling,
         "notes": notes,
     }
 

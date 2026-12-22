@@ -1192,10 +1192,9 @@ a { color: var(--accent); }
 .adv-drawer[open] .adv-summary { border-bottom: 1px solid var(--border); }
 .adv-body { padding: 10px; display: flex; flex-direction: column; gap: 10px; }
 .dock-cta-sticky {
-  position: sticky;
-  bottom: -1px;
-  padding-top: 8px;
-  background: linear-gradient(180deg, transparent 0%, var(--surface) 28%);
+  position: static;
+  padding-top: 6px;
+  background: none;
 }
 
 /* Asset Builder & Short Drama Craft Polish */

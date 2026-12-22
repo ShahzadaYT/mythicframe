@@ -5,6 +5,7 @@ from __future__ import annotations
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
+import gzip
 import json
 import mimetypes
 from pathlib import Path
@@ -127,6 +128,7 @@ class MythicStudio:
             handoff_url=self.config.llm_handoff_url,
         )
         self._jobs: queue.Queue[str | None] = queue.Queue()
+        self._hw_cache: tuple[float, dict[str, Any]] | None = None
         self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
         self._worker = threading.Thread(target=self._run_worker, daemon=True, name="mf-worker")
         self._worker.start()
@@ -137,13 +139,19 @@ class MythicStudio:
         self.db.close()
 
     def health(self) -> dict[str, Any]:
-        hw = probe_hardware()
+        now = time.time()
+        if self._hw_cache is not None and (now - self._hw_cache[0]) < 30.0:
+            hw, backends = self._hw_cache[1]
+        else:
+            hw = probe_hardware()
+            backends = self.registry.list_status()
+            self._hw_cache = (now, (hw, backends))
         return {
             "app": "MythicFrame",
             "version": __version__,
             "gpu_class": hw["gpu_class"],
             "journal_mode": self.db.journal_mode,
-            "backends": self.registry.list_status(),
+            "backends": backends,
             "queue_depth": self._jobs.qsize(),
             "vram": self.vram.status(),
             "pipeline": self.pipeline.status(),
@@ -206,11 +214,24 @@ class MythicStudio:
         llm_endpoint: str | None = None,
         llm_model: str | None = None,
     ) -> dict[str, Any]:
+        auto_refs: dict[str, str] = {}
+        try:
+            for cp in self.db.list_creator_profiles():
+                nm = str(cp.get("name") or "").strip()
+                if not nm:
+                    continue
+                look = cp.get("look") if isinstance(cp.get("look"), dict) else {}
+                desc = ", ".join(str(x).strip() for x in [look.get("hair"), look.get("eyes"), look.get("skin"), look.get("marks")] if x)
+                if desc:
+                    auto_refs[nm] = desc
+        except Exception:
+            pass
         compiled = compile_model_prompt(
             story,
             model=model,
             task=task,
             duration_sec=duration_sec,
+            references=auto_refs,
             dialogue=dialogue,
             audio_cue=audio_cue,
             camera=camera,
@@ -1410,13 +1431,21 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
 
+        def _wants_gzip(self) -> bool:
+            return "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+
         def _send_json(self, code: int, payload: Any) -> None:
             raw = json.dumps(payload).encode("utf-8")
+            use_gz = len(raw) > 1024 and self._wants_gzip()
+            body = gzip.compress(raw, compresslevel=5) if use_gz else raw
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(raw)
+            self.wfile.write(body)
 
         def _read_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))
@@ -1427,13 +1456,29 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             if not path.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
                 return
+            st = path.stat()
+            etag = f'W/"{st.st_mtime_ns}-{st.st_size}"'
+            if (self.headers.get("If-None-Match") or "").strip() == etag:
+                self.send_response(HTTPStatus.NOT_MODIFIED)
+                self.send_header("ETag", etag)
+                self.end_headers()
+                return
             mime, _ = mimetypes.guess_type(str(path))
+            ctype = mime or "application/octet-stream"
             data = path.read_bytes()
+            compressible = ctype.startswith(("text/", "application/javascript", "application/json"))
+            use_gz = compressible and len(data) > 1024 and self._wants_gzip()
+            body = gzip.compress(data, compresslevel=5) if use_gz else data
             self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", mime or "application/octet-stream")
-            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Type", ctype)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(data)
+            self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802
             p = urlparse(self.path).path

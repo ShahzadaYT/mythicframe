@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 import hashlib
 import json
@@ -391,10 +392,23 @@ def scan_models_folder(folder_path: str | Path, *, recursive: bool = True) -> li
             if entry.is_file() and entry.suffix.lower() in (".safetensors", ".gguf"):
                 candidates.append(entry)
 
-    found: list[ModelInfo] = []
-    for entry in candidates:
+    def _safe_inspect(entry: Path) -> ModelInfo | None:
         try:
-            found.append(inspect_model_file(entry))
+            return inspect_model_file(entry)
         except (ValueError, OSError):
-            continue
+            return None
+
+    found: list[ModelInfo] = []
+    if len(candidates) > 4:
+        workers = min(8, os.cpu_count() or 4)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            for info in pool.map(_safe_inspect, candidates):
+                if info is not None:
+                    found.append(info)
+    else:
+        for entry in candidates:
+            info = _safe_inspect(entry)
+            if info is not None:
+                found.append(info)
+    found.sort(key=lambda m: m.path)
     return found

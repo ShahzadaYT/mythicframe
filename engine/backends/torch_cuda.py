@@ -24,10 +24,10 @@ VRAM_PROFILES: dict[str, dict] = {
 }
 
 ACCEL_PROFILES: dict[str, dict] = {
-    "turbo": {"use_sage": True, "use_cache_dit": True, "cache_steps": 6},
-    "fast": {"use_sage": True, "use_cache_dit": True, "cache_steps": 4},
-    "balanced": {"use_sage": True, "use_cache_dit": True, "cache_steps": 2},
-    "quality": {"use_sage": False, "use_cache_dit": False, "cache_steps": 0},
+    "turbo": {"use_sage": True, "use_cache_dit": True, "cache_steps": 6, "cache_threshold": 0.12, "use_tf32": True, "recommended_steps": 4},
+    "fast": {"use_sage": True, "use_cache_dit": True, "cache_steps": 4, "cache_threshold": 0.08, "use_tf32": True, "recommended_steps": 8},
+    "balanced": {"use_sage": True, "use_cache_dit": True, "cache_steps": 2, "cache_threshold": 0.05, "use_tf32": True, "recommended_steps": 12},
+    "quality": {"use_sage": False, "use_cache_dit": False, "cache_steps": 0, "cache_threshold": 0.0, "use_tf32": True, "recommended_steps": 20},
 }
 
 
@@ -240,6 +240,14 @@ class TorchCudaBackend(EngineBackend):
                 if pm is not None and hasattr(pm, "set_pipe_handle"):
                     pm.set_pipe_handle(eff_key, pipe)
 
+            if acfg.get("use_tf32") and not use_directml and torch.cuda.is_available():
+                try:
+                    torch.backends.cuda.matmul.allow_tf32 = True
+                    torch.backends.cudnn.allow_tf32 = True
+                    applied_accel.append("tf32")
+                except Exception:
+                    pass
+
             if acfg["use_sage"] and info["accelerators"]["sageattention"]:
                 sage_patched = _apply_sage_attention(pipe)
                 if sage_patched:
@@ -249,8 +257,17 @@ class TorchCudaBackend(EngineBackend):
                 try:
                     import cache_dit  # type: ignore[import-not-found]
 
-                    cache_dit.enable_cache(pipe, residual_diff_threshold=0.08)
+                    thresh = float(acfg.get("cache_threshold") or 0.08)
+                    cache_dit.enable_cache(pipe, residual_diff_threshold=thresh)
                     applied_accel.append("cache_dit")
+                except Exception:
+                    pass
+
+            import os
+            if os.environ.get("MF_TORCH_COMPILE") == "1" and hasattr(torch, "compile") and hasattr(pipe, "transformer"):
+                try:
+                    pipe.transformer = torch.compile(pipe.transformer, mode="reduce-overhead")
+                    applied_accel.append("torch_compile")
                 except Exception:
                     pass
 
