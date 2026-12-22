@@ -122,7 +122,7 @@ class MythicStudio:
         self.config = config or EngineConfig()
         self.config.ensure_dirs()
         self.db = StudioDB(self.config.db_path)
-        self.registry = BackendRegistry()
+        self.registry = BackendRegistry(providers_file=self.config.data_dir / "api_providers.json")
         self.pipeline = PipelineManager()
         cuda_be = self.registry._by_name.get("torch_cuda")
         if cuda_be is not None and hasattr(cuda_be, "pipeline_manager"):
@@ -1133,22 +1133,28 @@ class MythicStudio:
             return
 
         requested_backend = job.get("backend") or self.config.preferred_backend
-        backend = self.registry.resolve(requested_backend)
+        model_ref_raw = str(shot.get("model_name") or "").strip()
         fallback_reason: str | None = None
-        resolved_stack = resolve_stack_for_request(
-            shot.get("model_name"),
-            self.db.list_models(),
-            self.db.list_model_overrides(),
-        )
-        effective_model_path = resolved_stack.diffusion_path if resolved_stack else shot.get("model_name")
-        if (
-            requested_backend == "auto"
-            and backend.name in ("torch_cuda", "sd_cpp")
-            and not effective_model_path
-        ):
-            orig_backend = backend.name
-            backend = self.registry.resolve("ffmpeg_local")
-            fallback_reason = f"{orig_backend} requires a registered model; fell back to ffmpeg_local"
+        if model_ref_raw.startswith("api:"):
+            backend = self.registry.resolve("remote_api")
+            resolved_stack = None
+            effective_model_path = model_ref_raw
+        else:
+            backend = self.registry.resolve(requested_backend)
+            resolved_stack = resolve_stack_for_request(
+                shot.get("model_name"),
+                self.db.list_models(),
+                self.db.list_model_overrides(),
+            )
+            effective_model_path = resolved_stack.diffusion_path if resolved_stack else shot.get("model_name")
+            if (
+                requested_backend == "auto"
+                and backend.name in ("torch_cuda", "sd_cpp")
+                and not effective_model_path
+            ):
+                orig_backend = backend.name
+                backend = self.registry.resolve("ffmpeg_local")
+                fallback_reason = f"{orig_backend} requires a registered model; fell back to ffmpeg_local"
 
         ok_lic, lic_msg = LicenseGuard.check_engine_plugin(backend.name, backend.license)
         if not ok_lic:
@@ -1331,6 +1337,12 @@ class MythicStudio:
             return {"job_id": job["id"], "state": job["state"], "shot_id": job["shot_id"]}
         if name == "validate_model_stack":
             return self.validate_model_override(str(args["model_id"]), dict(args.get("override") or {}))
+        if name == "list_cloud_providers":
+            remote_be = self.registry._by_name["remote_api"]
+            return {
+                "providers": remote_be.store.list_public(),
+                "models": remote_be.store.list_configured_models(),
+            }
         if name == "review_take":
             take = self.db.review_take(str(args["take_id"]), str(args["status"]), str(args.get("note", "")))
             if not take:
@@ -1645,6 +1657,16 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             if p == "/api/health":
                 self._send_json(200, studio.health())
                 return
+            if p == "/api/providers":
+                remote_be = studio.registry._by_name["remote_api"]
+                self._send_json(
+                    200,
+                    {
+                        "providers": remote_be.store.list_public(),
+                        "models": remote_be.store.list_configured_models(),
+                    },
+                )
+                return
             if p == "/api/templates":
                 self._send_json(200, {"templates": list_templates()})
                 return
@@ -1781,6 +1803,24 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
         def do_DELETE(self) -> None:  # noqa: N802
             p = urlparse(self.path).path
+            if p.startswith("/api/providers/"):
+                pid = p.split("/")[3]
+                remote_be = studio.registry._by_name["remote_api"]
+                try:
+                    pub = remote_be.store.clear_provider(pid)
+                except KeyError:
+                    self._send_json(404, {"error": f"Unknown provider: {pid}"})
+                    return
+                studio._hw_cache = None
+                self._send_json(
+                    200,
+                    {
+                        "provider": pub,
+                        "providers": remote_be.store.list_public(),
+                        "models": remote_be.store.list_configured_models(),
+                    },
+                )
+                return
             if p.startswith("/api/bible/"):
                 eid = p.split("/")[3]
                 deleted = studio.db.delete_bible_entry(eid)
@@ -1944,6 +1984,41 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         vocoder_path=body.get("vocoder_path"),
                     )
                     self._send_json(200, res)
+                    return
+
+                if p.startswith("/api/providers/") and p.endswith("/test"):
+                    pid = p.split("/")[3]
+                    remote_be = studio.registry._by_name["remote_api"]
+                    try:
+                        res = remote_be.test_provider(pid)
+                    except KeyError:
+                        self._send_json(404, {"error": f"Unknown provider: {pid}"})
+                        return
+                    self._send_json(200, res)
+                    return
+
+                if p.startswith("/api/providers/"):
+                    pid = p.split("/")[3]
+                    remote_be = studio.registry._by_name["remote_api"]
+                    try:
+                        pub = remote_be.store.save_provider(
+                            pid,
+                            api_key=body.get("api_key") if "api_key" in body else None,
+                            base_url=body.get("base_url") if "base_url" in body else None,
+                            enabled=bool(body.get("enabled", True)),
+                        )
+                    except KeyError:
+                        self._send_json(404, {"error": f"Unknown provider: {pid}"})
+                        return
+                    studio._hw_cache = None
+                    self._send_json(
+                        200,
+                        {
+                            "provider": pub,
+                            "providers": remote_be.store.list_public(),
+                            "models": remote_be.store.list_configured_models(),
+                        },
+                    )
                     return
 
                 if p == "/api/drama/series":

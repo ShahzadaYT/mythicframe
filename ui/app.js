@@ -345,7 +345,7 @@ document.addEventListener("keydown", (e) => {
     document.getElementById("shortcuts-modal").classList.toggle("hidden");
     return;
   }
-  const views = ["quick", "photo", "drama", "creator", "assets", "bible", "drop", "agents"];
+  const views = ["quick", "photo", "drama", "creator", "assets", "bible", "drop", "cloud", "agents"];
   const idx = Number(e.key) - 1;
   if (idx >= 0 && idx < views.length && e.key.length === 1) {
     switchView(views[idx]);
@@ -2286,10 +2286,177 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   initCharacterSwap();
   initPipelineUI();
+  initCloudProviders();
   initShortDrama();
   initPromptOptimizer();
   initCreatorStudio();
 });
+
+// --- Opt-In Cloud APIs & LAN GPU Providers ---
+async function refreshCloudProviders() {
+  const listEl = document.getElementById("cloud-providers-list");
+  const tbody = document.getElementById("cloud-models-body");
+  if (!listEl || !tbody) return;
+  try {
+    const data = await api("/api/providers");
+    const providers = data.providers || [];
+    const models = data.models || [];
+
+    listEl.innerHTML = "";
+    for (const p of providers) {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.style.cssText = "display:flex;flex-direction:column;gap:8px";
+
+      const head = document.createElement("div");
+      head.className = "row-between";
+      head.innerHTML = `<strong>${p.name}</strong><span class="badge-status ${p.configured ? "status-done" : ""}">${p.configured ? "Configured" : "Optional"}</span>`;
+      card.appendChild(head);
+
+      const desc = document.createElement("div");
+      desc.className = "muted tiny";
+      desc.textContent = p.description || "";
+      card.appendChild(desc);
+
+      const keyInp = document.createElement("input");
+      keyInp.type = "password";
+      keyInp.placeholder = p.key_masked
+        ? `Saved (${p.key_masked}) — paste new key to replace`
+        : p.requires_key
+          ? `API Key (or env ${p.env_var})`
+          : "Optional Bearer token (usually blank for LAN)";
+      card.appendChild(keyInp);
+
+      const urlInp = document.createElement("input");
+      urlInp.type = "text";
+      urlInp.value = p.base_url || "";
+      urlInp.placeholder = p.requires_url ? "http://192.168.1.50:4200" : p.default_base_url || "Base URL";
+      card.appendChild(urlInp);
+
+      const actions = document.createElement("div");
+      actions.className = "row-gap";
+      actions.style.marginTop = "4px";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn-primary btn-sm";
+      saveBtn.textContent = "Save";
+      saveBtn.onclick = async () => {
+        saveBtn.disabled = true;
+        try {
+          await api(`/api/providers/${p.id}`, {
+            method: "POST",
+            body: JSON.stringify({
+              api_key: keyInp.value.trim() || undefined,
+              base_url: urlInp.value.trim(),
+              enabled: true,
+            }),
+          });
+          keyInp.value = "";
+          showToast(`Saved ${p.name}`, "ok");
+          await refreshCloudProviders();
+          await refreshHealth();
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          saveBtn.disabled = false;
+        }
+      };
+
+      const testBtn = document.createElement("button");
+      testBtn.type = "button";
+      testBtn.className = "btn-secondary btn-sm";
+      testBtn.textContent = "Test";
+      testBtn.onclick = async () => {
+        testBtn.disabled = true;
+        try {
+          const res = await api(`/api/providers/${p.id}/test`, { method: "POST", body: "{}" });
+          showToast(res.message || (res.ok ? "OK" : "Failed"), res.ok ? "ok" : "error");
+        } catch (err) {
+          showToast(err.message, "error");
+        } finally {
+          testBtn.disabled = false;
+        }
+      };
+
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "btn-secondary btn-sm";
+      clearBtn.textContent = "Clear";
+      clearBtn.onclick = async () => {
+        try {
+          await api(`/api/providers/${p.id}`, { method: "DELETE" });
+          showToast(`Cleared ${p.name}`, "ok");
+          await refreshCloudProviders();
+          await refreshHealth();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
+      };
+
+      actions.appendChild(saveBtn);
+      actions.appendChild(testBtn);
+      actions.appendChild(clearBtn);
+      card.appendChild(actions);
+      listEl.appendChild(card);
+    }
+
+    tbody.innerHTML = "";
+    if (!models.length) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td colspan="4" class="muted tiny">No cloud or LAN providers configured yet — MythicFrame runs 100% locally.</td>`;
+      tbody.appendChild(tr);
+    } else {
+      for (const m of models) {
+        const tr = document.createElement("tr");
+        tr.innerHTML =
+          `<td><strong>${m.name}</strong><div class="muted tiny mono">${m.id}</div></td>` +
+          `<td class="tiny">${m.provider_name}</td>` +
+          `<td><span class="badge-status">${m.kind}</span></td>` +
+          `<td style="text-align:right"><button type="button" class="btn-secondary btn-sm cloud-use-btn">Use in Studio</button></td>`;
+        tr.querySelector(".cloud-use-btn").onclick = () => {
+          const targetView = m.kind === "photo" ? "photo" : "quick";
+          const selId = m.kind === "photo" ? "photo-model" : "video-model";
+          switchView(targetView);
+          const sel = document.getElementById(selId);
+          if (sel) sel.value = m.id;
+          showToast(`Selected ${m.name}`, "ok");
+        };
+        tbody.appendChild(tr);
+      }
+    }
+
+    // Sync opt-in cloud models AFTER local models in Video/Photo Studio dropdowns.
+    for (const [selId, kind] of [
+      ["video-model", "video"],
+      ["photo-model", "photo"],
+    ]) {
+      const sel = document.getElementById(selId);
+      if (!sel) continue;
+      const oldGroup = sel.querySelector('optgroup[data-cloud-models="1"]');
+      if (oldGroup) oldGroup.remove();
+      const matching = models.filter((m) => m.kind === kind);
+      if (matching.length) {
+        const og = document.createElement("optgroup");
+        og.label = "Cloud API Models (Opt-In)";
+        og.dataset.cloudModels = "1";
+        for (const m of matching) {
+          const opt = document.createElement("option");
+          opt.value = m.id;
+          opt.textContent = m.name;
+          og.appendChild(opt);
+        }
+        sel.appendChild(og);
+      }
+    }
+  } catch {
+    // ignore transient load failures
+  }
+}
+
+function initCloudProviders() {
+  refreshCloudProviders();
+}
 
 // --- Unified Model Pipeline & Component Stacks ---
 async function refreshPipeline() {

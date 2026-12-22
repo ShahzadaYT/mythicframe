@@ -35,7 +35,7 @@ class TestAICreatorStudio(unittest.TestCase):
         self.assertEqual(cal[29]["day_num"], 30)
 
     def test_rest_and_mcp_instagram_pack_and_zip_export(self) -> None:
-        self.assertEqual(len(TOOLS), 40)
+        self.assertEqual(len(TOOLS), 41)
         self.assertIn("generate_instagram_pack", {t["name"] for t in TOOLS})
 
         with tempfile.TemporaryDirectory() as tmp:

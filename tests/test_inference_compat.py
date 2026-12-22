@@ -120,7 +120,7 @@ class TestInferenceCompatibility(unittest.TestCase):
             self.assertIs(pipe.vae, orig_vae)
 
     def test_mcp_validate_model_stack_tool(self) -> None:
-        self.assertEqual(len(TOOLS), 40)
+        self.assertEqual(len(TOOLS), 41)
         with tempfile.TemporaryDirectory() as tmp:
             cfg = EngineConfig(data_dir=Path(tmp) / "data")
             studio = MythicStudio(cfg)

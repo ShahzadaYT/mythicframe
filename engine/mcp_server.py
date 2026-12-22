@@ -397,6 +397,11 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "list_cloud_providers",
+        "description": "List opt-in cloud API and LAN GPU providers (masked keys only) and their unlocked models.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
         "name": "create_drama_episode",
         "description": "Plan a 9:16 vertical Short Drama episode with Shot/Reverse-Shot beats from a script.",
         "inputSchema": {

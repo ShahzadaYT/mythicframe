@@ -25,7 +25,7 @@
         <span class="live-dot" id="backend-dot"></span>
         <span id="backend-label">backend: …</span>
       </span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 40 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 41 tools</button>
       <button class="status-pill clickable" id="shortcuts-open-btn" type="button" title="Keyboard shortcuts (?)">?</button>
     </div>
 
@@ -79,6 +79,10 @@
         <button class="nav-btn" data-view="drop" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           <span>Drop &amp; Models</span>
+        </button>
+        <button class="nav-btn" data-view="cloud" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
+          <span>Cloud APIs</span>
         </button>
         <button class="nav-btn" data-view="agents" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
@@ -1407,6 +1411,37 @@
         </div>
       </section>
 
+      <!-- View: Cloud APIs (Opt-In Providers & LAN GPU) -->
+      <section class="view hidden" id="view-cloud">
+        <div class="page-head">
+          <div>
+            <h1>Cloud APIs &amp; LAN GPU</h1>
+            <p class="subtitle">Strictly opt-in cloud providers &amp; LAN offload. Keys stay local in <code>.mythicframe/api_providers.json</code> (gitignored).</p>
+          </div>
+          <span class="badge-status status-done">Local Models Always 1st</span>
+        </div>
+
+        <div id="cloud-providers-list" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:12px;margin-bottom:16px"></div>
+
+        <div class="card">
+          <div class="row-between" style="margin-bottom:8px">
+            <h3 style="margin:0">Unlocked Cloud &amp; LAN Models</h3>
+            <span class="muted tiny">Appended after local models in Video &amp; Photo Studio</span>
+          </div>
+          <table class="studio-table" id="cloud-models-table">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th style="width:150px">Provider</th>
+                <th style="width:76px">Type</th>
+                <th style="width:120px;text-align:right">Action</th>
+              </tr>
+            </thead>
+            <tbody id="cloud-models-body"></tbody>
+          </table>
+        </div>
+      </section>
+
       <!-- View 6: Agents / MCP -->
       <section class="view hidden" id="view-agents">
         <div class="page-head">
@@ -1474,7 +1509,7 @@
         </button>
       </div>
       <div class="shortcut-list">
-        <div class="item-row"><span>Switch workspace tab</span><span class="mono shortcut-hint">1 – 8</span></div>
+        <div class="item-row"><span>Switch workspace tab</span><span class="mono shortcut-hint">1 – 9</span></div>
         <div class="item-row"><span>Generate photo / video</span><span class="mono shortcut-hint">Ctrl + Enter</span></div>
         <div class="item-row"><span>Toggle shortcuts overlay</span><span class="mono shortcut-hint">?</span></div>
         <div class="item-row"><span>Close modal / lightbox</span><span class="mono shortcut-hint">Escape</span></div>
