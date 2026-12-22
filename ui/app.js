@@ -2287,10 +2287,305 @@ document.addEventListener("DOMContentLoaded", () => {
   initCharacterSwap();
   initPipelineUI();
   initCloudProviders();
+  initPlaybooks();
   initShortDrama();
   initPromptOptimizer();
   initCreatorStudio();
 });
+
+// --- Studio Playbooks (Interactive Local Learning & Recipe Hub) ---
+const PB_STORAGE_KEY = "mf_playbooks_done_v1";
+
+const PB_COMPARISONS = {
+  video: {
+    beforeTitle: "Raw 1-line idea",
+    beforeText: "girl walking in rainy neon alley at night",
+    afterTitle: "MythicFrame Compiled (LTX 2.5)",
+    afterMeta: "8 steps · FlowMatch Euler · CFG 3.0",
+    afterText: "Tracking 35mm medium shot moving beside a lone traveler in a rain-slicked Tokyo alley at night, amber lantern reflections rippling across wet asphalt, soft volumetric mist, natural coat fabric physics, subtle handheld micro-shake, shallow depth of field.",
+    strip: [
+      ["Camera Grammar", "Adds focal length, tracking move, and framing automatically."],
+      ["Optimal Steps", "Auto-sets 8 steps for LTX 2.5 instead of slow 20+ defaults."],
+      ["Physics & Light", "Describes reflections, mist, and cloth motion cleanly."],
+    ],
+    targetView: "quick",
+    targetPromptId: "quick-prompt-input",
+    targetModelId: "video-model",
+    targetModel: "ltx-2.5",
+  },
+  characters: {
+    beforeTitle: "Unstructured character note",
+    beforeText: "cyberpunk courier girl teal jacket silver hair",
+    afterTitle: "7-View Reference Sheet Blueprint",
+    afterMeta: "Auto panel grid · Identity locked",
+    afterText: "Portrait + Left Portrait + Front + Left Side + Back + Hands + Footwear sheet of a cyberpunk courier in cropped teal jacket, silver bob hair, combat boots, neutral studio grey seamless backdrop, consistent lighting across angles, explicitly clothed, no logos and no lettering.",
+    strip: [
+      ["Consistent Angles", "7 distinct orthographic silhouettes ready for Video & LoRA."],
+      ["Clean Outputs", "Appends 'no logos and no lettering' to avoid garbled text."],
+      ["Story Bible Ready", "Lock directly into your Film Studio cast for continuity."],
+    ],
+    targetView: "assets",
+    targetPromptId: null,
+    targetModelId: null,
+    targetModel: null,
+  },
+  drama: {
+    beforeTitle: "Plain dialogue scene",
+    beforeText: "Maya confronts Leo about the missing ledger in the rain.",
+    afterTitle: "9:16 Vertical Thriller Plan (5 Beats)",
+    afterMeta: "Hook → Shot/Reverse → Cliffhanger + .SRT",
+    afterText: "[B1 HOOK 2s] Tight close-up rain on glass, Maya turns sharply.\n[B2 LINE 3s] Maya: \"You knew the vault was empty.\"\n[B3 REVERSE 3s] Leo glances at the wet keycard.\n[B4 ESCALATE 2s] Distant siren cuts through alley.\n[B5 CLIFFHANGER 2s] Cut to black on the ledger seal.",
+    strip: [
+      ["Safe-Zone Framing", "Built for 9:16 Reels/Shorts with caption margin guides."],
+      ["Paced Beat Timing", "Splits scripts into shot/reverse-shot dialogue beats."],
+      ["Export Bundle", "One-click vertical MP4 + .SRT captions + FCPXML."],
+    ],
+    targetView: "drama",
+    targetPromptId: null,
+    targetModelId: null,
+    targetModel: null,
+  },
+  product: {
+    beforeTitle: "Generic product prompt",
+    beforeText: "espresso machine on kitchen counter",
+    afterTitle: "Editorial Still (FLUX / Z-Image)",
+    afterMeta: "4–6 steps · Clean studio lighting",
+    afterText: "Minimalist matte-black espresso machine on honed travertine counter, soft morning window sidelight, delicate curl of steam rising from ceramic cup, brushed steel reflections, architectural shallow depth of field, zero brand logos and no lettering.",
+    strip: [
+      ["Instant Keyframes", "Z-Image (6 steps) and FLUX Schnell (4 steps) iterate fast."],
+      ["Zero Artifacts", "Suppresses random melted labels and fake watermarks."],
+      ["Animate in 1 Click", "Send any still straight into Video Studio (i2v)."],
+    ],
+    targetView: "photo",
+    targetPromptId: "photo-prompt-input",
+    targetModelId: "photo-model",
+    targetModel: "z-image-turbo",
+  },
+};
+
+const PB_LABS = [
+  { id: "lab1", label: "Render first clip in Video Studio", view: "quick" },
+  { id: "lab2", label: "Optimize a prompt (auto-sets steps)", view: "quick" },
+  { id: "lab3", label: "Generate a Photo Studio keyframe", view: "photo" },
+  { id: "lab4", label: "Build a Character Sheet", view: "assets" },
+  { id: "lab5", label: "Check Module Guard in Drop & Models", view: "drop" },
+  { id: "lab6", label: "Plan a 30-day AI Creator calendar", view: "creator" },
+];
+
+const PB_RECIPES = [
+  {
+    title: "Cinematic Rain Alley",
+    tag: "Video · LTX 2.5 · 8 steps",
+    grad: "linear-gradient(135deg, #1b2838 0%, #3a2b18 100%)",
+    desc: "Moody wet-asphalt tracking shot with lantern reflections and mist.",
+    view: "quick",
+    model: "ltx-2.5",
+    prompt: "Tracking 35mm medium shot in a rain-slicked alley at night, amber lantern reflections on wet asphalt, gentle mist, natural coat motion, cinematic contrast.",
+  },
+  {
+    title: "7-View Character Sheet",
+    tag: "Asset Builder · Sheet",
+    grad: "linear-gradient(135deg, #1a2e2e 0%, #1d2233 100%)",
+    desc: "Lock face, angles, hands, and footwear before animating scenes.",
+    view: "assets",
+    model: null,
+    prompt: null,
+  },
+  {
+    title: "9:16 Vertical Thriller",
+    tag: "Short Drama · 5 Beats",
+    grad: "linear-gradient(135deg, #2d1b2e 0%, #181a24 100%)",
+    desc: "Hook, shot/reverse-shot dialogue, cliffhanger, and safe-zone .SRT.",
+    view: "drama",
+    model: null,
+    prompt: null,
+  },
+  {
+    title: "Golden Hour IG Creator",
+    tag: "AI Creator · 30-Day Plan",
+    grad: "linear-gradient(135deg, #3a2915 0%, #241b2c 100%)",
+    desc: "Realistic persona dossier, multi-shot carousel pack, and CSV export.",
+    view: "creator",
+    model: null,
+    prompt: null,
+  },
+  {
+    title: "Editorial Product Still",
+    tag: "Photo · Z-Image · 6 steps",
+    grad: "linear-gradient(135deg, #26231d 0%, #171a20 100%)",
+    desc: "Travertine counter, morning window light, steam curl, zero logos.",
+    view: "photo",
+    model: "z-image-turbo",
+    prompt: "Minimalist matte-black espresso machine on honed travertine counter, soft morning window sidelight, rising steam from ceramic cup, no logos and no lettering.",
+  },
+  {
+    title: "Mix-and-Match Model Lab",
+    tag: "Drop & Models · Safe Guard",
+    grad: "linear-gradient(135deg, #1b2432 0%, #182b24 100%)",
+    desc: "Pair Diffusion, VAE, Text, Audio & Vision encoders without crashes.",
+    view: "drop",
+    model: null,
+    prompt: null,
+  },
+];
+
+function _loadPbDone() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PB_STORAGE_KEY) || "[]");
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function _savePbDone(doneSet) {
+  try {
+    localStorage.setItem(PB_STORAGE_KEY, JSON.stringify([...doneSet]));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function _launchPlaybookRecipe(recipe) {
+  switchView(recipe.view);
+  if (recipe.model) {
+    const selId = recipe.view === "photo" ? "photo-model" : "video-model";
+    const sel = document.getElementById(selId);
+    if (sel) {
+      sel.value = recipe.model;
+      sel.dispatchEvent(new Event("change"));
+    }
+  }
+  if (recipe.prompt) {
+    const inpId = recipe.view === "photo" ? "photo-prompt-input" : "quick-prompt-input";
+    const cntId = recipe.view === "photo" ? "photo-char-count" : "prompt-char-count";
+    const inp = document.getElementById(inpId);
+    if (inp) {
+      inp.value = recipe.prompt;
+      const cnt = document.getElementById(cntId);
+      if (cnt) cnt.textContent = `${recipe.prompt.length} chars`;
+    }
+  }
+  showToast(`Loaded "${recipe.title}"`, "ok");
+}
+
+function initPlaybooks() {
+  const beforeEl = document.getElementById("pb-before-card");
+  const afterEl = document.getElementById("pb-after-card");
+  const stripEl = document.getElementById("pb-compare-strip");
+  const checklistEl = document.getElementById("pb-checklist");
+  const recipesEl = document.getElementById("pb-recipes-grid");
+  if (!beforeEl || !afterEl || !checklistEl || !recipesEl) return;
+
+  const renderCompare = (key) => {
+    const c = PB_COMPARISONS[key] || PB_COMPARISONS.video;
+    beforeEl.innerHTML =
+      `<div class="row-between"><span class="badge-status">Before</span><span class="muted tiny">${c.beforeTitle}</span></div>` +
+      `<div class="pb-code mono" style="color:#a1a1aa">${c.beforeText}</div>`;
+    afterEl.innerHTML =
+      `<div class="row-between"><span class="badge-status status-done">After · MythicFrame</span><span class="tiny mono" style="color:var(--accent,#e5a93c)">${c.afterMeta}</span></div>` +
+      `<div class="pb-code">${c.afterText}</div>` +
+      `<div class="row-between" style="margin-top:auto"><span class="tiny muted">${c.afterTitle}</span><button type="button" class="btn-primary btn-sm" id="pb-try-cmp-btn">Try in Studio →</button></div>`;
+    const tryBtn = document.getElementById("pb-try-cmp-btn");
+    if (tryBtn) {
+      tryBtn.onclick = () =>
+        _launchPlaybookRecipe({
+          title: c.afterTitle,
+          view: c.targetView,
+          model: c.targetModel,
+          prompt: c.targetPromptId ? c.beforeText : null,
+        });
+    }
+    if (stripEl) {
+      stripEl.innerHTML = c.strip
+        .map(([t, d]) => `<div class="pb-strip-item"><strong class="tiny" style="color:var(--accent,#e5a93c)">${t}</strong><div class="muted tiny" style="margin-top:2px">${d}</div></div>`)
+        .join("");
+    }
+  };
+
+  document.querySelectorAll("#pb-compare-tabs .seg").forEach((btn) => {
+    btn.onclick = () => {
+      document.querySelectorAll("#pb-compare-tabs .seg").forEach((b) => b.classList.toggle("active", b === btn));
+      renderCompare(btn.dataset.pbc);
+    };
+  });
+  renderCompare("video");
+
+  const doneSet = _loadPbDone();
+  const updateProgressUI = () => {
+    const count = doneSet.size;
+    const pill = document.getElementById("pb-progress-pill");
+    const badge = document.getElementById("pb-path-badge");
+    if (pill) pill.textContent = `${count} / ${PB_LABS.length} Labs Done`;
+    if (badge) badge.textContent = count >= PB_LABS.length ? "All Complete ✓" : `Step ${count + 1} of ${PB_LABS.length}`;
+  };
+
+  checklistEl.innerHTML = "";
+  for (const lab of PB_LABS) {
+    const row = document.createElement("div");
+    row.className = "pb-check-row";
+    const lbl = document.createElement("label");
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = doneSet.has(lab.id);
+    cb.onchange = () => {
+      if (cb.checked) doneSet.add(lab.id);
+      else doneSet.delete(lab.id);
+      _savePbDone(doneSet);
+      updateProgressUI();
+    };
+    const txt = document.createElement("span");
+    txt.textContent = lab.label;
+    lbl.appendChild(cb);
+    lbl.appendChild(txt);
+    const go = document.createElement("button");
+    go.type = "button";
+    go.className = "btn-link";
+    go.style.fontSize = "11px";
+    go.textContent = "Go →";
+    go.onclick = () => switchView(lab.view);
+    row.appendChild(lbl);
+    row.appendChild(go);
+    checklistEl.appendChild(row);
+  }
+  updateProgressUI();
+
+  recipesEl.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const r of PB_RECIPES) {
+    const card = document.createElement("div");
+    card.className = "pb-recipe-card";
+    card.innerHTML =
+      `<div class="pb-recipe-thumb" style="background:${r.grad}"><span>${r.tag}</span></div>` +
+      `<strong style="font-size:13.5px">${r.title}</strong>` +
+      `<div class="muted tiny">${r.desc}</div>`;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn-secondary btn-sm";
+    btn.style.marginTop = "auto";
+    btn.textContent = "Run in Studio →";
+    btn.onclick = () => _launchPlaybookRecipe(r);
+    card.appendChild(btn);
+    frag.appendChild(card);
+  }
+  recipesEl.appendChild(frag);
+
+  document.getElementById("pb-start-lab-btn")?.addEventListener("click", () => _launchPlaybookRecipe(PB_RECIPES[0]));
+  document.getElementById("pb-next-lab-btn")?.addEventListener("click", () => {
+    const next = PB_LABS.find((l) => !doneSet.has(l.id)) || PB_LABS[0];
+    switchView(next.view);
+  });
+  document.getElementById("pb-jump-recipes-btn")?.addEventListener("click", () => {
+    recipesEl.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+  document.getElementById("pb-copy-mcp-btn")?.addEventListener("click", () => {
+    navigator.clipboard?.writeText("http://127.0.0.1:4200/mcp").catch(() => {});
+    showToast("Copied MCP endpoint URL", "ok");
+  });
+  document.querySelectorAll("[data-pb-goto]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.pbGoto));
+  });
+}
 
 // --- Opt-In Cloud APIs & LAN GPU Providers ---
 async function refreshCloudProviders() {

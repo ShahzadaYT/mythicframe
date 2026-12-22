@@ -70,6 +70,10 @@
           <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20"/><path d="M8 4v4"/><path d="M16 4v4"/></svg>
           <span>Film Studio</span>
         </button>
+        <button class="nav-btn" data-view="playbooks" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          <span>Playbooks</span>
+        </button>
       </div>
 
       <div class="rail-divider"></div>
@@ -1101,6 +1105,137 @@
             <button type="button" class="seg" data-week="4">W4 Growth</button>
           </div>
           <div id="creator-calendar-grid" class="calendar-grid"></div>
+        </div>
+      </section>
+
+      <!-- View: Studio Playbooks (Interactive Local Learning & Recipe Hub) -->
+      <section class="view hidden" id="view-playbooks">
+        <div class="pb-stack">
+          <!-- Hero Banner -->
+          <div class="pb-hero">
+            <span class="pb-eyebrow">Studio Playbooks · 100% Local &amp; Interactive</span>
+            <h1>MASTER LOCAL AI FILMMAKING.</h1>
+            <p class="pb-hero-sub">6 hands-on local labs. Zero cloud credits required. Every recipe opens directly inside MythicFrame ready to render.</p>
+            <div class="pb-cta-row">
+              <button type="button" id="pb-start-lab-btn" class="btn-primary">Launch First Lab →</button>
+              <button type="button" id="pb-jump-recipes-btn" class="btn-secondary">Browse 6 Recipes</button>
+              <span id="pb-progress-pill" class="badge-status status-done">0 / 6 Labs Done</span>
+            </div>
+            <div class="pb-benefit-row">
+              <span class="pb-benefit-pill">Local GPU 1st · Zero Subscriptions</span>
+              <span class="pb-benefit-pill">Auto-Compiled Model Prompts</span>
+              <span class="pb-benefit-pill">Crash-Proof Module Guards</span>
+            </div>
+          </div>
+
+          <!-- Interactive Before / After Comparison -->
+          <div>
+            <div class="pb-section-head">
+              <h2>See What MythicFrame Compiles.</h2>
+              <div class="segmented pb-compare-tabs" id="pb-compare-tabs">
+                <button type="button" class="seg active" data-pbc="video">Video</button>
+                <button type="button" class="seg" data-pbc="characters">Characters</button>
+                <button type="button" class="seg" data-pbc="drama">Short Drama</button>
+                <button type="button" class="seg" data-pbc="product">Product</button>
+              </div>
+            </div>
+            <div class="pb-compare-grid">
+              <div class="pb-cmp-card" id="pb-before-card"></div>
+              <div class="pb-cmp-card pb-after" id="pb-after-card"></div>
+            </div>
+            <div class="pb-compare-strip" id="pb-compare-strip"></div>
+          </div>
+
+          <!-- 3x2 Interactive Curriculum Bento Grid -->
+          <div>
+            <div class="pb-section-head">
+              <h2>Your Local Production Stack.</h2>
+              <span class="muted tiny">Everything runs in one self-contained app</span>
+            </div>
+            <div class="pb-bento">
+              <!-- Card 1: 6-Lab Progress Path -->
+              <div class="pb-bento-card">
+                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">6-Lab Path</strong><span class="badge-status" id="pb-path-badge">Step 1 of 6</span></div>
+                <svg viewBox="0 0 260 66" style="width:100%;height:66px" aria-hidden="true">
+                  <path d="M 14 48 C 60 12, 100 58, 146 28 C 185 4, 215 44, 246 18" fill="none" stroke="rgba(229,169,60,0.28)" stroke-width="2" stroke-dasharray="4 4"/>
+                  <path id="pb-path-active" d="M 14 48 C 60 12, 100 58, 146 28" fill="none" stroke="#e5a93c" stroke-width="2.5" stroke-linecap="round"/>
+                  <circle cx="14" cy="48" r="5" fill="#e5a93c"/>
+                  <circle cx="66" cy="30" r="4" fill="#27272a" stroke="#e5a93c" stroke-width="1.5"/>
+                  <circle cx="116" cy="42" r="4" fill="#27272a" stroke="#52525b" stroke-width="1.5"/>
+                  <circle cx="164" cy="22" r="4" fill="#27272a" stroke="#52525b" stroke-width="1.5"/>
+                  <circle cx="206" cy="30" r="4" fill="#27272a" stroke="#52525b" stroke-width="1.5"/>
+                  <circle cx="246" cy="18" r="5" fill="#27272a" stroke="#52525b" stroke-width="1.5"/>
+                </svg>
+                <div class="muted tiny">Progress automatically saves locally as you check off each lab below.</div>
+                <button type="button" class="btn-primary btn-sm" id="pb-next-lab-btn" style="margin-top:auto">Start Next Lab →</button>
+              </div>
+
+              <!-- Card 2: Interactive Hands-On Checklist -->
+              <div class="pb-bento-card">
+                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Hands-On Labs</strong><span class="muted tiny">Saved locally</span></div>
+                <div id="pb-checklist" style="display:flex;flex-direction:column;gap:5px"></div>
+              </div>
+
+              <!-- Card 3: Local Model Cheat Sheet -->
+              <div class="pb-bento-card">
+                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Model Cheat Sheet</strong><span class="muted tiny mono">Steps · VRAM</span></div>
+                <table class="studio-table" style="font-size:11.5px">
+                  <tbody>
+                    <tr><td><strong>LTX 2.5</strong></td><td class="mono muted" style="text-align:right">8 steps · 10 GB</td></tr>
+                    <tr><td><strong>Wan 2.2</strong></td><td class="mono muted" style="text-align:right">16 steps · 12 GB</td></tr>
+                    <tr><td><strong>MiniMax H3</strong></td><td class="mono muted" style="text-align:right">16 steps · 16 GB</td></tr>
+                    <tr><td><strong>FLUX Schnell</strong></td><td class="mono muted" style="text-align:right">4 steps · 12 GB</td></tr>
+                    <tr><td><strong>Z-Image</strong></td><td class="mono muted" style="text-align:right">6 steps · 8 GB</td></tr>
+                  </tbody>
+                </table>
+                <span class="muted tiny" style="margin-top:auto">Clicking <strong>Optimize</strong> in Studio auto-sets optimal steps per model.</span>
+              </div>
+
+              <!-- Card 4: Crash-Proof Module Guard -->
+              <div class="pb-bento-card">
+                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Module Guard</strong><span class="badge-status status-done">Safe Swap</span></div>
+                <div class="pb-flow-pill"><span>Diffusion + VAE + Text</span><span class="mono muted">01–04</span></div>
+                <div class="pb-flow-pill"><span>Audio VAE / Vision Enc</span><span class="mono muted">06–07</span></div>
+                <div class="pb-flow-pill ok"><span>Latent Channel Check</span><span>Auto-Adapted ✓</span></div>
+                <button type="button" class="btn-secondary btn-sm" data-pb-goto="drop" style="margin-top:auto">Open Drop &amp; Models →</button>
+              </div>
+
+              <!-- Card 5: Local-First + Cloud Burst -->
+              <div class="pb-bento-card">
+                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Execution Priority</strong><span class="badge-status">Hybrid</span></div>
+                <div class="pb-tier local">
+                  <strong class="tiny" style="color:var(--accent,#e5a93c)">1st · Local GPU (Default)</strong>
+                  <span class="muted tiny">Free, private, offline — RTX / AMD / iGPU</span>
+                </div>
+                <div class="pb-tier">
+                  <strong class="tiny">2nd · Optional Cloud / LAN GPU</strong>
+                  <span class="muted tiny">fal.ai, Replicate, OpenAI, MiniMax, LAN offload</span>
+                </div>
+                <button type="button" class="btn-secondary btn-sm" data-pb-goto="cloud" style="margin-top:auto">Open Cloud APIs →</button>
+              </div>
+
+              <!-- Card 6: 41 MCP Agent Tools -->
+              <div class="pb-bento-card">
+                <div class="row-between"><strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Agent MCP Server</strong><span class="badge-status">41 Tools</span></div>
+                <div class="pb-code mono" style="font-size:11px">POST http://127.0.0.1:4200/mcp
+tools: quick_create, compile_prompt,
+validate_model_stack, retry_job, ...</div>
+                <div class="row-gap" style="margin-top:auto">
+                  <button type="button" class="btn-secondary btn-sm" id="pb-copy-mcp-btn">Copy URL</button>
+                  <button type="button" class="btn-secondary btn-sm" data-pb-goto="agents">Open Agents →</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 6 One-Click Runnable Recipes -->
+          <div>
+            <div class="pb-section-head">
+              <h2>One-Click Runnable Studio Recipes.</h2>
+              <span class="muted tiny">Opens the target studio pre-filled with prompt &amp; model</span>
+            </div>
+            <div class="pb-recipes-grid" id="pb-recipes-grid"></div>
+          </div>
         </div>
       </section>
 
