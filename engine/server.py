@@ -76,7 +76,7 @@ from engine.creator import (
 from engine.prompt_compiler import compile_model_prompt, refine_with_local_llm
 from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
-from engine.timeline import render_project_cut
+from engine.timeline import EDIT_OPERATIONS, process_edit_room_clip, render_project_cut
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -563,6 +563,43 @@ class MythicStudio:
             raise KeyError(f"No matching local model stack for: {model_ref}")
         transition = self.pipeline.prepare_transition(stack)
         return {"transition": transition, "stack": stack.to_dict(), "manager": self.pipeline.status()}
+
+    def list_recent_video_clips(self, limit: int = 20) -> list[dict[str, Any]]:
+        clips: list[dict[str, Any]] = []
+        for proj in self.db.list_projects():
+            full = self.db.get_project(proj["id"])
+            if not full:
+                continue
+            for t in full.get("takes") or []:
+                mp = str(t.get("media_path") or "")
+                if mp.lower().endswith(".mp4") and Path(mp).is_file():
+                    clips.append(
+                        {
+                            "take_id": t["id"],
+                            "project_name": proj["name"],
+                            "media_path": mp,
+                            "media_url": self._media_url(mp),
+                            "duration_sec": t.get("duration_sec", 0.0),
+                            "backend": t.get("backend", ""),
+                            "created_at": t.get("created_at", ""),
+                        }
+                    )
+        clips.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+        return clips[:limit]
+
+    def run_edit_room_operation(self, media_ref: str, operation: str) -> dict[str, Any]:
+        ref = str(media_ref or "").strip()
+        if not ref:
+            raise ValueError("media_path or media_url is required")
+        if ref.startswith("/media/"):
+            src = safe_resolve_path(self.config.media_dir, ref[len("/media/"):])
+        else:
+            src = Path(self._clean_path_str(ref))
+        out_name = f"edit_{int(time.time() * 1000)}_{operation}.mp4"
+        out_path = self.config.media_dir / "edits" / out_name
+        res = process_edit_room_clip(src, out_path, operation)
+        res["output_url"] = self._media_url(str(out_path))
+        return res
 
     def unload_pipeline(self) -> dict[str, Any]:
         res = self.pipeline.unload_all()
@@ -1699,6 +1736,9 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
             if p == "/api/pipeline/status":
                 self._send_json(200, studio.get_pipeline_overview())
                 return
+            if p == "/api/edit-room/recent":
+                self._send_json(200, {"clips": studio.list_recent_video_clips(), "operations": EDIT_OPERATIONS})
+                return
             if p == "/api/drama/meta":
                 self._send_json(200, {"voice_profiles": VOICE_PROFILES, "sample_script": SAMPLE_THRILLER_SCRIPT})
                 return
@@ -1960,6 +2000,12 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
                 if p == "/api/pipeline/unload":
                     self._send_json(200, studio.unload_pipeline())
+                    return
+
+                if p == "/api/edit-room/process":
+                    ref = str(body.get("media_path") or body.get("media_url") or "")
+                    op = str(body.get("operation") or "")
+                    self._send_json(200, studio.run_edit_room_operation(ref, op))
                     return
 
                 if p == "/api/pipeline/validate":

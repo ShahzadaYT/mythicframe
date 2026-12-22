@@ -5,7 +5,44 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from xml.sax.saxutils import escape
+
+EDIT_OPERATIONS: dict[str, dict[str, str]] = {
+    "upscale": {
+        "label": "2× Upscale",
+        "vf": "scale='min(3840,iw*2)':'min(2160,ih*2)':flags=lanczos,unsharp=5:5:0.8:3:3:0.4",
+    },
+    "fps_boost": {
+        "label": "60fps Boost",
+        "vf": "fps=60",
+    },
+    "relight_golden": {
+        "label": "Relight · Golden",
+        "vf": "colorbalance=rs=0.14:gs=0.05:bs=-0.10,eq=contrast=1.08:brightness=0.03:saturation=1.14",
+    },
+    "relight_neon": {
+        "label": "Relight · Neon",
+        "vf": "colorbalance=rs=-0.06:gs=0.04:bs=0.16,eq=contrast=1.16:saturation=1.28",
+    },
+    "relight_noir": {
+        "label": "Relight · Noir",
+        "vf": "hue=s=0,eq=contrast=1.30:brightness=-0.04",
+    },
+    "color_cinematic": {
+        "label": "Color · Cinematic",
+        "vf": "eq=contrast=1.10:saturation=1.12,curves=vintage",
+    },
+    "color_warm": {
+        "label": "Color · Warm",
+        "vf": "colorbalance=rs=0.08:gs=0.02:bs=-0.06,eq=contrast=1.06",
+    },
+    "stabilize_lufs": {
+        "label": "Clean & -14 LUFS",
+        "vf": "hqdn3d=1.5:1.5:6:6",
+        "af": "loudnorm=I=-14:TP=-1.5:LRA=11",
+    },
+}
 
 LOOK_FILTERS: dict[str, str] = {
     "none": "",
@@ -198,4 +235,69 @@ def render_project_cut(
             "normalize_lufs": bool(normalize_lufs),
             "music_mixed": music_file is not None,
         },
+    }
+
+
+def process_edit_room_clip(
+    input_path: Path,
+    output_path: Path,
+    operation: str,
+) -> dict:
+    """Apply a local FFmpeg Editing Room operation (upscale, fps_boost, relight, color look, LUFS)."""
+    spec = EDIT_OPERATIONS.get(operation)
+    if not spec:
+        raise ValueError(f"Unsupported edit operation: {operation}")
+    src = Path(input_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Source clip not found: {src}")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required for Editing Room processing")
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+
+    def _run(include_af: bool) -> subprocess.CompletedProcess:
+        cmd = [ffmpeg, "-y", "-i", str(src)]
+        vf = spec.get("vf")
+        if vf:
+            cmd.extend(["-vf", vf])
+        af = spec.get("af") if include_af else None
+        if af:
+            cmd.extend(["-af", af, "-c:a", "aac", "-b:a", "128k"])
+        else:
+            cmd.extend(["-c:a", "copy"])
+        cmd.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(out),
+            ]
+        )
+        try:
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"Editing Room '{operation}' timed out after 180s") from exc
+
+    res = _run(include_af=bool(spec.get("af")))
+    # Fallback cleanly without audio filter if the clip has no audio stream.
+    if res.returncode != 0 and spec.get("af"):
+        res = _run(include_af=False)
+    if res.returncode != 0 or not out.is_file():
+        raise RuntimeError(f"Editing Room failed: {res.stderr[-400:]}")
+
+    return {
+        "operation": operation,
+        "label": spec["label"],
+        "input_path": str(src),
+        "output_path": str(out),
+        "render_ms": int((time.perf_counter() - t0) * 1000),
+        "bytes": out.stat().st_size,
     }

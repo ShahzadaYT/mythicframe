@@ -56,6 +56,10 @@
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>
           <span>AI Creator</span>
         </button>
+        <button class="nav-btn" data-view="editing" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+          <span>Editing Room</span>
+        </button>
       </div>
 
       <div class="rail-divider"></div>
@@ -285,6 +289,12 @@
                 </div>
               </div>
               <textarea id="quick-prompt-input" rows="4" placeholder="Write plain story prose with @tags (e.g. @maya walks into @cafe)…"></textarea>
+              <div class="director-chips-bar" data-target="quick-prompt-input" data-counter="prompt-char-count">
+                <select class="dir-chip-select" data-chip="camera" title="Insert Camera Move"><option value="">+ Camera</option></select>
+                <select class="dir-chip-select" data-chip="palette" title="Insert Color Palette"><option value="">+ Palette</option></select>
+                <select class="dir-chip-select" data-chip="lighting" title="Insert Lighting"><option value="">+ Lighting</option></select>
+                <select class="dir-chip-select" data-chip="bible" title="Insert @Bible / Creator tag"><option value="">+ @Bible</option></select>
+              </div>
               <div id="video-compiled-preview" class="compiled-preview hidden">
                 <div class="row-between" style="margin-bottom:4px">
                   <span class="muted tiny mono" id="video-compiled-family">minimax-h3</span>
@@ -497,6 +507,12 @@
                 </div>
               </div>
               <textarea id="photo-prompt-input" rows="4" placeholder="Describe subject, framing, lens, lighting, and texture…"></textarea>
+              <div class="director-chips-bar" data-target="photo-prompt-input" data-counter="photo-char-count">
+                <select class="dir-chip-select" data-chip="camera" title="Insert Camera Lens"><option value="">+ Camera</option></select>
+                <select class="dir-chip-select" data-chip="palette" title="Insert Color Palette"><option value="">+ Palette</option></select>
+                <select class="dir-chip-select" data-chip="lighting" title="Insert Lighting"><option value="">+ Lighting</option></select>
+                <select class="dir-chip-select" data-chip="bible" title="Insert @Bible / Creator tag"><option value="">+ @Bible</option></select>
+              </div>
             </div>
 
             <div class="dock-group">
@@ -1128,6 +1144,38 @@
             </div>
           </div>
 
+          <!-- 3-Column Showcase & Prompt Portal -->
+          <div>
+            <div class="pb-section-head">
+              <h2>Showcase &amp; Prompt Portal.</h2>
+              <span class="muted tiny">Pick a film · inspect shot-by-shot prompt · recreate in 1 click</span>
+            </div>
+            <div class="pb-portal" id="pb-portal">
+              <div class="pb-portal-list" id="pb-portal-list"></div>
+              <div class="pb-portal-stage" id="pb-portal-stage">
+                <img id="pb-portal-img" src="/assets/playbooks/rain_alley.jpg" alt="Showcase preview" />
+                <div class="pb-portal-stage-meta">
+                  <div>
+                    <strong id="pb-portal-title" style="font-size:14px">Rain Alley Tracking Shot</strong>
+                    <div id="pb-portal-syn" class="muted tiny">35mm night alley walk with lantern reflections and mist.</div>
+                  </div>
+                  <span id="pb-portal-chip" class="badge-status status-done mono">LTX 2.5 · 8 steps</span>
+                </div>
+              </div>
+              <div class="pb-portal-prompt">
+                <div class="row-between">
+                  <strong class="tiny" style="text-transform:uppercase;letter-spacing:.04em">Shot-by-Shot Prompt</strong>
+                  <span class="muted tiny mono" id="pb-portal-num">01 / 06</span>
+                </div>
+                <div class="pb-portal-prompt-body mono" id="pb-portal-prompt-text"></div>
+                <div class="row-gap" style="margin-top:auto">
+                  <button type="button" id="pb-portal-recreate-btn" class="btn-primary btn-sm">Recreate in Studio →</button>
+                  <button type="button" id="pb-portal-copy-btn" class="btn-secondary btn-sm">Copy Prompt</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
           <!-- Interactive Before / After Comparison -->
           <div>
             <div class="pb-section-head">
@@ -1242,6 +1290,57 @@ validate_model_stack, retry_job, ...</div>
               <span class="muted tiny">Opens the target studio pre-filled with prompt &amp; model</span>
             </div>
             <div class="pb-recipes-grid" id="pb-recipes-grid"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- View: Local Editing Room (Video-to-Video Preset Palette) -->
+      <section class="view hidden" id="view-editing">
+        <div class="page-head">
+          <div>
+            <h1>Editing Room</h1>
+            <p class="subtitle">Pick or upload any MP4 clip and apply 1-click local FFmpeg mastering — Upscale, 60fps Boost, Relight, Color Look, or -14 LUFS.</p>
+          </div>
+          <span class="badge-status status-done">100% Local · Zero Credits</span>
+        </div>
+
+        <div class="edit-room-grid">
+          <div class="card" style="display:flex;flex-direction:column;gap:12px">
+            <div>
+              <h3 style="margin:0 0 6px">1. Source Clip</h3>
+              <select id="edit-recent-select"><option value="">Select recent rendered clip…</option></select>
+              <div class="row-gap" style="margin-top:8px">
+                <input id="edit-upload-input" type="file" accept="video/mp4,video/*" />
+              </div>
+              <div id="edit-source-label" class="muted tiny mono" style="margin-top:6px">No clip selected</div>
+            </div>
+
+            <div>
+              <h3 style="margin:0 0 8px">2. One-Click Operations</h3>
+              <div class="edit-ops-grid">
+                <button type="button" class="edit-op-btn" data-edit-op="upscale"><strong>2× Upscale</strong><span>Lanczos + subtle sharpen</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="fps_boost"><strong>60fps Boost</strong><span>Smooth 60fps output</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="relight_golden"><strong>Relight · Golden</strong><span>Warm sunlit grade</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="relight_neon"><strong>Relight · Neon</strong><span>Cool cyan night bounce</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="relight_noir"><strong>Relight · Noir</strong><span>High-contrast monochrome</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="color_cinematic"><strong>Color · Cinematic</strong><span>Vintage film contrast</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="color_warm"><strong>Color · Warm</strong><span>Soft amber warmth</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="stabilize_lufs"><strong>Clean &amp; -14 LUFS</strong><span>Denoise + YouTube audio</span></button>
+              </div>
+              <button type="button" id="edit-swap-jump-btn" class="btn-secondary btn-sm" style="margin-top:10px;width:100%">Character Swap (Video Studio) →</button>
+            </div>
+          </div>
+
+          <div class="card" style="display:flex;flex-direction:column;gap:10px">
+            <div class="row-between">
+              <h3 style="margin:0">Preview Stage</h3>
+              <span id="edit-status-pill" class="badge-status">Idle</span>
+            </div>
+            <video id="edit-preview-video" controls style="width:100%;max-height:460px;border-radius:10px;background:#09090b;border:1px solid var(--border)"></video>
+            <div class="row-between">
+              <span id="edit-meta-text" class="muted tiny mono">Select a clip and click any operation on the left.</span>
+              <a id="edit-download-link" href="#" download class="btn-primary btn-sm hidden">Download MP4</a>
+            </div>
           </div>
         </div>
       </section>

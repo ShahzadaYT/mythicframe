@@ -2288,6 +2288,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initPipelineUI();
   initCloudProviders();
   initPlaybooks();
+  initDirectorChips();
+  initEditingRoom();
   initShortDrama();
   initPromptOptimizer();
   initCreatorStudio();
@@ -2595,6 +2597,288 @@ function initPlaybooks() {
   });
   document.querySelectorAll("[data-pb-goto]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.pbGoto));
+  });
+
+  // 3-Column Showcase & Prompt Portal
+  const PORTAL_FILMS = [
+    {
+      num: "01",
+      title: "Rain Alley Tracking Shot",
+      syn: "35mm night alley walk with lantern reflections and mist.",
+      chip: "LTX 2.5 · 8 steps",
+      img: "/assets/playbooks/rain_alley.jpg",
+      view: "quick",
+      model: "ltx-2.5",
+      prompt: "LOOK: 35mm anamorphic night film, deep obsidian shadows, warm amber reflections.\n0.0-2.5s SHOT 1: Tracking medium shot behind lone traveler entering wet Tokyo alley.\n2.5-5.0s SHOT 2: Low push-in on lantern ripples across wet asphalt as mist drifts.\nAUDIO: Steady rainfall, distant hum, soft footsteps.",
+    },
+    {
+      num: "02",
+      title: "Cyberpunk 3-Angle Sheet",
+      syn: "Consistent turnaround reference ready for Video & LoRA.",
+      chip: "Asset Builder · 7 Views",
+      img: "/assets/playbooks/character_sheet.jpg",
+      view: "assets",
+      model: null,
+      prompt: "LOOK: Dark charcoal studio backdrop, amber + cyan rim lighting.\nPANELS: Front portrait | Side profile | Three-quarter view.\nSUBJECT: Cyberpunk courier, cropped teal jacket, silver bob hair, natural skin texture.\nGUARD: Explicitly clothed, no logos and no lettering.",
+    },
+    {
+      num: "03",
+      title: "Courtyard Confrontation",
+      syn: "Neo-noir rain thriller beat built for 9:16 Short Drama.",
+      chip: "Short Drama · 5 Beats",
+      img: "/assets/playbooks/vertical_thriller.jpg",
+      view: "drama",
+      model: null,
+      prompt: "LOOK: Neo-noir sodium streetlamp backlight through falling rain.\n0.0-2.0s HOOK: Wide silhouette of two rivals across wet courtyard.\n2.0-5.0s DIALOGUE: Tight reverse-shot as rain beads on collar.\nAUDIO: Thunder roll, crisp dialogue, cut to silence.",
+    },
+    {
+      num: "04",
+      title: "Golden Hour Rooftop",
+      syn: "Candid 85mm lifestyle portrait for AI Creator Studio.",
+      chip: "AI Creator · 4:5 Feed",
+      img: "/assets/playbooks/ig_creator.jpg",
+      view: "creator",
+      model: null,
+      prompt: "LOOK: Warm golden hour rooftop cafe, shallow 85mm bokeh, subtle film grain.\nSUBJECT: Smiling creator, candid mid-laugh, natural skin pores.\nSETTING: European stone balcony overlooking warm rooftops.\nGUARD: Explicitly clothed, no logos and no lettering.",
+    },
+    {
+      num: "05",
+      title: "Espresso Architectural",
+      syn: "Minimalist studio still for rapid Z-Image keyframing.",
+      chip: "Z-Image · 6 steps",
+      img: "/assets/playbooks/product_still.jpg",
+      view: "photo",
+      model: "z-image-turbo",
+      prompt: "LOOK: Architectural product photography, soft morning window sidelight.\nSUBJECT: Matte-black espresso machine on honed travertine counter.\nDETAIL: Delicate steam curl rising from small ceramic cup, brushed metal highlights.\nGUARD: Zero brand logos and no lettering.",
+    },
+    {
+      num: "06",
+      title: "Modular Neural Stack",
+      syn: "Visual blueprint of MythicFrame's safe-swap component pipeline.",
+      chip: "Drop & Models · Guarded",
+      img: "/assets/playbooks/model_lab.jpg",
+      view: "drop",
+      model: null,
+      prompt: "STACK: Diffusion (01) + VAE (02) + Text Encoders (03-04) + LoRA (05) + Audio/Vision (06-07).\nGUARD: Verifies latent_channels before swapping VAE; blocks incompatible Music3 on H3.\nSPEED: Warm pipeline cache reuses shared encoders across switches.",
+    },
+  ];
+  const pList = document.getElementById("pb-portal-list");
+  if (pList) {
+    let activeIdx = 0;
+    const renderPortal = (idx) => {
+      activeIdx = idx;
+      const f = PORTAL_FILMS[idx];
+      document.getElementById("pb-portal-img").src = f.img;
+      document.getElementById("pb-portal-title").textContent = f.title;
+      document.getElementById("pb-portal-syn").textContent = f.syn;
+      document.getElementById("pb-portal-chip").textContent = f.chip;
+      document.getElementById("pb-portal-num").textContent = `${f.num} / 0${PORTAL_FILMS.length}`;
+      document.getElementById("pb-portal-prompt-text").textContent = f.prompt;
+      pList.querySelectorAll(".pb-portal-item").forEach((el, i) => el.classList.toggle("active", i === idx));
+    };
+    pList.innerHTML = "";
+    PORTAL_FILMS.forEach((f, idx) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `pb-portal-item ${idx === 0 ? "active" : ""}`;
+      btn.innerHTML = `<img src="${f.img}" alt="${f.title}" loading="lazy" decoding="async" /><div style="min-width:0"><div class="mono muted" style="font-size:10px">${f.num}</div><strong class="tiny" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${f.title}</strong></div>`;
+      btn.onclick = () => renderPortal(idx);
+      pList.appendChild(btn);
+    });
+    renderPortal(0);
+    document.getElementById("pb-portal-recreate-btn")?.addEventListener("click", () => {
+      const f = PORTAL_FILMS[activeIdx];
+      _launchPlaybookRecipe({
+        title: f.title,
+        view: f.view,
+        model: f.model,
+        prompt: f.view === "quick" || f.view === "photo" ? f.prompt.replace(/\n/g, " ") : null,
+      });
+    });
+    document.getElementById("pb-portal-copy-btn")?.addEventListener("click", () => {
+      navigator.clipboard?.writeText(PORTAL_FILMS[activeIdx].prompt).catch(() => {});
+      showToast("Prompt copied", "ok");
+    });
+  }
+}
+
+// --- Tactile Director Chips (Camera / Palette / Lighting / @Bible) ---
+function initDirectorChips() {
+  const CHIP_OPTIONS = {
+    camera: ["35mm tracking shot", "85mm shallow portrait", "Low-angle dolly push", "Handheld micro-shake", "Wide establishing pan", "Overhead drone glide"],
+    palette: ["Teal & warm amber", "Moody obsidian noir", "Golden hour film", "Muted editorial pastel", "Cool neon cyberpunk", "Warm Kodak Portra"],
+    lighting: ["Soft window daylight", "Backlit rain streetlamp", "Golden hour rim light", "Volumetric mist beams", "Harsh chiaroscuro", "Overcast diffused sky"],
+  };
+  const appendToken = (bar, token) => {
+    if (!token) return;
+    const inp = document.getElementById(bar.dataset.target);
+    if (!inp) return;
+    const cur = inp.value.trim();
+    inp.value = cur ? `${cur}${cur.endsWith(".") || cur.endsWith(",") ? " " : ", "}${token}` : token;
+    const cnt = document.getElementById(bar.dataset.counter);
+    if (cnt) cnt.textContent = `${inp.value.length} chars`;
+    showToast(`Added "${token}"`, "info");
+  };
+  document.querySelectorAll(".director-chips-bar").forEach((bar) => {
+    for (const kind of ["camera", "palette", "lighting"]) {
+      const sel = bar.querySelector(`[data-chip="${kind}"]`);
+      if (!sel) continue;
+      for (const opt of CHIP_OPTIONS[kind]) {
+        const o = document.createElement("option");
+        o.value = opt;
+        o.textContent = opt;
+        sel.appendChild(o);
+      }
+      sel.onchange = () => {
+        appendToken(bar, sel.value);
+        sel.value = "";
+      };
+    }
+    const bibleSel = bar.querySelector('[data-chip="bible"]');
+    if (bibleSel) {
+      bibleSel.addEventListener("focus", async () => {
+        if (bibleSel.dataset.loaded === "1") return;
+        try {
+          const { profiles } = await api("/api/creator/profiles");
+          for (const p of profiles || []) {
+            const slug = String(p.name || "").toLowerCase().replace(/\s+/g, "_");
+            if (!slug) continue;
+            const o = document.createElement("option");
+            o.value = `@${slug}`;
+            o.textContent = `@${slug} (${p.niche})`;
+            bibleSel.appendChild(o);
+          }
+          bibleSel.dataset.loaded = "1";
+        } catch {
+          // ignore
+        }
+      });
+      bibleSel.onchange = () => {
+        appendToken(bar, bibleSel.value);
+        bibleSel.value = "";
+      };
+    }
+  });
+}
+
+// --- Local Editing Room (Video-to-Video Preset Palette) ---
+function initEditingRoom() {
+  const recentSel = document.getElementById("edit-recent-select");
+  const uploadInp = document.getElementById("edit-upload-input");
+  const srcLabel = document.getElementById("edit-source-label");
+  const preview = document.getElementById("edit-preview-video");
+  const statusPill = document.getElementById("edit-status-pill");
+  const metaText = document.getElementById("edit-meta-text");
+  const dlLink = document.getElementById("edit-download-link");
+  if (!recentSel || !preview) return;
+
+  let currentSourceRef = "";
+  const setSource = (ref, url, label) => {
+    currentSourceRef = ref;
+    if (srcLabel) srcLabel.textContent = label || ref;
+    if (url) {
+      preview.src = url;
+      preview.load();
+    }
+    if (dlLink) dlLink.classList.add("hidden");
+  };
+
+  const loadRecent = async () => {
+    try {
+      const data = await api("/api/edit-room/recent");
+      const clips = data.clips || [];
+      recentSel.innerHTML =
+        `<option value="">Select recent rendered clip…</option>` +
+        clips.map((c) => `<option value="${c.media_url}" data-path="${c.media_path}">${c.project_name} · ${c.take_id} (${c.duration_sec}s)</option>`).join("");
+      if (!currentSourceRef && clips.length) {
+        recentSel.value = clips[0].media_url;
+        setSource(clips[0].media_url, clips[0].media_url, `${clips[0].project_name} · ${clips[0].take_id}`);
+      }
+    } catch {
+      // ignore
+    }
+  };
+  loadRecent();
+
+  recentSel.onchange = () => {
+    if (!recentSel.value) return;
+    const lbl = recentSel.options[recentSel.selectedIndex]?.textContent || recentSel.value;
+    setSource(recentSel.value, recentSel.value, lbl);
+  };
+
+  if (uploadInp) {
+    uploadInp.onchange = async () => {
+      const file = uploadInp.files?.[0];
+      if (!file) return;
+      if (statusPill) statusPill.textContent = "Uploading…";
+      try {
+        const b64 = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(String(r.result || ""));
+          r.onerror = reject;
+          r.readAsDataURL(file);
+        });
+        const res = await api("/api/swaps/upload", {
+          method: "POST",
+          body: JSON.stringify({ filename: file.name, data_base64: b64, kind: "video" }),
+        });
+        setSource(res.url || res.path, res.url, file.name);
+        if (statusPill) statusPill.textContent = "Ready";
+        showToast(`Loaded ${file.name}`, "ok");
+      } catch (err) {
+        if (statusPill) statusPill.textContent = "Error";
+        showToast(err.message, "error");
+      }
+    };
+  }
+
+  document.querySelectorAll(".edit-op-btn").forEach((btn) => {
+    btn.onclick = async () => {
+      if (!currentSourceRef) {
+        showToast("Select a recent clip or upload an MP4 first", "error");
+        return;
+      }
+      const op = btn.dataset.editOp;
+      if (statusPill) {
+        statusPill.textContent = "Processing…";
+        statusPill.className = "badge-status status-pending_review";
+      }
+      btn.disabled = true;
+      try {
+        const res = await api("/api/edit-room/process", {
+          method: "POST",
+          body: JSON.stringify({ media_url: currentSourceRef, operation: op }),
+        });
+        if (res.output_url) {
+          preview.src = res.output_url;
+          preview.load();
+          if (dlLink) {
+            dlLink.href = res.output_url;
+            dlLink.classList.remove("hidden");
+          }
+        }
+        if (statusPill) {
+          statusPill.textContent = `Done · ${res.render_ms}ms`;
+          statusPill.className = "badge-status status-done";
+        }
+        if (metaText) metaText.textContent = `${res.label} · ${Math.round((res.bytes || 0) / 1024)} KB · ${res.render_ms}ms`;
+        showToast(`${res.label} complete`, "ok");
+      } catch (err) {
+        if (statusPill) {
+          statusPill.textContent = "Failed";
+          statusPill.className = "badge-status status-failed";
+        }
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  });
+
+  document.getElementById("edit-swap-jump-btn")?.addEventListener("click", () => {
+    switchView("quick");
+    document.querySelector('[data-vmode="swap"]')?.click();
+    showToast("Opened Character Swap in Video Studio", "info");
   });
 }
 
