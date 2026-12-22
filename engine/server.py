@@ -148,6 +148,7 @@ class MythicStudio:
         self._jobs: queue.Queue[str | None] = queue.Queue()
         self._hw_cache: tuple[float, dict[str, Any]] | None = None
         self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
+        self._job_hires: dict[str, bool] = {}  # job_id -> hires_fix
         self._stale_lock_cleaned = self.vram.cleanup_stale_lock()
         self._startup_recovery = self.db.recover_interrupted_jobs()
         for jid in self._startup_recovery["requeued_ids"]:
@@ -1232,6 +1233,7 @@ class MythicStudio:
         seed: int | None = None,
         start_image: str | None = None,
         project_name: str | None = None,
+        hires_fix: bool = False,
     ) -> dict:
         clean_prompt = prompt.strip()
         if not clean_prompt:
@@ -1282,6 +1284,8 @@ class MythicStudio:
             model_name=chosen_model,
         )
         job = self.enqueue_shot(shot["id"], backend=backend)
+        if hires_fix:
+            self._job_hires[job["id"]] = True
         return {
             "project_id": proj["id"],
             "shot": shot,
@@ -1556,6 +1560,7 @@ class MythicStudio:
                 vision_encoder_path=resolved_stack.vision_encoder_path if resolved_stack else None,
                 vocoder_path=resolved_stack.vocoder_path if resolved_stack else None,
                 inference_preset=resolved_stack.inference_preset if resolved_stack else None,
+                hires_fix=bool(self._job_hires.pop(job_id, False)),
                 title=shot["title"],
             )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
@@ -1591,6 +1596,8 @@ class MythicStudio:
             if hook:
                 p_id, p_field = hook
                 self.db.update_persona(p_id, **{p_field: str(res.media_path)})
+            if resolved_stack is not None:
+                self.db.set_setting("last_working_pairing", self._build_pairing_snapshot(resolved_stack.to_dict()))
             self.db.update_job(job_id, state="done", progress=1.0, take_id=take["id"])
         finally:
             self.vram.release_gpu(job_id)
@@ -1727,6 +1734,7 @@ class MythicStudio:
                 model_name=args.get("model_name") or None,
                 accel_profile=str(args.get("accel_profile", "balanced")),
                 duration_sec=float(args.get("duration_sec", 2.0)),
+                hires_fix=bool(args.get("hires_fix", False)),
             )
         if name == "mf_job":
             action = str(args["action"])
@@ -2588,6 +2596,7 @@ def create_http_server(
                         seed=seed_val,
                         start_image=body.get("start_image") or None,
                         project_name=body.get("project_name") or None,
+                        hires_fix=bool(body.get("hires_fix", False)),
                     )
                     self._send_json(202, res)
                     return

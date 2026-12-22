@@ -39,12 +39,15 @@ def _http_json(
         with urlrequest.urlopen(req, timeout=10) as resp:
             return resp.status, dict(resp.headers), json.loads(resp.read().decode("utf-8"))
     except urlerror.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
         try:
-            parsed = json.loads(body)
-        except Exception:
-            parsed = {"raw": body}
-        return exc.code, dict(exc.headers), parsed
+            body = exc.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(body)
+            except Exception:
+                parsed = {"raw": body}
+            return exc.code, dict(exc.headers), parsed
+        finally:
+            exc.close()
 
 
 class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
@@ -161,6 +164,7 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
         self.assertEqual(o_code, 200)
         self.assertEqual(schema["openapi"], "3.1.0")
         self.assertIn("/api/quick-create", schema["paths"])
+        self.assertIn("/api/prompts/compile", schema["paths"])
         self.assertIn("/mcp", schema["paths"])
 
     def test_security_headers_and_guards(self) -> None:
@@ -319,6 +323,22 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
         )
         self.assertEqual(c3, 200)
         self.assertEqual(sw_res["last_working_pairing"]["model_id"], mid)
+
+        # Regression: resolve_model_stacks preserves folder-inferred roles for generic filenames
+        _, _, pipe_st = _http_json(f"{self.base}/api/pipeline/status")
+        vis_names = [v["name"] for v in pipe_st["components"]["vision_encoders"]]
+        lora_names = [l["name"] for l in pipe_st["components"]["loras"]]
+        self.assertIn("my_vision_helper", vis_names)
+        self.assertIn("cinematic_style", lora_names)
+
+        # Regression: quick-create accepts hires_fix flag cleanly
+        qc_code, _, qc_res = _http_json(
+            f"{self.base}/api/quick-create",
+            method="POST",
+            payload={"prompt": "hi-res check", "task": "t2i", "hires_fix": True},
+        )
+        self.assertEqual(qc_code, 202)
+        self.assertIn("job", qc_res)
 
         # Restore last working pairing via API
         c4, _, rst_res = _http_json(

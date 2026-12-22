@@ -269,7 +269,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.3.0")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.3.2")
                 self.assertEqual(len(lines[1]["result"]["structuredContent"]), 1)
             finally:
                 httpd.shutdown()

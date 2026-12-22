@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from engine.models import classify_component_role
+from engine.models import _infer_role_from_folder, classify_component_role
 
 MODEL_FAMILIES: dict[str, dict[str, Any]] = {
     "ltx": {
@@ -209,7 +209,8 @@ def _classify_record(m: dict[str, Any]) -> tuple[str, str | None]:
     path_str = str(m.get("path") or "")
     stem = Path(path_str).stem if path_str else str(m.get("name") or "")
     arch = str(m.get("architecture") or "unknown")
-    return classify_component_role(arch, stem)
+    hint = _infer_role_from_folder(Path(path_str)) if path_str else None
+    return classify_component_role(arch, stem, folder_hint=hint)
 
 
 def _pick_vae(target_sub: str, vaes: list[dict[str, Any]]) -> str | None:

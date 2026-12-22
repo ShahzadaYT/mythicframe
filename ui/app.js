@@ -399,6 +399,8 @@ document.querySelectorAll("#mcp-client-tabs [data-mcp-tab]").forEach((btn) => {
 async function refreshHealth() {
   const h = await api("/api/health");
   currentGateMode = h.gate_mode;
+  const vTag = document.getElementById("app-version-tag");
+  if (vTag && h.version) vTag.textContent = `v${h.version}`;
   document.getElementById("gpu-badge").textContent = h.gpu_class;
   const active = h.backends.find((b) => b.available);
   document.getElementById("backend-label").textContent = `backend: ${active ? active.name : "none"}`;
@@ -1321,7 +1323,7 @@ async function runFolderScan(rawPath) {
     showToast(err.message, "error");
   } finally {
     btn.disabled = false;
-    btn.textContent = "Scan Folder";
+    btn.textContent = "Scan";
   }
 }
 

@@ -373,38 +373,6 @@ class StudioDB:
                     created_at TEXT NOT NULL
                 );
 
-                CREATE TABLE IF NOT EXISTS autopilot_rules (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    profile_id TEXT NOT NULL,
-                    target_type TEXT NOT NULL,
-                    webhook_url TEXT NOT NULL DEFAULT '',
-                    export_dir TEXT NOT NULL DEFAULT '',
-                    ig_user_id TEXT NOT NULL DEFAULT '',
-                    schedule_minutes INTEGER NOT NULL DEFAULT 0,
-                    enabled INTEGER NOT NULL DEFAULT 1,
-                    last_run_at TEXT,
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS autopilot_runs (
-                    id TEXT PRIMARY KEY,
-                    rule_id TEXT NOT NULL,
-                    profile_id TEXT NOT NULL,
-                    day_num INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    target_type TEXT NOT NULL,
-                    media_path TEXT,
-                    detail TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-
-                CREATE TABLE IF NOT EXISTS app_settings (
-                    key TEXT PRIMARY KEY,
-                    value_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-
                 CREATE INDEX IF NOT EXISTS idx_shots_project ON shots(project_id, sort_order);
                 CREATE INDEX IF NOT EXISTS idx_takes_project ON takes(project_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_takes_shot ON takes(shot_id);

@@ -894,7 +894,7 @@ def build_openapi_schema(base_url: str = "http://127.0.0.1:4200") -> dict[str, A
                     "responses": {"200": {"description": "Job status"}},
                 }
             },
-            "/api/prompt/compile": {
+            "/api/prompts/compile": {
                 "post": {
                     "operationId": "compileModelPrompt",
                     "summary": "Compile plain story prose with @tags into model-optimal format.",
