@@ -10,6 +10,7 @@ from typing import Callable
 
 from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult
 from engine.backends.ffmpeg_local import build_contact_sheet
+from engine.models import classify_component_role
 
 
 class SdCppBackend(EngineBackend):
@@ -38,12 +39,14 @@ class SdCppBackend(EngineBackend):
         output_path: Path,
         *,
         steps: int = 20,
-        cfg_scale: float = 4.5,
+        cfg_scale: float | None = None,
         low_vram: bool = True,
         lora_dir: str | None = None,
     ) -> list[str]:
         if not req.model_path:
             raise ValueError("sd_cpp backend requires a model_path (.gguf or .safetensors)")
+        preset = req.inference_preset or {}
+        eff_cfg = cfg_scale if cfg_scale is not None else float(preset.get("guidance_scale", 4.5))
         model_flag = "--diffusion-model" if req.model_path.lower().endswith(".gguf") else "-m"
         cmd = [
             exe,
@@ -58,28 +61,42 @@ class SdCppBackend(EngineBackend):
             "--steps",
             str(int(steps)),
             "--cfg-scale",
-            f"{cfg_scale:.2f}",
+            f"{eff_cfg:.2f}",
             "--seed",
             str(req.seed),
             "-o",
             str(output_path),
         ]
+        arch_low = (req.architecture or "").lower()
+        if preset.get("scheduler") == "flow_match_euler" or arch_low in ("flux", "ltx", "wan", "z-image", "minimax-h3"):
+            cmd.extend(["--sampling-method", "euler"])
         if req.negative_prompt:
             cmd.extend(["-n", req.negative_prompt])
         if req.vae_path:
             cmd.extend(["--vae", req.vae_path])
+        if req.vision_encoder_path:
+            cmd.extend(["--clip-vision", req.vision_encoder_path])
         if req.text_encoders:
+            emitted_flags: set[str] = set()
             for slot, enc_path in sorted(req.text_encoders.items()):
                 if not enc_path:
                     continue
-                if slot in ("t5xxl", "umt5"):
-                    cmd.extend(["--t5xxl", enc_path])
-                elif slot == "clip_l":
-                    cmd.extend(["--clip_l", enc_path])
-                elif slot == "clip_g":
-                    cmd.extend(["--clip_g", enc_path])
-                elif slot in ("qwen", "gemma", "llm"):
-                    cmd.extend(["--llm", enc_path])
+                eff_slot = slot
+                if slot in ("primary", "secondary"):
+                    _, detected = classify_component_role("text-encoder", Path(enc_path).stem)
+                    eff_slot = detected or slot
+                flag: str | None = None
+                if eff_slot in ("t5xxl", "umt5"):
+                    flag = "--t5xxl"
+                elif eff_slot == "clip_l":
+                    flag = "--clip_l"
+                elif eff_slot == "clip_g":
+                    flag = "--clip_g"
+                elif eff_slot in ("qwen", "gemma", "llm"):
+                    flag = "--llm"
+                if flag and flag not in emitted_flags:
+                    cmd.extend([flag, enc_path])
+                    emitted_flags.add(flag)
         if low_vram:
             cmd.extend(["--offload-to-cpu", "--clip-on-cpu", "--vae-tiling"])
         if lora_dir:

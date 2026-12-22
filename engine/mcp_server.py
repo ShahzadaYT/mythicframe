@@ -385,6 +385,18 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "validate_model_stack",
+        "description": "Preview compatibility and auto-adaptations for a mix-and-match model, VAE, encoder, audio, vision, and LoRA pairing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "model_id": {"type": "string"},
+                "override": {"type": "object"},
+            },
+            "required": ["model_id"],
+        },
+    },
+    {
         "name": "create_drama_episode",
         "description": "Plan a 9:16 vertical Short Drama episode with Shot/Reverse-Shot beats from a script.",
         "inputSchema": {

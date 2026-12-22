@@ -31,6 +31,12 @@ class GenerationRequest:
     source_video: str | None = None
     context_video: str | None = None
     character_sheet: str | None = None
+    audio_vae_path: str | None = None
+    audio_encoder_path: str | None = None
+    vision_encoder_path: str | None = None
+    vocoder_path: str | None = None
+    accel_profile: str = "balanced"
+    inference_preset: dict | None = None
     title: str = ""
 
 

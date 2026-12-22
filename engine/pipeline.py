@@ -1,4 +1,4 @@
-"""Unified Model Pipeline: component auto-pairing (Diffusion + VAE + Text Encoders + LoRA) & smooth hot-switching.
+"""Unified Model Pipeline: component auto-pairing, mix-and-match compatibility guards & smooth hot-switching.
 
 Pure stdlib Python (Apache-2.0). Zero third-party deps required on iGPU/CPU hosts.
 """
@@ -21,57 +21,120 @@ MODEL_FAMILIES: dict[str, dict[str, Any]] = {
         "kind": "video",
         "vae": "vae-ltx",
         "text_encoders": ["t5xxl"],
-        "optional": ["audio_vae", "lora"],
+        "optional": ["audio_vae", "vocoder", "audio_encoder", "vision_encoder", "lora"],
         "diffusers_class": "LTXPipeline",
     },
     "wan": {
         "kind": "video",
         "vae": "vae-wan",
         "text_encoders": ["umt5"],
-        "optional": ["lora"],
+        "optional": ["vision_encoder", "audio_encoder", "lora"],
         "diffusers_class": "WanPipeline",
     },
     "minimax-h3": {
         "kind": "video",
         "vae": "vae-h3",
         "text_encoders": ["qwen"],
-        "optional": ["lora"],
+        "optional": ["vision_encoder", "audio_encoder", "lora"],
         "diffusers_class": "DiffusionPipeline",
     },
     "hunyuan": {
         "kind": "video",
         "vae": "vae-generic",
         "text_encoders": ["clip_l", "llm"],
-        "optional": ["lora"],
+        "optional": ["vision_encoder", "audio_encoder", "lora"],
         "diffusers_class": "HunyuanVideoPipeline",
     },
     "flux": {
         "kind": "photo",
         "vae": "vae-flux",
         "text_encoders": ["clip_l", "t5xxl"],
-        "optional": ["lora"],
+        "optional": ["vision_encoder", "lora"],
         "diffusers_class": "FluxPipeline",
     },
     "z-image": {
         "kind": "photo",
         "vae": "vae-flux",
         "text_encoders": ["qwen"],
-        "optional": ["lora"],
+        "optional": ["vision_encoder", "lora"],
         "diffusers_class": "DiffusionPipeline",
     },
     "sdxl": {
         "kind": "photo",
         "vae": "vae-sdxl",
         "text_encoders": ["clip_l", "clip_g"],
-        "optional": ["lora"],
+        "optional": ["vision_encoder", "lora"],
         "diffusers_class": "StableDiffusionXLPipeline",
     },
+}
+
+FAMILY_COMPAT: dict[str, dict[str, Any]] = {
+    "ltx": {
+        "latent_channels": 128,
+        "compatible_vaes": {"vae-ltx"},
+        "compatible_encoders": {"t5xxl": {"t5xxl", "umt5"}},
+        "blocked_encoders": {"music3"},
+    },
+    "wan": {
+        "latent_channels": 16,
+        "compatible_vaes": {"vae-wan", "vae-generic"},
+        "compatible_encoders": {"umt5": {"umt5", "t5xxl"}},
+        "blocked_encoders": {"music3", "clip_g"},
+    },
+    "minimax-h3": {
+        "latent_channels": 16,
+        "compatible_vaes": {"vae-h3"},
+        "compatible_encoders": {"qwen": {"qwen"}},
+        "blocked_encoders": {"music3"},
+    },
+    "hunyuan": {
+        "latent_channels": 16,
+        "compatible_vaes": {"vae-generic", "vae-wan", "vae-flux"},
+        "compatible_encoders": {"clip_l": {"clip_l"}, "llm": {"qwen", "gemma", "text-encoder"}},
+        "blocked_encoders": {"music3"},
+    },
+    "flux": {
+        "latent_channels": 16,
+        "compatible_vaes": {"vae-flux", "vae-generic"},
+        "compatible_encoders": {"clip_l": {"clip_l"}, "t5xxl": {"t5xxl", "umt5"}},
+        "blocked_encoders": {"music3"},
+    },
+    "z-image": {
+        "latent_channels": 16,
+        "compatible_vaes": {"vae-flux", "vae-generic"},
+        "compatible_encoders": {"qwen": {"qwen"}},
+        "blocked_encoders": {"music3"},
+    },
+    "sdxl": {
+        "latent_channels": 4,
+        "compatible_vaes": {"vae-sdxl", "vae-generic"},
+        "compatible_encoders": {"clip_l": {"clip_l"}, "clip_g": {"clip_g"}},
+        "blocked_encoders": {"music3"},
+    },
+}
+
+VAE_CHANNELS: dict[str, int] = {
+    "vae-ltx": 128,
+    "vae-wan": 16,
+    "vae-h3": 16,
+    "vae-flux": 16,
+    "vae-sdxl": 4,
+}
+
+INFERENCE_PRESETS: dict[str, dict[str, Any]] = {
+    "ltx": {"scheduler": "flow_match_euler", "guidance_scale": 3.0, "flow_shift": 3.0},
+    "wan": {"scheduler": "flow_match_euler", "guidance_scale": 5.0, "flow_shift": 5.0},
+    "minimax-h3": {"scheduler": "flow_match_euler", "guidance_scale": 4.5, "flow_shift": 3.0},
+    "hunyuan": {"scheduler": "flow_match_euler", "guidance_scale": 6.0, "flow_shift": 7.0},
+    "flux": {"scheduler": "flow_match_euler", "guidance_scale": 3.5, "flow_shift": 3.0},
+    "z-image": {"scheduler": "flow_match_euler", "guidance_scale": 1.0, "flow_shift": 3.0},
+    "sdxl": {"scheduler": "dpm_multistep", "guidance_scale": 7.0, "flow_shift": None},
 }
 
 
 @dataclass(frozen=True)
 class ResolvedStack:
-    """Complete, ready-to-load component stack for a single diffusion model."""
+    """Complete, validated, ready-to-load component stack for a single diffusion model."""
 
     stack_key: str
     model_id: str
@@ -87,6 +150,13 @@ class ResolvedStack:
     ready: bool = False
     missing_roles: list[str] = field(default_factory=list)
     diffusers_class: str = "DiffusionPipeline"
+    audio_encoder_path: str | None = None
+    vision_encoder_path: str | None = None
+    vocoder_path: str | None = None
+    compatibility: dict[str, Any] = field(
+        default_factory=lambda: {"status": "ok", "adaptations": [], "warnings": []}
+    )
+    inference_preset: dict[str, Any] = field(default_factory=dict)
 
     def component_map(self) -> dict[str, str]:
         """Flat role->path map used for component-level diffing during switches."""
@@ -95,6 +165,12 @@ class ResolvedStack:
             cmap["vae"] = self.vae_path
         if self.audio_vae_path:
             cmap["audio_vae"] = self.audio_vae_path
+        if self.audio_encoder_path:
+            cmap["audio_encoder"] = self.audio_encoder_path
+        if self.vision_encoder_path:
+            cmap["vision_encoder"] = self.vision_encoder_path
+        if self.vocoder_path:
+            cmap["vocoder"] = self.vocoder_path
         for slot, path in sorted(self.text_encoders.items()):
             cmap[f"text_encoder:{slot}"] = path
         for i, lp in enumerate(sorted(self.lora_paths)):
@@ -111,11 +187,17 @@ def _compute_stack_key(
     audio_vae_path: str | None,
     text_encoders: dict[str, str],
     lora_paths: list[str],
+    audio_encoder_path: str | None = None,
+    vision_encoder_path: str | None = None,
+    vocoder_path: str | None = None,
 ) -> str:
     payload = {
         "diffusion": diffusion_path,
         "vae": vae_path,
         "audio_vae": audio_vae_path,
+        "audio_encoder": audio_encoder_path,
+        "vision_encoder": vision_encoder_path,
+        "vocoder": vocoder_path,
         "text_encoders": dict(sorted(text_encoders.items())),
         "loras": sorted(lora_paths),
     }
@@ -151,16 +233,144 @@ def _pick_encoder(slot: str, encoders: list[dict[str, Any]]) -> str | None:
     return None
 
 
+def normalize_encoder_overrides(
+    raw_enc: dict[str, str] | None,
+    expected_slots: list[str],
+) -> dict[str, str]:
+    """Map generic UI keys ('primary', 'secondary') onto real architecture encoder slots."""
+    if not isinstance(raw_enc, dict):
+        return {}
+    out: dict[str, str] = {}
+    generic_paths: list[str] = []
+    for slot, path in raw_enc.items():
+        if not path:
+            continue
+        p_str = str(path)
+        if slot in ("primary", "secondary"):
+            generic_paths.append(p_str)
+        else:
+            out[slot] = p_str
+
+    for p_str in generic_paths:
+        _, comp_type = classify_component_role("text-encoder", Path(p_str).stem)
+        target_slot = comp_type or "text-encoder"
+        if target_slot in expected_slots and target_slot not in out:
+            out[target_slot] = p_str
+        elif target_slot in ("qwen", "gemma", "text-encoder") and "llm" in expected_slots and "llm" not in out:
+            out["llm"] = p_str
+        elif target_slot == "t5xxl" and "umt5" in expected_slots and "umt5" not in out:
+            out["umt5"] = p_str
+        elif target_slot == "umt5" and "t5xxl" in expected_slots and "t5xxl" not in out:
+            out["t5xxl"] = p_str
+        else:
+            out[target_slot] = p_str
+    return out
+
+
+def validate_and_adapt_stack(
+    arch: str,
+    spec: dict[str, Any],
+    *,
+    self_contained: bool,
+    vae_path: str | None,
+    enc_map: dict[str, str],
+    vaes: list[dict[str, Any]],
+    text_encoders: list[dict[str, Any]],
+) -> tuple[str | None, dict[str, str], dict[str, Any]]:
+    """Validate VAE & text encoder pairings; auto-adapt mismatches instead of crashing."""
+    compat = FAMILY_COMPAT.get(arch)
+    adaptations: list[str] = []
+    warnings: list[str] = []
+
+    final_vae = vae_path
+    final_enc = dict(enc_map)
+
+    if compat is not None:
+        # 1. VAE channel & family compatibility check
+        if final_vae:
+            _, v_type = classify_component_role("vae", Path(final_vae).stem)
+            v_type = v_type or "vae-generic"
+            target_ch = compat["latent_channels"]
+            v_ch = VAE_CHANNELS.get(v_type)
+            if v_type in compat["compatible_vaes"]:
+                if v_type != spec["vae"]:
+                    adaptations.append(f"Adapted compatible {v_type} for {arch}")
+            elif v_ch is not None and v_ch != target_ch:
+                fallback = _pick_vae(spec["vae"], vaes)
+                if fallback and fallback == final_vae:
+                    fallback = None
+                if fallback:
+                    adaptations.append(
+                        f"Blocked {v_ch}-ch {v_type} on {target_ch}-ch {arch}; auto-switched to {Path(fallback).name}"
+                    )
+                    warnings.append(
+                        f"Incompatible VAE ({v_type}, {v_ch}-ch) for {arch} ({target_ch}-ch); auto-switched to compatible VAE"
+                    )
+                    final_vae = fallback
+                else:
+                    adaptations.append(
+                        f"Blocked {v_ch}-ch {v_type} on {target_ch}-ch {arch}; using bundled/auto VAE"
+                    )
+                    warnings.append(
+                        f"Incompatible VAE ({v_type}, {v_ch}-ch) for {arch} ({target_ch}-ch); skipped to prevent crash"
+                    )
+                    final_vae = None
+            elif v_type != "vae-generic":
+                adaptations.append(f"Cross-family VAE {v_type} paired with {arch} (verified at load)")
+
+        # 2. Text encoder compatibility check
+        blocked = compat.get("blocked_encoders", set())
+        compat_encs = compat.get("compatible_encoders", {})
+        for slot, ep in list(final_enc.items()):
+            _, e_type = classify_component_role("text-encoder", Path(ep).stem)
+            e_type = e_type or "text-encoder"
+            allowed_for_slot = compat_encs.get(slot)
+
+            is_blocked = e_type in blocked
+            is_slot_mismatch = (
+                allowed_for_slot is not None
+                and e_type not in allowed_for_slot
+                and slot in spec.get("text_encoders", [])
+            )
+
+            if is_blocked or is_slot_mismatch:
+                fallback = _pick_encoder(slot, text_encoders)
+                if fallback and fallback == ep:
+                    fallback = None
+                reason = (
+                    f"{e_type} encoder causes sampler crashes on {arch}"
+                    if is_blocked
+                    else f"{e_type} does not match {arch} slot '{slot}'"
+                )
+                if fallback:
+                    fb_type = classify_component_role("text-encoder", Path(fallback).stem)[1] or slot
+                    adaptations.append(f"Blocked {reason}; auto-switched to {fb_type}")
+                    warnings.append(f"Blocked {reason}; auto-switched to {fb_type}")
+                    final_enc[slot] = fallback
+                else:
+                    adaptations.append(f"Blocked {reason}; cleared to prevent crash")
+                    warnings.append(f"Blocked {reason}; cleared to prevent crash")
+                    del final_enc[slot]
+            elif allowed_for_slot is not None and e_type != slot and e_type in allowed_for_slot:
+                adaptations.append(f"Cross-paired {e_type} encoder into {arch} slot '{slot}'")
+
+    status = "adapted" if (adaptations or warnings) else "ok"
+    return final_vae, final_enc, {"status": status, "adaptations": adaptations, "warnings": warnings}
+
+
 def resolve_model_stacks(
     models: list[dict[str, Any]],
     overrides: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Auto-pair registered diffusion models with compatible VAEs, Text Encoders, Audio VAEs, and LoRAs."""
+    """Auto-pair registered diffusion models with compatible VAEs, Text/Audio/Vision Encoders, Vocoders, and LoRAs."""
     ov_map = overrides or {}
     diffusion_models: list[dict[str, Any]] = []
     vaes: list[dict[str, Any]] = []
     text_encoders: list[dict[str, Any]] = []
     audio_vaes: list[dict[str, Any]] = []
+    audio_encoders: list[dict[str, Any]] = []
+    vision_encoders: list[dict[str, Any]] = []
+    vocoders: list[dict[str, Any]] = []
     loras: list[dict[str, Any]] = []
 
     for m in models:
@@ -176,6 +386,12 @@ def resolve_model_stacks(
             text_encoders.append(rec)
         elif role == "audio_vae":
             audio_vaes.append(rec)
+        elif role == "audio_encoder":
+            audio_encoders.append(rec)
+        elif role == "vision_encoder":
+            vision_encoders.append(rec)
+        elif role == "vocoder":
+            vocoders.append(rec)
         elif role == "lora":
             loras.append(rec)
         elif role == "diffusion":
@@ -191,7 +407,7 @@ def resolve_model_stacks(
                 "kind": "video",
                 "vae": "vae-generic",
                 "text_encoders": [],
-                "optional": ["lora"],
+                "optional": ["vision_encoder", "audio_encoder", "lora"],
                 "diffusers_class": "DiffusionPipeline",
             },
         )
@@ -199,18 +415,40 @@ def resolve_model_stacks(
         self_contained = bool(diff_path) and Path(diff_path).is_dir() and (Path(diff_path) / "model_index.json").is_file()
 
         ov = ov_map.get(model_id) or {}
-        vae_path = ov.get("vae_path") or _pick_vae(spec["vae"], vaes)
-        audio_vae_path = str(audio_vaes[0]["path"]) if ("audio_vae" in spec["optional"] and audio_vaes) else None
+        raw_vae = ov.get("vae_path") or _pick_vae(spec["vae"], vaes)
+        raw_enc_ov = normalize_encoder_overrides(ov.get("text_encoders"), spec["text_encoders"])
 
         enc_map: dict[str, str] = {}
-        ov_enc = ov.get("text_encoders") if isinstance(ov.get("text_encoders"), dict) else {}
         for slot in spec["text_encoders"]:
-            picked = ov_enc.get(slot) or _pick_encoder(slot, text_encoders)
+            picked = raw_enc_ov.get(slot) or _pick_encoder(slot, text_encoders)
             if picked:
                 enc_map[slot] = str(picked)
-        for slot, ep in ov_enc.items():
+        for slot, ep in raw_enc_ov.items():
             if ep and slot not in enc_map:
                 enc_map[slot] = str(ep)
+
+        vae_path, enc_map, compatibility = validate_and_adapt_stack(
+            arch,
+            spec,
+            self_contained=self_contained,
+            vae_path=raw_vae,
+            enc_map=enc_map,
+            vaes=vaes,
+            text_encoders=text_encoders,
+        )
+
+        audio_vae_path = ov.get("audio_vae_path") or (
+            str(audio_vaes[0]["path"]) if ("audio_vae" in spec["optional"] and audio_vaes) else None
+        )
+        audio_encoder_path = ov.get("audio_encoder_path") or (
+            str(audio_encoders[0]["path"]) if ("audio_encoder" in spec["optional"] and audio_encoders) else None
+        )
+        vision_encoder_path = ov.get("vision_encoder_path") or (
+            str(vision_encoders[0]["path"]) if ("vision_encoder" in spec["optional"] and vision_encoders) else None
+        )
+        vocoder_path = ov.get("vocoder_path") or (
+            str(vocoders[0]["path"]) if ("vocoder" in spec["optional"] and vocoders) else None
+        )
 
         ov_loras = ov.get("lora_paths") if isinstance(ov.get("lora_paths"), list) else []
         lora_paths = [str(x) for x in ov_loras if x]
@@ -223,7 +461,17 @@ def resolve_model_stacks(
                 if slot not in enc_map:
                     missing.append(f"text_encoder:{slot}")
 
-        stack_key = _compute_stack_key(diff_path, vae_path, audio_vae_path, enc_map, lora_paths)
+        preset = dict(INFERENCE_PRESETS.get(arch, {"scheduler": "flow_match_euler", "guidance_scale": 4.5, "flow_shift": None}))
+        stack_key = _compute_stack_key(
+            diff_path,
+            vae_path,
+            audio_vae_path,
+            enc_map,
+            lora_paths,
+            audio_encoder_path=audio_encoder_path,
+            vision_encoder_path=vision_encoder_path,
+            vocoder_path=vocoder_path,
+        )
         resolved = ResolvedStack(
             stack_key=stack_key,
             model_id=model_id,
@@ -239,6 +487,11 @@ def resolve_model_stacks(
             ready=len(missing) == 0,
             missing_roles=missing,
             diffusers_class=spec["diffusers_class"],
+            audio_encoder_path=audio_encoder_path,
+            vision_encoder_path=vision_encoder_path,
+            vocoder_path=vocoder_path,
+            compatibility=compatibility,
+            inference_preset=preset,
         )
         stacks.append(resolved.to_dict())
 
@@ -248,8 +501,42 @@ def resolve_model_stacks(
             "vaes": vaes,
             "text_encoders": text_encoders,
             "audio_vaes": audio_vaes,
+            "audio_encoders": audio_encoders,
+            "vision_encoders": vision_encoders,
+            "vocoders": vocoders,
             "loras": loras,
         },
+    }
+
+
+def validate_override_pairing(
+    model_id: str,
+    models: list[dict[str, Any]],
+    override: dict[str, Any],
+) -> dict[str, Any]:
+    """Preview compatibility & auto-adaptations for a candidate mix-and-match pairing without saving."""
+    res = resolve_model_stacks(models, {model_id: override})
+    for st in res["stacks"]:
+        if st["model_id"] == model_id:
+            return {
+                "model_id": model_id,
+                "architecture": st["architecture"],
+                "ready": st["ready"],
+                "missing_roles": st["missing_roles"],
+                "compatibility": st["compatibility"],
+                "effective_vae": st["vae_path"],
+                "effective_text_encoders": st["text_encoders"],
+                "inference_preset": st["inference_preset"],
+            }
+    return {
+        "model_id": model_id,
+        "architecture": "unknown",
+        "ready": False,
+        "missing_roles": [],
+        "compatibility": {"status": "ok", "adaptations": [], "warnings": []},
+        "effective_vae": override.get("vae_path"),
+        "effective_text_encoders": override.get("text_encoders") or {},
+        "inference_preset": {},
     }
 
 

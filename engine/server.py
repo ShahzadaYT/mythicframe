@@ -36,7 +36,12 @@ from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher
 from engine.models import inspect_model_file, scan_models_folder
-from engine.pipeline import PipelineManager, resolve_model_stacks, resolve_stack_for_request
+from engine.pipeline import (
+    PipelineManager,
+    resolve_model_stacks,
+    resolve_stack_for_request,
+    validate_override_pairing,
+)
 from engine.safety import (
     AdmissionPolicy,
     LicenseGuard,
@@ -570,14 +575,39 @@ class MythicStudio:
         vae_path: str | None = None,
         text_encoders: dict[str, str] | None = None,
         lora_paths: list[str] | None = None,
+        audio_vae_path: str | None = None,
+        audio_encoder_path: str | None = None,
+        vision_encoder_path: str | None = None,
+        vocoder_path: str | None = None,
     ) -> dict[str, Any]:
         ov = self.db.set_model_override(
             model_id,
             vae_path=self._clean_path_str(vae_path) or None,
             text_encoders={str(k): self._clean_path_str(v) for k, v in (text_encoders or {}).items() if self._clean_path_str(v)},
             lora_paths=[self._clean_path_str(x) for x in (lora_paths or []) if self._clean_path_str(x)],
+            audio_vae_path=self._clean_path_str(audio_vae_path) or None,
+            audio_encoder_path=self._clean_path_str(audio_encoder_path) or None,
+            vision_encoder_path=self._clean_path_str(vision_encoder_path) or None,
+            vocoder_path=self._clean_path_str(vocoder_path) or None,
         )
-        return {"override": ov, "pipeline": self.get_pipeline_overview()}
+        validation = validate_override_pairing(model_id, self.db.list_models(), ov)
+        return {"override": ov, "validation": validation, "pipeline": self.get_pipeline_overview()}
+
+    def validate_model_override(self, model_id: str, override: dict[str, Any]) -> dict[str, Any]:
+        cleaned = {
+            "vae_path": self._clean_path_str(override.get("vae_path")) or None,
+            "text_encoders": {
+                str(k): self._clean_path_str(v)
+                for k, v in (override.get("text_encoders") or {}).items()
+                if self._clean_path_str(v)
+            },
+            "lora_paths": [self._clean_path_str(x) for x in (override.get("lora_paths") or []) if self._clean_path_str(x)],
+            "audio_vae_path": self._clean_path_str(override.get("audio_vae_path")) or None,
+            "audio_encoder_path": self._clean_path_str(override.get("audio_encoder_path")) or None,
+            "vision_encoder_path": self._clean_path_str(override.get("vision_encoder_path")) or None,
+            "vocoder_path": self._clean_path_str(override.get("vocoder_path")) or None,
+        }
+        return validate_override_pairing(model_id, self.db.list_models(), cleaned)
 
     def _clean_path_str(self, raw: str | None) -> str:
         s = str(raw or "").strip()
@@ -1172,6 +1202,11 @@ class MythicStudio:
                 vae_path=resolved_stack.vae_path if resolved_stack else None,
                 text_encoders=resolved_stack.text_encoders if resolved_stack else None,
                 lora_paths=resolved_stack.lora_paths if resolved_stack else None,
+                audio_vae_path=resolved_stack.audio_vae_path if resolved_stack else None,
+                audio_encoder_path=resolved_stack.audio_encoder_path if resolved_stack else None,
+                vision_encoder_path=resolved_stack.vision_encoder_path if resolved_stack else None,
+                vocoder_path=resolved_stack.vocoder_path if resolved_stack else None,
+                inference_preset=resolved_stack.inference_preset if resolved_stack else None,
                 title=shot["title"],
             )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
@@ -1185,6 +1220,8 @@ class MythicStudio:
             provenance["bible_entries"] = compiled_prompt["entries_used"]
             if fallback_reason:
                 provenance["fallback_reason"] = fallback_reason
+            if resolved_stack is not None:
+                provenance["compatibility"] = resolved_stack.compatibility
             if transition is not None:
                 provenance["pipeline_transition"] = transition
             take = self.db.create_take(
@@ -1292,6 +1329,8 @@ class MythicStudio:
         if name == "retry_job":
             job = self.retry_job(str(args["job_id"]))
             return {"job_id": job["id"], "state": job["state"], "shot_id": job["shot_id"]}
+        if name == "validate_model_stack":
+            return self.validate_model_override(str(args["model_id"]), dict(args.get("override") or {}))
         if name == "review_take":
             take = self.db.review_take(str(args["take_id"]), str(args["status"]), str(args.get("note", "")))
             if not take:
@@ -1883,6 +1922,13 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                     self._send_json(200, studio.unload_pipeline())
                     return
 
+                if p == "/api/pipeline/validate":
+                    mid = str(body.get("model_id", "")).strip()
+                    if not mid:
+                        raise ValueError("model_id is required")
+                    self._send_json(200, studio.validate_model_override(mid, body))
+                    return
+
                 if p == "/api/pipeline/override":
                     mid = str(body.get("model_id", "")).strip()
                     if not mid:
@@ -1892,6 +1938,10 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
                         vae_path=body.get("vae_path"),
                         text_encoders=body.get("text_encoders") if isinstance(body.get("text_encoders"), dict) else None,
                         lora_paths=body.get("lora_paths") if isinstance(body.get("lora_paths"), list) else None,
+                        audio_vae_path=body.get("audio_vae_path"),
+                        audio_encoder_path=body.get("audio_encoder_path"),
+                        vision_encoder_path=body.get("vision_encoder_path"),
+                        vocoder_path=body.get("vocoder_path"),
                     )
                     self._send_json(200, res)
                     return

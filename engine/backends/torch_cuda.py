@@ -73,6 +73,99 @@ def _restore_attention() -> None:
         pass
 
 
+def _safe_inject_vae(pipe, vae_path: str, dtype, diffusers) -> tuple[bool, str | None]:
+    """Swap pipe.vae only if latent_channels match to prevent runtime tensor crashes."""
+    try:
+        if not hasattr(diffusers, "AutoencoderKL") or not Path(vae_path).is_file():
+            return False, f"VAE skipped: file unavailable ({Path(vae_path).name})"
+        new_vae = diffusers.AutoencoderKL.from_single_file(vae_path, torch_dtype=dtype)
+        cur_ch = getattr(getattr(getattr(pipe, "vae", None), "config", None), "latent_channels", None)
+        new_ch = getattr(getattr(new_vae, "config", None), "latent_channels", None)
+        if cur_ch is not None and new_ch is not None and cur_ch != new_ch:
+            return (
+                False,
+                f"Skipped VAE swap ({Path(vae_path).name}): latent_channels mismatch ({new_ch} != {cur_ch})",
+            )
+        pipe.vae = new_vae
+        return True, None
+    except Exception as exc:
+        return False, f"Skipped VAE swap ({Path(vae_path).name}): {type(exc).__name__}"
+
+
+def _safe_inject_aux_modules(pipe, req: GenerationRequest, dtype, diffusers) -> tuple[list[str], list[str]]:
+    """Best-effort attach audio_vae, vocoder, and vision/image encoder only when pipe supports them."""
+    loaded: list[str] = []
+    skipped: list[str] = []
+    candidates = [
+        ("audio_vae", req.audio_vae_path, "AutoencoderKL"),
+        ("vocoder", req.vocoder_path, None),
+        ("image_encoder", req.vision_encoder_path, None),
+    ]
+    for attr, mpath, cls_name in candidates:
+        if not mpath:
+            continue
+        if not Path(mpath).is_file():
+            skipped.append(f"{attr}:missing_file")
+            continue
+        if not hasattr(pipe, attr):
+            skipped.append(f"{attr}:unsupported_by_pipeline")
+            continue
+        if cls_name and hasattr(diffusers, cls_name):
+            try:
+                mod = getattr(diffusers, cls_name).from_single_file(mpath, torch_dtype=dtype)
+                setattr(pipe, attr, mod)
+                loaded.append(attr)
+                continue
+            except Exception as exc:
+                skipped.append(f"{attr}:{type(exc).__name__}")
+                continue
+        skipped.append(f"{attr}:bundled_kept")
+    return loaded, skipped
+
+
+def _safe_load_loras(pipe, lora_paths: list[str] | None) -> tuple[list[str], list[str]]:
+    """Load each LoRA independently so one mismatched LoRA never crashes the render."""
+    loaded: list[str] = []
+    skipped: list[str] = []
+    if not lora_paths or not hasattr(pipe, "load_lora_weights"):
+        return loaded, skipped
+    for idx, lp in enumerate(lora_paths):
+        p = Path(lp)
+        if not p.is_file():
+            skipped.append(f"lora:{p.name}:missing")
+            continue
+        try:
+            pipe.load_lora_weights(lp, adapter_name=f"mf_lora_{idx}")
+            loaded.append(f"lora:{p.name}")
+        except TypeError:
+            try:
+                pipe.load_lora_weights(lp)
+                loaded.append(f"lora:{p.name}")
+            except Exception as exc:
+                skipped.append(f"lora:{p.name}:{type(exc).__name__}")
+        except Exception as exc:
+            skipped.append(f"lora:{p.name}:{type(exc).__name__}")
+    return loaded, skipped
+
+
+def _configure_scheduler(pipe, arch: str | None, preset: dict | None, diffusers) -> str | None:
+    """Apply optimal FlowMatch / DPM scheduler for the target model family when supported."""
+    sched_name = (preset or {}).get("scheduler")
+    if not sched_name or not hasattr(pipe, "scheduler") or getattr(pipe, "scheduler", None) is None:
+        return None
+    try:
+        cfg = pipe.scheduler.config
+        if sched_name == "flow_match_euler" and hasattr(diffusers, "FlowMatchEulerDiscreteScheduler"):
+            pipe.scheduler = diffusers.FlowMatchEulerDiscreteScheduler.from_config(cfg)
+            return "flow_match_euler"
+        if sched_name == "dpm_multistep" and hasattr(diffusers, "DPMSolverMultistepScheduler"):
+            pipe.scheduler = diffusers.DPMSolverMultistepScheduler.from_config(cfg)
+            return "dpm_multistep"
+    except Exception:
+        return None
+    return None
+
+
 class TorchCudaBackend(EngineBackend):
     """Native PyTorch CUDA pipeline adapter (LightX2V / Diffusers + SageAttention + cache-dit + Nunchaku)."""
 
@@ -184,6 +277,11 @@ class TorchCudaBackend(EngineBackend):
         pipe = pm.get_pipe_handle(eff_key) if pm is not None and hasattr(pm, "get_pipe_handle") else None
         cache_hit = pipe is not None
         applied_accel: list[str] = []
+        loaded_modules: list[str] = ["diffusion"]
+        skipped_modules: list[str] = []
+        active_scheduler: str | None = None
+        preset = req.inference_preset or {}
+        eff_guidance: float | None = float(preset["guidance_scale"]) if preset.get("guidance_scale") is not None else None
         sage_patched = False
 
         try:
@@ -206,19 +304,22 @@ class TorchCudaBackend(EngineBackend):
                 else:
                     pipe = loader_cls.from_pretrained(req.model_path, torch_dtype=dtype)
 
-                if req.vae_path and hasattr(diffusers, "AutoencoderKL") and Path(req.vae_path).is_file():
-                    try:
-                        pipe.vae = diffusers.AutoencoderKL.from_single_file(req.vae_path, torch_dtype=dtype)
-                    except Exception:
-                        pass
+                if req.vae_path:
+                    ok_vae, vae_note = _safe_inject_vae(pipe, req.vae_path, dtype, diffusers)
+                    if ok_vae:
+                        loaded_modules.append("vae")
+                    elif vae_note:
+                        skipped_modules.append(vae_note)
 
-                if req.lora_paths and hasattr(pipe, "load_lora_weights"):
-                    for lp in req.lora_paths:
-                        if Path(lp).is_file():
-                            try:
-                                pipe.load_lora_weights(lp)
-                            except Exception:
-                                pass
+                aux_loaded, aux_skipped = _safe_inject_aux_modules(pipe, req, dtype, diffusers)
+                loaded_modules.extend(aux_loaded)
+                skipped_modules.extend(aux_skipped)
+
+                lora_loaded, lora_skipped = _safe_load_loras(pipe, req.lora_paths)
+                loaded_modules.extend(lora_loaded)
+                skipped_modules.extend(lora_skipped)
+
+                active_scheduler = _configure_scheduler(pipe, req.architecture, preset, diffusers)
 
                 if use_directml:
                     import torch_directml  # type: ignore[import-not-found]
@@ -306,18 +407,23 @@ class TorchCudaBackend(EngineBackend):
                     return pipe(**call_kwargs), oom_rec
 
             oom_recovered = False
+            try:
+                call_params = set(inspect.signature(pipe.__call__).parameters)
+            except Exception:
+                call_params = set()
             if req.task == "t2i":
-                out, oom_recovered = _call_pipe(
-                    {
-                        "prompt": req.prompt,
-                        "negative_prompt": req.negative_prompt or None,
-                        "width": req.width,
-                        "height": req.height,
-                        "num_inference_steps": max(4, int(req.steps)),
-                        "generator": gen,
-                        "callback_on_step_end": _step_cb,
-                    }
-                )
+                img_kwargs: dict = {
+                    "prompt": req.prompt,
+                    "negative_prompt": req.negative_prompt or None,
+                    "width": req.width,
+                    "height": req.height,
+                    "num_inference_steps": max(4, int(req.steps)),
+                    "generator": gen,
+                    "callback_on_step_end": _step_cb,
+                }
+                if eff_guidance is not None and "guidance_scale" in call_params:
+                    img_kwargs["guidance_scale"] = eff_guidance
+                out, oom_recovered = _call_pipe(img_kwargs)
                 media_path = output_dir / f"{req.job_id}.png"
                 out.images[0].save(media_path)
                 sheet_path = None
@@ -334,9 +440,11 @@ class TorchCudaBackend(EngineBackend):
                     "generator": gen,
                     "callback_on_step_end": _step_cb,
                 }
+                if eff_guidance is not None and "guidance_scale" in call_params:
+                    vid_kwargs["guidance_scale"] = eff_guidance
                 if req.task == "i2v" and req.start_image and Path(req.start_image).is_file():
                     try:
-                        if "image" in inspect.signature(pipe.__call__).parameters:
+                        if "image" in call_params:
                             from PIL import Image  # type: ignore[import-not-found]
 
                             vid_kwargs["image"] = Image.open(req.start_image).convert("RGB")
@@ -371,6 +479,10 @@ class TorchCudaBackend(EngineBackend):
                     "vae_path": req.vae_path,
                     "text_encoders": req.text_encoders or {},
                     "lora_paths": req.lora_paths or [],
+                    "loaded_modules": loaded_modules,
+                    "skipped_modules": skipped_modules,
+                    "scheduler": active_scheduler,
+                    "guidance_scale": eff_guidance,
                     "cache_hit": cache_hit,
                     "oom_recovered": oom_recovered,
                 },

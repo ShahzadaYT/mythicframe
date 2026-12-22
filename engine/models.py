@@ -101,7 +101,44 @@ def classify_component_role(arch: str, stem: str, keys: list[str] | None = None)
 
     # Audio VAE (e.g., LTX 2.5 audio VAE) must be checked before generic VAE.
     if ("audio" in lower_stem and "vae" in lower_stem) or lower_arch == "audio_vae":
-        return "audio_vae", "audio-vae-ltx"
+        return "audio_vae", "audio-vae-ltx" if "ltx" in lower_stem else "audio-vae-generic"
+
+    # Incompatible look-alike guard (e.g., Music3 encoder must not pair with MiniMax H3).
+    if any(tok in lower_stem for tok in ("music3", "music-3", "music_3")):
+        return "text_encoder", "music3"
+
+    # Vocoders (e.g., LTX audio vocoder / HiFiGAN / BigVGAN)
+    if lower_arch == "vocoder" or any(tok in lower_stem for tok in ("vocoder", "hifigan", "bigvgan")):
+        return "vocoder", "vocoder-ltx" if "ltx" in lower_stem else "vocoder-generic"
+
+    # Audio encoders (e.g., Whisper, Wav2Vec, HuBERT, AudioCLIP, BeatNet)
+    if lower_arch == "audio_encoder" or any(
+        tok in lower_stem for tok in ("whisper", "wav2vec", "hubert", "audioclip", "audio_encoder", "audio-encoder", "beatnet")
+    ):
+        if "whisper" in lower_stem:
+            return "audio_encoder", "whisper"
+        if "wav2vec" in lower_stem:
+            return "audio_encoder", "wav2vec"
+        if "hubert" in lower_stem:
+            return "audio_encoder", "hubert"
+        if "audioclip" in lower_stem:
+            return "audio_encoder", "audioclip"
+        return "audio_encoder", "audio-encoder"
+
+    # Vision / video encoders (e.g., CLIP-Vision, SigLIP, DINOv2, ViT-L, image/video encoders)
+    if lower_arch == "vision_encoder" or any(
+        tok in lower_stem
+        for tok in ("clip_vision", "clip-vision", "siglip", "dinov2", "vision_encoder", "vision-encoder", "vit_l", "vit-l", "image_encoder", "image-encoder", "video_encoder", "video-encoder")
+    ):
+        if "siglip" in lower_stem:
+            return "vision_encoder", "siglip"
+        if "dinov2" in lower_stem:
+            return "vision_encoder", "dinov2"
+        if "clip_vision" in lower_stem or "clip-vision" in lower_stem or "vit" in lower_stem:
+            return "vision_encoder", "clip-vision"
+        if "video_encoder" in lower_stem or "video-encoder" in lower_stem:
+            return "vision_encoder", "video-encoder"
+        return "vision_encoder", "vision-encoder"
 
     # Text encoders
     is_text_enc = (
@@ -171,7 +208,13 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
 
     if any("lora_up" in k or "lora_down" in k or "lora_a." in k or "lora_b." in k for k in lower_keys):
         return "lora"
-    if any(tok in lower_stem for tok in ("umt5", "t5xxl", "t5_xxl", "t5-xxl", "clip_l", "clip-l", "clip_g", "clip-g", "openclip", "qwen", "gemma", "text_encoder", "text-encoder")):
+    if any(tok in lower_stem for tok in ("vocoder", "hifigan", "bigvgan")):
+        return "vocoder"
+    if any(tok in lower_stem for tok in ("whisper", "wav2vec", "hubert", "audioclip", "audio_encoder", "audio-encoder", "beatnet")):
+        return "audio_encoder"
+    if any(tok in lower_stem for tok in ("clip_vision", "clip-vision", "siglip", "dinov2", "vision_encoder", "vision-encoder", "vit_l", "vit-l", "image_encoder", "image-encoder", "video_encoder", "video-encoder")):
+        return "vision_encoder"
+    if any(tok in lower_stem for tok in ("music3", "music-3", "music_3", "umt5", "t5xxl", "t5_xxl", "t5-xxl", "clip_l", "clip-l", "clip_g", "clip-g", "openclip", "qwen", "gemma", "text_encoder", "text-encoder")):
         return "text-encoder"
     if ("vae" in lower_stem) or lower_stem in ("ae", "vae") or lower_stem.endswith(("_ae", "-ae")):
         return "vae"

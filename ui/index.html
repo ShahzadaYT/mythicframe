@@ -25,7 +25,7 @@
         <span class="live-dot" id="backend-dot"></span>
         <span id="backend-label">backend: …</span>
       </span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 39 tools</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 40 tools</button>
       <button class="status-pill clickable" id="shortcuts-open-btn" type="button" title="Keyboard shortcuts (?)">?</button>
     </div>
 
@@ -1181,8 +1181,17 @@
                   <td><span class="slot-num mono">05</span>LoRA</td>
                   <td><select id="wire-lora-select"><option value="">None</option></select></td>
                 </tr>
+                <tr>
+                  <td><span class="slot-num mono">06</span>Audio VAE / Enc</td>
+                  <td><select id="wire-audio-select"><option value="">None / Auto</option></select></td>
+                </tr>
+                <tr>
+                  <td><span class="slot-num mono">07</span>Vision / Video Enc</td>
+                  <td><select id="wire-vision-select"><option value="">None / Auto</option></select></td>
+                </tr>
               </tbody>
             </table>
+            <div id="wire-compat-banner" class="tiny muted hidden" style="margin-top:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--border,#27272a);background:rgba(255,255,255,0.03)"></div>
             <div class="row-between" style="margin-top:10px">
               <span class="muted tiny">Overrides persist per model in SQLite.</span>
               <div class="row-gap">

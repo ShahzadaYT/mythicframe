@@ -2323,6 +2323,12 @@ async function refreshPipeline() {
     const vaes = (data.components && data.components.vaes) || [];
     const encoders = (data.components && data.components.text_encoders) || [];
     const loras = (data.components && data.components.loras) || [];
+    const audioItems = [
+      ...((data.components && data.components.audio_vaes) || []),
+      ...((data.components && data.components.audio_encoders) || []),
+      ...((data.components && data.components.vocoders) || []),
+    ];
+    const visionEncs = (data.components && data.components.vision_encoders) || [];
 
     // Populate always-visible Stack Wiring Bar dropdowns
     const fillOpt = (selId, emptyLabel, items, valFn, lblFn) => {
@@ -2337,6 +2343,8 @@ async function refreshPipeline() {
     fillOpt("wire-enc1-select", encoders.length ? "Auto-detect Encoder 1" : "No encoder scanned yet", encoders, (e) => e.path, (e) => `${e.name} (${e.component_type || "enc"})`);
     fillOpt("wire-enc2-select", encoders.length ? "None / Optional" : "No encoder scanned yet", encoders, (e) => e.path, (e) => `${e.name} (${e.component_type || "enc"})`);
     fillOpt("wire-lora-select", loras.length ? "None" : "No LoRA scanned yet", loras, (l) => l.path, (l) => l.name);
+    fillOpt("wire-audio-select", audioItems.length ? "None / Auto" : "No Audio module scanned yet", audioItems, (a) => a.path, (a) => `${a.name} (${a.component_type || a.role || "audio"})`);
+    fillOpt("wire-vision-select", visionEncs.length ? "None / Auto" : "No Vision/Video encoder scanned yet", visionEncs, (v) => v.path, (v) => `${v.name} (${v.component_type || "vision"})`);
 
     // Sync local stacks into Video/Photo Studio model dropdowns
     for (const selId of ["video-model", "photo-model"]) {
@@ -2377,9 +2385,14 @@ async function refreshPipeline() {
       const curEnc2 = encEntries[1] ? encEntries[1][1] : "";
       const curLora = (st.lora_paths && st.lora_paths[0]) || "";
 
+      const compat = st.compatibility || {};
+      const compatPill =
+        compat.status === "adapted"
+          ? `<span class="badge-status status-pending_review" title="${String((compat.adaptations || []).join("; ")).replace(/"/g, "&quot;")}">Auto-Adapted</span>`
+          : `<span class="badge-status status-done">Native Match</span>`;
       row.innerHTML =
         `<div class="row-between">` +
-        `<div class="stack-meta"><strong>${st.name}</strong><span class="badge-status">${st.architecture}</span><span class="badge-status ${badgeClass}">${badgeText}</span></div>` +
+        `<div class="stack-meta"><strong>${st.name}</strong><span class="badge-status">${st.architecture}</span>${compatPill}<span class="badge-status ${badgeClass}">${badgeText}</span></div>` +
         `</div>` +
         `<div class="stack-controls-full">` +
         `<div class="dock-group"><label class="dock-label">VAE</label><select class="stack-vae-select"></select></div>` +
@@ -2478,29 +2491,96 @@ function initPipelineUI() {
 
   const wireSave = document.getElementById("wire-save-btn");
   const wireLoad = document.getElementById("wire-load-btn");
+  const collectWireOverride = () => {
+    const te = {};
+    const e1 = document.getElementById("wire-enc1-select")?.value;
+    const e2 = document.getElementById("wire-enc2-select")?.value;
+    if (e1) te.primary = e1;
+    if (e2) te.secondary = e2;
+    const lr = document.getElementById("wire-lora-select")?.value;
+    const aud = document.getElementById("wire-audio-select")?.value || null;
+    const vis = document.getElementById("wire-vision-select")?.value || null;
+    return {
+      model_id: document.getElementById("wire-diffusion-select")?.value || "",
+      vae_path: document.getElementById("wire-vae-select")?.value || null,
+      text_encoders: te,
+      lora_paths: lr ? [lr] : [],
+      audio_vae_path: aud,
+      vision_encoder_path: vis,
+    };
+  };
+  const renderCompatBanner = (validation) => {
+    const banner = document.getElementById("wire-compat-banner");
+    if (!banner) return;
+    if (!validation || !validation.model_id) {
+      banner.classList.add("hidden");
+      return;
+    }
+    const compat = validation.compatibility || {};
+    const notes = compat.adaptations || [];
+    banner.classList.remove("hidden");
+    banner.textContent = "";
+    const tag = document.createElement("strong");
+    if (compat.status === "adapted") {
+      tag.textContent = "Auto-Adapted (Crash Prevented): ";
+      tag.style.color = "var(--warn, #f59e0b)";
+    } else if (!validation.ready && (validation.missing_roles || []).length) {
+      tag.textContent = `Missing: ${validation.missing_roles.join(", ")} · `;
+      tag.style.color = "var(--warn, #f59e0b)";
+    } else {
+      tag.textContent = "Native Match: ";
+      tag.style.color = "var(--ok, #22c55e)";
+    }
+    banner.appendChild(tag);
+    const detail = document.createElement("span");
+    detail.textContent = notes.length
+      ? notes.join(" · ")
+      : `${validation.architecture || "model"} pairing verified (${(validation.inference_preset && validation.inference_preset.scheduler) || "default"}).`;
+    banner.appendChild(detail);
+  };
+  for (const id of [
+    "wire-diffusion-select",
+    "wire-vae-select",
+    "wire-enc1-select",
+    "wire-enc2-select",
+    "wire-lora-select",
+    "wire-audio-select",
+    "wire-vision-select",
+  ]) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.addEventListener("change", async () => {
+        const ov = collectWireOverride();
+        if (!ov.model_id) {
+          renderCompatBanner(null);
+          return;
+        }
+        try {
+          const val = await api("/api/pipeline/validate", {
+            method: "POST",
+            body: JSON.stringify(ov),
+          });
+          renderCompatBanner(val);
+        } catch {
+          // ignore transient validation errors
+        }
+      });
+    }
+  }
   if (wireSave) {
     wireSave.onclick = async () => {
-      const mid = document.getElementById("wire-diffusion-select").value;
-      if (!mid) {
+      const ov = collectWireOverride();
+      if (!ov.model_id) {
         showToast("Scan a models folder and select a diffusion model first", "error");
         return;
       }
-      const te = {};
-      const e1 = document.getElementById("wire-enc1-select").value;
-      const e2 = document.getElementById("wire-enc2-select").value;
-      if (e1) te.primary = e1;
-      if (e2) te.secondary = e2;
-      const lr = document.getElementById("wire-lora-select").value;
-      await api("/api/pipeline/override", {
+      const res = await api("/api/pipeline/override", {
         method: "POST",
-        body: JSON.stringify({
-          model_id: mid,
-          vae_path: document.getElementById("wire-vae-select").value || null,
-          text_encoders: te,
-          lora_paths: lr ? [lr] : [],
-        }),
+        body: JSON.stringify(ov),
       });
-      showToast("Saved component pairing", "ok");
+      renderCompatBanner(res.validation);
+      const st = res.validation?.compatibility?.status;
+      showToast(st === "adapted" ? "Saved & auto-adapted pairing" : "Saved component pairing", "ok");
       await refreshPipeline();
     };
   }

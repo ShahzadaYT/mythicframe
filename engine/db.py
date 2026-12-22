@@ -67,6 +67,9 @@ class StudioDB:
             cols = {r[1] for r in self._conn.execute("PRAGMA table_info(shots)").fetchall()}
             if "steps" not in cols:
                 self._conn.execute("ALTER TABLE shots ADD COLUMN steps INTEGER NOT NULL DEFAULT 12")
+            ov_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(model_overrides)").fetchall()}
+            if ov_cols and "extra_json" not in ov_cols:
+                self._conn.execute("ALTER TABLE model_overrides ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
 
     def close(self) -> None:
         with self._lock:
@@ -1137,17 +1140,32 @@ class StudioDB:
         vae_path: str | None = None,
         text_encoders: dict[str, str] | None = None,
         lora_paths: list[str] | None = None,
+        audio_vae_path: str | None = None,
+        audio_encoder_path: str | None = None,
+        vision_encoder_path: str | None = None,
+        vocoder_path: str | None = None,
     ) -> dict:
         ts = _now()
+        extra = {
+            k: v
+            for k, v in {
+                "audio_vae_path": audio_vae_path,
+                "audio_encoder_path": audio_encoder_path,
+                "vision_encoder_path": vision_encoder_path,
+                "vocoder_path": vocoder_path,
+            }.items()
+            if v
+        }
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO model_overrides (model_id, vae_path, text_encoders_json, lora_paths_json, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO model_overrides (model_id, vae_path, text_encoders_json, lora_paths_json, extra_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(model_id) DO UPDATE SET
                     vae_path = excluded.vae_path,
                     text_encoders_json = excluded.text_encoders_json,
                     lora_paths_json = excluded.lora_paths_json,
+                    extra_json = excluded.extra_json,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -1155,6 +1173,7 @@ class StudioDB:
                     vae_path,
                     json.dumps(text_encoders or {}),
                     json.dumps(lora_paths or []),
+                    json.dumps(extra),
                     ts,
                 ),
             )
@@ -1163,6 +1182,10 @@ class StudioDB:
             "vae_path": vae_path,
             "text_encoders": text_encoders or {},
             "lora_paths": lora_paths or [],
+            "audio_vae_path": extra.get("audio_vae_path"),
+            "audio_encoder_path": extra.get("audio_encoder_path"),
+            "vision_encoder_path": extra.get("vision_encoder_path"),
+            "vocoder_path": extra.get("vocoder_path"),
             "updated_at": ts,
         }
 
@@ -1179,11 +1202,19 @@ class StudioDB:
                 lr = json.loads(r["lora_paths_json"] or "[]")
             except json.JSONDecodeError:
                 lr = []
+            try:
+                extra = json.loads(r["extra_json"] or "{}") if "extra_json" in r.keys() else {}
+            except json.JSONDecodeError:
+                extra = {}
             out[r["model_id"]] = {
                 "model_id": r["model_id"],
                 "vae_path": r["vae_path"],
                 "text_encoders": te,
                 "lora_paths": lr,
+                "audio_vae_path": extra.get("audio_vae_path"),
+                "audio_encoder_path": extra.get("audio_encoder_path"),
+                "vision_encoder_path": extra.get("vision_encoder_path"),
+                "vocoder_path": extra.get("vocoder_path"),
                 "updated_at": r["updated_at"],
             }
         return out
