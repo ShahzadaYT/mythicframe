@@ -25,12 +25,8 @@
         <span class="live-dot" id="backend-dot"></span>
         <span id="backend-label">backend: …</span>
       </span>
-      <button class="status-pill clickable" id="gate-toggle-btn" type="button" title="Click to toggle memory admission gate between report and enforce">
-        <svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-        <span id="gate-label">gate: …</span>
-      </button>
-      <span class="status-pill" id="vram-pill">gpu lock: free</span>
       <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 38 tools</button>
+      <button class="status-pill clickable" id="shortcuts-open-btn" type="button" title="Keyboard shortcuts (?)">?</button>
     </div>
 
     <div id="global-progress" class="global-progress hidden" aria-hidden="true">
@@ -43,7 +39,7 @@
   <div class="shell">
     <aside class="rail">
       <div class="rail-section">
-        <div class="rail-label">Workspace</div>
+        <div class="rail-label">Create</div>
         <button class="nav-btn active" data-view="quick" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="17 9 22 6 22 18 17 15 17 9"/></svg>
           <span>Video Studio</span>
@@ -51,10 +47,6 @@
         <button class="nav-btn" data-view="photo" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
           <span>Photo Studio</span>
-        </button>
-        <button class="nav-btn" data-view="assets" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/></svg>
-          <span>Asset Builder</span>
         </button>
         <button class="nav-btn" data-view="drama" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="10" y1="18" x2="14" y2="18"/><polygon points="10 8 15 11 10 14 10 8" fill="currentColor" stroke="none"/></svg>
@@ -64,25 +56,29 @@
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>
           <span>AI Creator</span>
         </button>
+      </div>
+
+      <div class="rail-divider"></div>
+
+      <div class="rail-section">
+        <div class="rail-label">Build</div>
+        <button class="nav-btn" data-view="assets" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/></svg>
+          <span>Asset Builder</span>
+        </button>
+        <button class="nav-btn" data-view="bible" data-group="film" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20"/><path d="M8 4v4"/><path d="M16 4v4"/></svg>
+          <span>Film Studio</span>
+        </button>
+      </div>
+
+      <div class="rail-divider"></div>
+
+      <div class="rail-section">
+        <div class="rail-label">Engine</div>
         <button class="nav-btn" data-view="drop" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           <span>Drop &amp; Models</span>
-        </button>
-        <button class="nav-btn" data-view="bible" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
-          <span>Bible &amp; Director</span>
-        </button>
-        <button class="nav-btn" data-view="shots" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20"/><path d="M8 4v4"/><path d="M16 4v4"/></svg>
-          <span>Shots &amp; Queue</span>
-        </button>
-        <button class="nav-btn" data-view="takes" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-          <span>Takes &amp; QC</span>
-        </button>
-        <button class="nav-btn" data-view="cut" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
-          <span>Cut &amp; Export</span>
         </button>
         <button class="nav-btn" data-view="agents" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
@@ -95,7 +91,10 @@
       <div class="rail-section rail-projects">
         <div class="rail-label-row">
           <span class="rail-label">Projects</span>
-          <span class="rail-count" id="project-count">0</span>
+          <div class="row-gap" style="gap:5px">
+            <button id="projects-show-all-btn" type="button" class="btn-link" style="font-size:10px" title="Show or hide auto-created internal buckets">All</button>
+            <span class="rail-count" id="project-count">0</span>
+          </div>
         </div>
         <div class="new-proj-row">
           <input id="project-name-input" type="text" placeholder="New project…" aria-label="New project name" />
@@ -108,6 +107,12 @@
     </aside>
 
     <main class="workspace">
+      <div id="film-stepper-bar" class="film-stepper-bar hidden" role="tablist" aria-label="Film Studio steps">
+        <button type="button" class="film-step-btn" data-film-view="bible">1. Bible &amp; Director</button>
+        <button type="button" class="film-step-btn" data-film-view="shots">2. Shots &amp; Queue</button>
+        <button type="button" class="film-step-btn" data-film-view="takes">3. Takes &amp; QC</button>
+        <button type="button" class="film-step-btn" data-film-view="cut">4. Cut &amp; Export</button>
+      </div>
       <!-- View 0: Video Studio (Standalone t2v / i2v) -->
       <section class="view" id="view-quick">
         <div class="page-head">
@@ -332,75 +337,85 @@
               </div>
             </div>
 
-            <div class="dock-group">
-              <label for="video-model" class="dock-label">Video Model</label>
-              <select id="video-model">
-                <option value="auto">Auto (Best Available)</option>
-                <option value="ltx-2.5">LTX 2.5 (Local Default)</option>
-                <option value="minimax-h3-turbo">MiniMax H3 Turbo</option>
-                <option value="wan-2.2">Wan 2.2</option>
-                <option value="hunyuan-video">HunyuanVideo</option>
-              </select>
-            </div>
-
-            <div class="dock-row-2">
-              <div class="dock-group">
-                <div class="dock-label-row">
-                  <label for="video-resolution" class="dock-label">Resolution</label>
-                  <span class="muted tiny mono" id="video-res-readout">640×360</span>
+            <details class="adv-drawer">
+              <summary class="adv-summary">
+                <span>Model &amp; Quality</span>
+                <span class="mono tiny muted" id="video-adv-summary">Auto · 360p · 12 steps · Balanced</span>
+              </summary>
+              <div class="adv-body">
+                <div class="dock-group">
+                  <label for="video-model" class="dock-label">Video Model</label>
+                  <select id="video-model">
+                    <option value="auto">Auto (Best Available)</option>
+                    <option value="ltx-2.5">LTX 2.5 (Local Default)</option>
+                    <option value="minimax-h3-turbo">MiniMax H3 Turbo</option>
+                    <option value="wan-2.2">Wan 2.2</option>
+                    <option value="hunyuan-video">HunyuanVideo</option>
+                  </select>
                 </div>
-                <select id="video-resolution">
-                  <option value="360p" selected>360p</option>
-                  <option value="480p">480p</option>
-                  <option value="720p">720p (HD)</option>
-                  <option value="1080p">1080p (FHD)</option>
-                  <option value="1440p">1440p (2K)</option>
-                  <option value="2160p">2160p (4K)</option>
-                  <option value="custom">Custom…</option>
-                </select>
-              </div>
-              <div class="dock-group">
-                <div class="dock-label-row">
-                  <label for="video-steps" class="dock-label">Steps</label>
-                  <span class="muted tiny mono" id="video-steps-val">12</span>
+
+                <div class="dock-row-2">
+                  <div class="dock-group">
+                    <div class="dock-label-row">
+                      <label for="video-resolution" class="dock-label">Resolution</label>
+                      <span class="muted tiny mono" id="video-res-readout">640×360</span>
+                    </div>
+                    <select id="video-resolution">
+                      <option value="360p" selected>360p</option>
+                      <option value="480p">480p</option>
+                      <option value="720p">720p (HD)</option>
+                      <option value="1080p">1080p (FHD)</option>
+                      <option value="1440p">1440p (2K)</option>
+                      <option value="2160p">2160p (4K)</option>
+                      <option value="custom">Custom…</option>
+                    </select>
+                  </div>
+                  <div class="dock-group">
+                    <div class="dock-label-row">
+                      <label for="video-steps" class="dock-label">Steps</label>
+                      <span class="muted tiny mono" id="video-steps-val">12</span>
+                    </div>
+                    <input id="video-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
+                  </div>
                 </div>
-                <input id="video-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
-              </div>
-            </div>
 
-            <div class="dock-row-2 hidden" id="video-custom-dims">
-              <div class="dock-group">
-                <label for="video-width" class="dock-label">Width (px)</label>
-                <input id="video-width" type="number" min="256" max="4096" step="2" value="1280" />
-              </div>
-              <div class="dock-group">
-                <label for="video-height" class="dock-label">Height (px)</label>
-                <input id="video-height" type="number" min="256" max="4096" step="2" value="720" />
-              </div>
-            </div>
+                <div class="dock-row-2 hidden" id="video-custom-dims">
+                  <div class="dock-group">
+                    <label for="video-width" class="dock-label">Width (px)</label>
+                    <input id="video-width" type="number" min="256" max="4096" step="2" value="1280" />
+                  </div>
+                  <div class="dock-group">
+                    <label for="video-height" class="dock-label">Height (px)</label>
+                    <input id="video-height" type="number" min="256" max="4096" step="2" value="720" />
+                  </div>
+                </div>
 
-            <div class="dock-group">
-              <div class="dock-label">Engine Profile</div>
-              <div class="segmented full" id="accel-pills">
-                <button type="button" class="seg" data-accel="turbo">Turbo</button>
-                <button type="button" class="seg" data-accel="fast">Fast</button>
-                <button type="button" class="seg active" data-accel="balanced">Balanced</button>
-                <button type="button" class="seg" data-accel="quality">Quality</button>
+                <div class="dock-group">
+                  <div class="dock-label">Engine Profile</div>
+                  <div class="segmented full" id="accel-pills">
+                    <button type="button" class="seg" data-accel="turbo">Turbo</button>
+                    <button type="button" class="seg" data-accel="fast">Fast</button>
+                    <button type="button" class="seg active" data-accel="balanced">Balanced</button>
+                    <button type="button" class="seg" data-accel="quality">Quality</button>
+                  </div>
+                  <input type="hidden" id="quick-accel" value="balanced" />
+                </div>
+
+                <div class="dock-group">
+                  <label for="quick-recipe" class="dock-label">Workflow Preset</label>
+                  <select id="quick-recipe">
+                    <option value="">Default Engine</option>
+                  </select>
+                </div>
               </div>
-              <input type="hidden" id="quick-accel" value="balanced" />
-            </div>
+            </details>
 
-            <div class="dock-group">
-              <label for="quick-recipe" class="dock-label">Workflow Preset</label>
-              <select id="quick-recipe">
-                <option value="">Default Engine</option>
-              </select>
+            <div class="dock-cta-sticky">
+              <button id="quick-create-btn" type="button" class="btn-primary lg full">
+                <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
+                <span>Generate Video</span>
+              </button>
             </div>
-
-            <button id="quick-create-btn" type="button" class="btn-primary lg full">
-              <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
-              <span>Generate Video</span>
-            </button>
             </div>
           </div>
         </div>
@@ -515,82 +530,92 @@
               <input type="hidden" id="photo-aspect" value="1:1" />
             </div>
 
-            <div class="dock-group">
-              <label for="photo-model" class="dock-label">Photo Model</label>
-              <select id="photo-model">
-                <option value="auto">Auto (Best Available)</option>
-                <option value="z-image-turbo">Z-Image Turbo</option>
-                <option value="flux-1-dev">FLUX.1 Dev</option>
-                <option value="flux-1-schnell">FLUX.1 Schnell</option>
-                <option value="sdxl">SDXL</option>
-                <option value="qwen-image">Qwen-Image</option>
-              </select>
-            </div>
-
-            <div class="dock-row-2">
-              <div class="dock-group">
-                <div class="dock-label-row">
-                  <label for="photo-resolution" class="dock-label">Resolution</label>
-                  <span class="muted tiny mono" id="photo-res-readout">360×360</span>
+            <details class="adv-drawer">
+              <summary class="adv-summary">
+                <span>Model &amp; Quality</span>
+                <span class="mono tiny muted" id="photo-adv-summary">Auto · 480p · 12 steps · Balanced</span>
+              </summary>
+              <div class="adv-body">
+                <div class="dock-group">
+                  <label for="photo-model" class="dock-label">Photo Model</label>
+                  <select id="photo-model">
+                    <option value="auto">Auto (Best Available)</option>
+                    <option value="z-image-turbo">Z-Image Turbo</option>
+                    <option value="flux-1-dev">FLUX.1 Dev</option>
+                    <option value="flux-1-schnell">FLUX.1 Schnell</option>
+                    <option value="sdxl">SDXL</option>
+                    <option value="qwen-image">Qwen-Image</option>
+                  </select>
                 </div>
-                <select id="photo-resolution">
-                  <option value="360p">360p</option>
-                  <option value="480p" selected>480p</option>
-                  <option value="720p">720p (HD)</option>
-                  <option value="1080p">1080p (FHD)</option>
-                  <option value="1440p">1440p (2K)</option>
-                  <option value="2160p">2160p (4K)</option>
-                  <option value="custom">Custom…</option>
-                </select>
-              </div>
-              <div class="dock-group">
-                <div class="dock-label-row">
-                  <label for="photo-steps" class="dock-label">Steps</label>
-                  <span class="muted tiny mono" id="photo-steps-val">12</span>
+
+                <div class="dock-row-2">
+                  <div class="dock-group">
+                    <div class="dock-label-row">
+                      <label for="photo-resolution" class="dock-label">Resolution</label>
+                      <span class="muted tiny mono" id="photo-res-readout">360×360</span>
+                    </div>
+                    <select id="photo-resolution">
+                      <option value="360p">360p</option>
+                      <option value="480p" selected>480p</option>
+                      <option value="720p">720p (HD)</option>
+                      <option value="1080p">1080p (FHD)</option>
+                      <option value="1440p">1440p (2K)</option>
+                      <option value="2160p">2160p (4K)</option>
+                      <option value="custom">Custom…</option>
+                    </select>
+                  </div>
+                  <div class="dock-group">
+                    <div class="dock-label-row">
+                      <label for="photo-steps" class="dock-label">Steps</label>
+                      <span class="muted tiny mono" id="photo-steps-val">12</span>
+                    </div>
+                    <input id="photo-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
+                  </div>
                 </div>
-                <input id="photo-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
-              </div>
-            </div>
 
-            <div class="dock-row-2 hidden" id="photo-custom-dims">
-              <div class="dock-group">
-                <label for="photo-width" class="dock-label">Width (px)</label>
-                <input id="photo-width" type="number" min="256" max="4096" step="2" value="1024" />
-              </div>
-              <div class="dock-group">
-                <label for="photo-height" class="dock-label">Height (px)</label>
-                <input id="photo-height" type="number" min="256" max="4096" step="2" value="1024" />
-              </div>
-            </div>
+                <div class="dock-row-2 hidden" id="photo-custom-dims">
+                  <div class="dock-group">
+                    <label for="photo-width" class="dock-label">Width (px)</label>
+                    <input id="photo-width" type="number" min="256" max="4096" step="2" value="1024" />
+                  </div>
+                  <div class="dock-group">
+                    <label for="photo-height" class="dock-label">Height (px)</label>
+                    <input id="photo-height" type="number" min="256" max="4096" step="2" value="1024" />
+                  </div>
+                </div>
 
-            <div class="dock-group">
-              <div class="dock-label">Engine Profile</div>
-              <div class="segmented full" id="photo-accel-pills">
-                <button type="button" class="seg" data-accel="turbo">Turbo</button>
-                <button type="button" class="seg" data-accel="fast">Fast</button>
-                <button type="button" class="seg active" data-accel="balanced">Balanced</button>
-                <button type="button" class="seg" data-accel="quality">Quality</button>
-              </div>
-              <input type="hidden" id="photo-accel" value="balanced" />
-            </div>
+                <div class="dock-group">
+                  <div class="dock-label">Engine Profile</div>
+                  <div class="segmented full" id="photo-accel-pills">
+                    <button type="button" class="seg" data-accel="turbo">Turbo</button>
+                    <button type="button" class="seg" data-accel="fast">Fast</button>
+                    <button type="button" class="seg active" data-accel="balanced">Balanced</button>
+                    <button type="button" class="seg" data-accel="quality">Quality</button>
+                  </div>
+                  <input type="hidden" id="photo-accel" value="balanced" />
+                </div>
 
-            <div class="dock-row-2">
-              <div class="dock-group">
-                <label for="photo-seed-input" class="dock-label">Seed</label>
-                <input id="photo-seed-input" type="number" placeholder="random" />
+                <div class="dock-row-2">
+                  <div class="dock-group">
+                    <label for="photo-seed-input" class="dock-label">Seed</label>
+                    <input id="photo-seed-input" type="number" placeholder="random" />
+                  </div>
+                  <div class="dock-group">
+                    <label for="photo-recipe" class="dock-label">Preset</label>
+                    <select id="photo-recipe">
+                      <option value="">Default Engine</option>
+                    </select>
+                  </div>
+                </div>
               </div>
-              <div class="dock-group">
-                <label for="photo-recipe" class="dock-label">Preset</label>
-                <select id="photo-recipe">
-                  <option value="">Default Engine</option>
-                </select>
-              </div>
-            </div>
+            </details>
 
-            <button id="photo-create-btn" type="button" class="btn-primary lg full">
-              <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-              <span>Generate Photo</span>
-            </button>
+            <div class="dock-cta-sticky">
+              <button id="photo-create-btn" type="button" class="btn-primary lg full">
+                <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                <span>Generate Photo</span>
+              </button>
+            </div>
           </div>
         </div>
       </section>
@@ -936,10 +961,10 @@
                   <button id="drama-sample-btn" type="button" class="btn-secondary btn-sm">Load Sample Thriller</button>
                 </div>
               </div>
-              <div class="drama-inline-3" style="margin-bottom:8px">
-                <input id="drama-ep-num" type="number" min="1" value="1" placeholder="Ep #" />
-                <input id="drama-ep-title" type="text" placeholder="Episode title (e.g. The Ledger)" />
-                <input id="drama-ep-location" type="text" placeholder="Location (e.g. rain-slicked rooftop)" />
+              <div class="drama-ep-grid" style="margin-bottom:8px">
+                <div class="dock-group"><label class="dock-label" for="drama-ep-num">Ep #</label><input id="drama-ep-num" type="number" min="1" value="1" /></div>
+                <div class="dock-group"><label class="dock-label" for="drama-ep-title">Episode Title</label><input id="drama-ep-title" type="text" placeholder="The Ledger" /></div>
+                <div class="dock-group"><label class="dock-label" for="drama-ep-location">Location</label><input id="drama-ep-location" type="text" placeholder="Rain-slicked rooftop" /></div>
               </div>
               <textarea id="drama-script-input" rows="5" placeholder="Maya [whisper]: Don't turn around.&#10;Kai [tense]: Only two people had the code."></textarea>
               <div class="row-between" style="margin-top:8px">
@@ -986,20 +1011,20 @@
             </div>
           </div>
           <div class="creator-form-grid">
-            <input id="creator-name" type="text" placeholder="Name (e.g. Maya)" />
-            <select id="creator-niche"></select>
-            <input id="creator-age" type="number" min="18" max="65" value="25" placeholder="Age" />
-            <input id="creator-city" type="text" placeholder="City (e.g. Austin, TX)" />
-            <input id="creator-personality" type="text" placeholder="Personality (warm, witty…)" />
-            <input id="creator-interests" type="text" placeholder="Interests (coffee, morning runs…)" />
+            <div class="dock-group"><label class="dock-label" for="creator-name">Name</label><input id="creator-name" type="text" placeholder="e.g. Maya" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-niche">Niche</label><select id="creator-niche"></select></div>
+            <div class="dock-group"><label class="dock-label" for="creator-age">Age</label><input id="creator-age" type="number" min="18" max="65" value="25" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-city">City</label><input id="creator-city" type="text" placeholder="Austin, TX" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-personality">Personality</label><input id="creator-personality" type="text" placeholder="warm, witty…" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-interests">Interests</label><input id="creator-interests" type="text" placeholder="coffee, morning runs…" /></div>
           </div>
           <div class="creator-form-grid" style="margin-top:8px">
-            <input id="creator-hair" type="text" placeholder="Hair (wavy chestnut hair…)" />
-            <input id="creator-eyes" type="text" placeholder="Eyes (hazel green eyes…)" />
-            <input id="creator-skin" type="text" placeholder="Skin tone &amp; texture" />
-            <input id="creator-marks" type="text" placeholder="Signature mark (light freckles…)" />
-            <input id="creator-wardrobe" type="text" placeholder="Closet outfits (comma-separated)" />
-            <input id="creator-rooms" type="text" placeholder="Persistent rooms (comma-separated)" />
+            <div class="dock-group"><label class="dock-label" for="creator-hair">Hair</label><input id="creator-hair" type="text" placeholder="wavy chestnut hair…" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-eyes">Eyes</label><input id="creator-eyes" type="text" placeholder="hazel green eyes…" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-skin">Skin Tone &amp; Texture</label><input id="creator-skin" type="text" placeholder="warm olive skin…" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-marks">Signature Mark</label><input id="creator-marks" type="text" placeholder="light freckles…" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-wardrobe">Closet Outfits</label><input id="creator-wardrobe" type="text" placeholder="comma-separated outfits" /></div>
+            <div class="dock-group"><label class="dock-label" for="creator-rooms">Persistent Rooms</label><input id="creator-rooms" type="text" placeholder="comma-separated locations" /></div>
           </div>
           <div class="row-between" style="margin-top:10px">
             <span class="muted tiny">Explicit clothing &amp; <code>no logos and no lettering</code> are appended automatically on every render.</span>
@@ -1379,6 +1404,13 @@
           <div>
             <h1>Agents &amp; MCP</h1>
             <p class="subtitle">Connect cloud or local AI agents to the exact same 38 token-lean tools with automatic GPU lock handoff.</p>
+          </div>
+          <div class="row-gap">
+            <button class="status-pill clickable" id="gate-toggle-btn" type="button" title="Click to toggle memory admission gate between report and enforce">
+              <svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+              <span id="gate-label">gate: …</span>
+            </button>
+            <span class="status-pill" id="vram-pill">gpu lock: free</span>
           </div>
         </div>
 

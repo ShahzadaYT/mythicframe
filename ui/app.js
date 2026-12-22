@@ -39,13 +39,24 @@ function showBox(id, text) {
   el.classList.remove("hidden");
 }
 
+const FILM_VIEWS = new Set(["bible", "shots", "takes", "cut"]);
+let showAllProjects = false;
+
 function switchView(viewName) {
   document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.remove("hidden");
   document.querySelectorAll(".nav-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.view === viewName);
+    const isFilmBtn = b.dataset.group === "film";
+    b.classList.toggle("active", b.dataset.view === viewName || (isFilmBtn && FILM_VIEWS.has(viewName)));
   });
+  const stepper = document.getElementById("film-stepper-bar");
+  if (stepper) {
+    stepper.classList.toggle("hidden", !FILM_VIEWS.has(viewName));
+    stepper.querySelectorAll(".film-step-btn").forEach((s) => {
+      s.classList.toggle("active", s.dataset.filmView === viewName);
+    });
+  }
   if (viewName === "cut" && activeProjectId) {
     selectProject(activeProjectId).catch(console.error);
   }
@@ -55,6 +66,25 @@ function switchView(viewName) {
   if (viewName === "creator" && typeof refreshCreatorProfiles === "function") {
     refreshCreatorProfiles().catch(console.error);
   }
+}
+
+document.querySelectorAll(".film-step-btn").forEach((btn) => {
+  btn.onclick = () => switchView(btn.dataset.filmView);
+});
+const shortcutsOpenBtn = document.getElementById("shortcuts-open-btn");
+if (shortcutsOpenBtn) {
+  shortcutsOpenBtn.onclick = () => {
+    const modal = document.getElementById("shortcuts-modal");
+    if (modal) modal.classList.toggle("hidden");
+  };
+}
+const showAllBtn = document.getElementById("projects-show-all-btn");
+if (showAllBtn) {
+  showAllBtn.onclick = () => {
+    showAllProjects = !showAllProjects;
+    showAllBtn.textContent = showAllProjects ? "Hide sys" : "All";
+    refreshProjects().catch(console.error);
+  };
 }
 
 document.querySelectorAll(".nav-btn").forEach((btn) => {
@@ -123,18 +153,43 @@ function updatePhotoResUI() {
   );
 }
 
-document.getElementById("video-resolution").addEventListener("change", updateVideoResUI);
+function updateAdvSummaries() {
+  const vm = document.getElementById("video-model");
+  const vs = document.getElementById("video-adv-summary");
+  if (vm && vs) {
+    const mName = vm.value === "auto" ? "Auto" : (vm.options[vm.selectedIndex]?.text || vm.value).split(" (")[0];
+    const res = document.getElementById("video-resolution")?.value || "360p";
+    const steps = document.getElementById("video-steps")?.value || "12";
+    const prof = document.getElementById("quick-accel")?.value || "balanced";
+    vs.textContent = `${mName} · ${res} · ${steps} steps · ${prof}`;
+  }
+  const pm = document.getElementById("photo-model");
+  const ps = document.getElementById("photo-adv-summary");
+  if (pm && ps) {
+    const mName = pm.value === "auto" ? "Auto" : (pm.options[pm.selectedIndex]?.text || pm.value).split(" (")[0];
+    const res = document.getElementById("photo-resolution")?.value || "480p";
+    const steps = document.getElementById("photo-steps")?.value || "12";
+    const prof = document.getElementById("photo-accel")?.value || "balanced";
+    ps.textContent = `${mName} · ${res} · ${steps} steps · ${prof}`;
+  }
+}
+
+document.getElementById("video-resolution").addEventListener("change", () => { updateVideoResUI(); updateAdvSummaries(); });
 document.getElementById("video-width").addEventListener("input", updateVideoResUI);
 document.getElementById("video-height").addEventListener("input", updateVideoResUI);
-document.getElementById("photo-resolution").addEventListener("change", updatePhotoResUI);
+document.getElementById("video-model").addEventListener("change", updateAdvSummaries);
+document.getElementById("photo-resolution").addEventListener("change", () => { updatePhotoResUI(); updateAdvSummaries(); });
 document.getElementById("photo-width").addEventListener("input", updatePhotoResUI);
 document.getElementById("photo-height").addEventListener("input", updatePhotoResUI);
+document.getElementById("photo-model").addEventListener("change", updateAdvSummaries);
 
 document.getElementById("video-steps").addEventListener("input", (e) => {
   document.getElementById("video-steps-val").textContent = e.target.value;
+  updateAdvSummaries();
 });
 document.getElementById("photo-steps").addEventListener("input", (e) => {
   document.getElementById("photo-steps-val").textContent = e.target.value;
+  updateAdvSummaries();
 });
 
 document.querySelectorAll("#accel-pills .seg").forEach((btn) => {
@@ -146,6 +201,7 @@ document.querySelectorAll("#accel-pills .seg").forEach((btn) => {
     const defSteps = PROFILE_DEFAULT_STEPS[prof] || 12;
     document.getElementById("video-steps").value = String(defSteps);
     document.getElementById("video-steps-val").textContent = String(defSteps);
+    updateAdvSummaries();
   };
 });
 
@@ -158,6 +214,7 @@ document.querySelectorAll("#photo-accel-pills .seg").forEach((btn) => {
     const defSteps = PROFILE_DEFAULT_STEPS[prof] || 12;
     document.getElementById("photo-steps").value = String(defSteps);
     document.getElementById("photo-steps-val").textContent = String(defSteps);
+    updateAdvSummaries();
   };
 });
 
@@ -555,13 +612,27 @@ async function refreshTemplates() {
   }
 }
 
+function isInternalProject(name) {
+  const n = String(name || "");
+  return (
+    n === "Video Studio" ||
+    n === "Photo Studio" ||
+    n === "Asset Sheets" ||
+    n === "Quick Creates" ||
+    n.startsWith("IG · ") ||
+    n.startsWith("Vertical Drama ")
+  );
+}
+
 // Projects
 async function refreshProjects() {
   const { projects } = await api("/api/projects");
-  document.getElementById("project-count").textContent = String(projects.length);
+  const filtered = showAllProjects ? projects : projects.filter((p) => !isInternalProject(p.name));
+  const displayList = filtered.length ? filtered : projects;
+  document.getElementById("project-count").textContent = String(displayList.length);
   const el = document.getElementById("projects-list");
   el.innerHTML = "";
-  for (const p of projects) {
+  for (const p of displayList) {
     const row = document.createElement("div");
     row.className = "proj-row";
     const btn = document.createElement("button");
@@ -1437,6 +1508,17 @@ function syncSceneBibleDropdowns(bibleEntries) {
     locs.map((e) => `<option value="${String(e.name + ": " + e.description).replace(/"/g, "&quot;")}">${e.name}</option>`).join("");
 }
 
+const CHAR_VIEW_ICONS = {
+  portrait: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="9" r="4"/><path d="M5 20c1.5-3.5 4.2-5 7-5s5.5 1.5 7 5"/></svg>',
+  left_portrait: '<svg class="ico" viewBox="0 0 24 24"><path d="M14 5a4.5 4.5 0 0 0-4.5 4.5V12l-2 2.5 2 1V18h5v-3.5c1.5-1 2.5-2.8 2.5-5A4.5 4.5 0 0 0 14 5z"/></svg>',
+  front: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><path d="M9 9h6l1.5 6h-2l-.5 6h-4l-.5-6h-2z"/></svg>',
+  left_side: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.3"/><path d="M10.5 9h3v12h-2l-.5-6h-1.5V9z"/></svg>',
+  back: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5"/><path d="M8.5 9h7l1 6h-2l-.5 6h-4l-.5-6h-2z"/><line x1="12" y1="10" x2="12" y2="14"/></svg>',
+  hands: '<svg class="ico" viewBox="0 0 24 24"><path d="M7 13V7a1 1 0 0 1 2 0v4m0-5a1 1 0 0 1 2 0v5m0-4a1 1 0 0 1 2 0v4m0-3a1 1 0 0 1 2 0v6a5 5 0 0 1-10 0v-2"/></svg>',
+  footwear: '<svg class="ico" viewBox="0 0 24 24"><path d="M5 17h14v2H5zM6 17l1-9h4l1 5 6 2v2"/></svg>',
+  expressions: '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M9 10h.01M15 10h.01"/><path d="M8.5 14.5c1 1.5 2.2 2 3.5 2s2.5-.5 3.5-2"/></svg>',
+};
+
 function renderAssetViewTiles() {
   if (!assetPresetsData) return;
   const isChar = assetKind === "character";
@@ -1449,7 +1531,7 @@ function renderAssetViewTiles() {
     btn.type = "button";
     btn.className = `view-tile ${active ? "active" : ""}`;
     const iconSvg = isChar
-      ? '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="7" r="3"/><path d="M7 20v-2a5 5 0 0 1 10 0v2"/></svg>'
+      ? (CHAR_VIEW_ICONS[v.id] || '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="7" r="3"/><path d="M7 20v-2a5 5 0 0 1 10 0v2"/></svg>')
       : '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15l5-5 4 4 4-4 5 5"/></svg>';
     btn.innerHTML = `<span class="tile-check">✓</span>${iconSvg}<span>${v.label}</span>`;
     btn.onclick = () => {
