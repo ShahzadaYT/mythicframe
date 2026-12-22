@@ -4252,8 +4252,8 @@ function initDirectorStudio() {
       if (lastProjectId && typeof selectProject === "function") {
         await selectProject(lastProjectId);
       }
-      const navBtn = document.querySelector('.nav-btn[data-view="bible"]');
-      if (navBtn) navBtn.click();
+      const shotsBtn = document.querySelector('#film-stepper-bar [data-film-view="shots"]');
+      if (shotsBtn) shotsBtn.click();
     };
   }
 }

@@ -268,7 +268,8 @@ h3 { margin: 0 0 8px; font-size: 10.5px; font-weight: 600; text-transform: upper
   min-width: 0;
 }
 .main { background-image: radial-gradient(ellipse 65% 28% at 50% 0%, rgba(229,169,60,0.055), transparent 70%); }
-.page-head { flex-wrap: wrap; gap: 10px; min-width: 0; }
+.page-head { flex-wrap: wrap; gap: 12px; min-width: 0; align-items: flex-start; }
+.page-head > div:first-child { min-width: 0; flex: 1; }
 .row-between { min-width: 0; }
 .two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 @media (max-width: 860px) { .two-col { grid-template-columns: 1fr; } }
