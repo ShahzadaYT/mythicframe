@@ -1290,12 +1290,19 @@ a { color: var(--accent); }
 }
 @media (max-width: 900px) { .director-chips-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .director-chips-bar select {
-  font-size: 11px;
-  padding: 5px 6px;
+  font-size: 10.5px;
+  padding: 4px 4px;
   border-radius: 7px;
   background: rgba(229,169,60,0.06);
   border: 1px solid rgba(229,169,60,0.22);
   color: #e4e4e7;
+  white-space: nowrap;
+}
+.batch-cta-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: stretch;
 }
 
 /* --- Local Editing Room --- */
@@ -1325,6 +1332,17 @@ a { color: var(--accent); }
   transition: border-color 140ms ease, background 140ms ease;
 }
 .edit-op-btn:hover { border-color: rgba(229,169,60,0.5); background: rgba(229,169,60,0.07); }
+.edit-op-btn.selected { border-color: var(--accent, #e5a93c); background: rgba(229,169,60,0.14); }
+.edit-chain-bar {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #0b0c0f;
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
 .edit-op-btn strong { font-size: 12px; }
 .edit-op-btn span { font-size: 10.5px; color: var(--text-muted, #a1a1aa); }
 .gpu-banner {

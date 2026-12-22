@@ -12,7 +12,7 @@ from urllib import request as urlrequest
 
 from engine.config import EngineConfig
 from engine.server import MythicStudio, create_http_server
-from engine.timeline import process_edit_room_clip
+from engine.timeline import process_edit_room_chain, process_edit_room_clip
 
 
 class TestEditingRoom(unittest.TestCase):
@@ -46,13 +46,20 @@ class TestEditingRoom(unittest.TestCase):
                     self.assertTrue(out_p.is_file())
                     self.assertGreater(res["bytes"], 100)
 
+                # Single-pass multi-step chain
+                chain_out = Path(tmp) / "out_chain.mp4"
+                cres = process_edit_room_chain(src, chain_out, ["relight_golden", "upscale", "stabilize_lufs"])
+                self.assertTrue(chain_out.is_file())
+                self.assertEqual(len(cres["operations"]), 3)
+                self.assertGreater(cres["bytes"], 100)
+
                 # GET /api/edit-room/recent
                 with urlrequest.urlopen(f"{base}/api/edit-room/recent", timeout=5) as r:
                     rec = json.loads(r.read().decode("utf-8"))
                 self.assertGreaterEqual(len(rec["clips"]), 1)
                 clip_url = rec["clips"][0]["media_url"]
 
-                # POST /api/edit-room/process
+                # POST /api/edit-room/process (single & chain)
                 req = urlrequest.Request(
                     f"{base}/api/edit-room/process",
                     data=json.dumps({"media_url": clip_url, "operation": "relight_neon"}).encode("utf-8"),
@@ -63,6 +70,45 @@ class TestEditingRoom(unittest.TestCase):
                     out = json.loads(r.read().decode("utf-8"))
                 self.assertEqual(out["operation"], "relight_neon")
                 self.assertTrue(str(out["output_url"]).startswith("/media/edits/"))
+
+                req_ch = urlrequest.Request(
+                    f"{base}/api/edit-room/process",
+                    data=json.dumps({"media_url": clip_url, "operations": ["color_warm", "fps_boost"]}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlrequest.urlopen(req_ch, timeout=30) as r:
+                    out_ch = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(out_ch["operations"], ["color_warm", "fps_boost"])
+                self.assertTrue(str(out_ch["output_url"]).startswith("/media/edits/"))
+
+                # POST /api/quick-create/batch (4 distinct seeds)
+                req_b = urlrequest.Request(
+                    f"{base}/api/quick-create/batch",
+                    data=json.dumps({"prompt": "neon alley seed test", "task": "t2i", "count": 4}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urlrequest.urlopen(req_b, timeout=10) as r:
+                    self.assertEqual(r.status, 202)
+                    bres = json.loads(r.read().decode("utf-8"))
+                self.assertEqual(bres["count"], 4)
+                self.assertEqual(len(set(bres["seeds"])), 4)
+                b_deadline = time.time() + 20.0
+                while time.time() < b_deadline:
+                    states = [studio.db.get_job(j["id"])["state"] for j in bres["jobs"]]
+                    if all(s in ("done", "failed") for s in states):
+                        break
+                    time.sleep(0.1)
+                self.assertTrue(all(studio.db.get_job(j["id"])["state"] == "done" for j in bres["jobs"]))
+
+                # POST /api/benchmark/run
+                req_bm = urlrequest.Request(f"{base}/api/benchmark/run", data=b"{}", method="POST")
+                with urlrequest.urlopen(req_bm, timeout=30) as r:
+                    bm = json.loads(r.read().decode("utf-8"))
+                self.assertIn("video_ms", bm)
+                self.assertIn("photo_ms", bm)
+                self.assertIn("gpu_profile", bm)
             finally:
                 httpd.shutdown()
                 httpd.server_close()

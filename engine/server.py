@@ -76,7 +76,12 @@ from engine.creator import (
 from engine.prompt_compiler import compile_model_prompt, refine_with_local_llm
 from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
-from engine.timeline import EDIT_OPERATIONS, process_edit_room_clip, render_project_cut
+from engine.timeline import (
+    EDIT_OPERATIONS,
+    process_edit_room_chain,
+    process_edit_room_clip,
+    render_project_cut,
+)
 
 UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 
@@ -587,7 +592,12 @@ class MythicStudio:
         clips.sort(key=lambda x: x.get("created_at") or "", reverse=True)
         return clips[:limit]
 
-    def run_edit_room_operation(self, media_ref: str, operation: str) -> dict[str, Any]:
+    def run_edit_room_operation(
+        self,
+        media_ref: str,
+        operation: str | None = None,
+        operations: list[str] | None = None,
+    ) -> dict[str, Any]:
         ref = str(media_ref or "").strip()
         if not ref:
             raise ValueError("media_path or media_url is required")
@@ -595,11 +605,79 @@ class MythicStudio:
             src = safe_resolve_path(self.config.media_dir, ref[len("/media/"):])
         else:
             src = Path(self._clean_path_str(ref))
-        out_name = f"edit_{int(time.time() * 1000)}_{operation}.mp4"
-        out_path = self.config.media_dir / "edits" / out_name
-        res = process_edit_room_clip(src, out_path, operation)
+        op_list = [str(x).strip() for x in (operations or []) if str(x).strip()]
+        if op_list:
+            out_name = f"edit_{int(time.time() * 1000)}_chain_{len(op_list)}.mp4"
+            out_path = self.config.media_dir / "edits" / out_name
+            res = process_edit_room_chain(src, out_path, op_list)
+        else:
+            op = str(operation or "").strip()
+            out_name = f"edit_{int(time.time() * 1000)}_{op}.mp4"
+            out_path = self.config.media_dir / "edits" / out_name
+            res = process_edit_room_clip(src, out_path, op)
         res["output_url"] = self._media_url(str(out_path))
         return res
+
+    def quick_create_batch(self, prompt: str, *, count: int = 4, **kwargs: Any) -> dict[str, Any]:
+        n = max(2, min(4, int(count)))
+        raw_seed = kwargs.pop("seed", None)
+        base_seed = int(raw_seed) if raw_seed not in (None, "") else (int(time.time()) % 100000)
+        jobs: list[dict[str, Any]] = []
+        proj_id = None
+        for i in range(n):
+            res = self.quick_create(prompt, seed=base_seed + i * 137, **kwargs)
+            proj_id = res["project_id"]
+            jobs.append(res["job"])
+        return {"count": n, "project_id": proj_id, "jobs": jobs, "seeds": [base_seed + i * 137 for i in range(n)]}
+
+    def run_local_benchmark(self) -> dict[str, Any]:
+        hw = probe_hardware()
+        backend = self.registry.resolve("auto")
+        bench_dir = self.config.media_dir / "bench"
+        bench_dir.mkdir(parents=True, exist_ok=True)
+        ffmpeg_be = self.registry._by_name["ffmpeg_local"]
+        vid_req = GenerationRequest(
+            job_id=f"bench_v_{int(time.time() * 1000)}",
+            task="t2v",
+            prompt="benchmark test",
+            width=640,
+            height=360,
+            duration_sec=1.0,
+            fps=24,
+            seed=7,
+        )
+        img_req = GenerationRequest(
+            job_id=f"bench_i_{int(time.time() * 1000)}",
+            task="t2i",
+            prompt="benchmark still",
+            width=512,
+            height=512,
+            duration_sec=0.5,
+            seed=11,
+        )
+        t0 = time.perf_counter()
+        v_res = ffmpeg_be.generate(vid_req, bench_dir)
+        video_ms = int((time.perf_counter() - t0) * 1000)
+        t1 = time.perf_counter()
+        i_res = ffmpeg_be.generate(img_req, bench_dir)
+        photo_ms = int((time.perf_counter() - t1) * 1000)
+        for p_del in (v_res.media_path, v_res.contact_sheet_path, i_res.media_path):
+            if p_del and Path(p_del).is_file():
+                try:
+                    Path(p_del).unlink()
+                except OSError:
+                    pass
+        gp = hw.get("gpu_profile") or {}
+        rec_steps = 8 if backend.name == "ffmpeg_local" else (12 if gp.get("vram_gb", 0) and gp["vram_gb"] >= 12 else 6)
+        return {
+            "backend": backend.name,
+            "gpu_name": gp.get("gpu_name") or hw.get("gpu_class"),
+            "gpu_profile": gp.get("vram_profile") or hw.get("gpu_class"),
+            "video_ms": video_ms,
+            "photo_ms": photo_ms,
+            "recommended_steps": rec_steps,
+            "recommended_resolution": "720p" if (gp.get("vram_gb") or 0) >= 12 else "360p",
+        }
 
     def unload_pipeline(self) -> dict[str, Any]:
         res = self.pipeline.unload_all()
@@ -2004,8 +2082,37 @@ def create_http_server(studio: MythicStudio, host: str = "127.0.0.1", port: int 
 
                 if p == "/api/edit-room/process":
                     ref = str(body.get("media_path") or body.get("media_url") or "")
-                    op = str(body.get("operation") or "")
-                    self._send_json(200, studio.run_edit_room_operation(ref, op))
+                    op = body.get("operation")
+                    ops = body.get("operations") if isinstance(body.get("operations"), list) else None
+                    self._send_json(200, studio.run_edit_room_operation(ref, operation=op, operations=ops))
+                    return
+
+                if p == "/api/benchmark/run":
+                    self._send_json(200, studio.run_local_benchmark())
+                    return
+
+                if p == "/api/quick-create/batch":
+                    raw_seed = body.get("seed")
+                    raw_w = body.get("width")
+                    raw_h = body.get("height")
+                    res = studio.quick_create_batch(
+                        str(body.get("prompt", "")),
+                        count=int(body.get("count", 4)),
+                        task=str(body.get("task", "t2v")),
+                        style=str(body.get("style", "Cinematic")),
+                        aspect=str(body.get("aspect", "16:9")),
+                        resolution=str(body.get("resolution", "360p")),
+                        width=int(raw_w) if raw_w not in (None, "") else None,
+                        height=int(raw_h) if raw_h not in (None, "") else None,
+                        duration_sec=float(body.get("duration_sec", 2.0)),
+                        steps=int(body.get("steps", 12)),
+                        backend=str(body.get("backend", "auto")),
+                        model_name=body.get("model_name") or None,
+                        accel_profile=str(body.get("accel_profile", "balanced")),
+                        negative_prompt=str(body.get("negative_prompt", "")),
+                        seed=int(raw_seed) if raw_seed not in (None, "") else None,
+                    )
+                    self._send_json(202, res)
                     return
 
                 if p == "/api/pipeline/validate":

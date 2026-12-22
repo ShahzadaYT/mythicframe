@@ -301,3 +301,79 @@ def process_edit_room_clip(
         "render_ms": int((time.perf_counter() - t0) * 1000),
         "bytes": out.stat().st_size,
     }
+
+
+def process_edit_room_chain(
+    input_path: Path,
+    output_path: Path,
+    operations: list[str],
+) -> dict:
+    """Apply multiple Editing Room operations in ONE single FFmpeg encode pass."""
+    if not operations:
+        raise ValueError("operations list cannot be empty")
+    vfs: list[str] = []
+    afs: list[str] = []
+    labels: list[str] = []
+    for op in operations:
+        spec = EDIT_OPERATIONS.get(op)
+        if not spec:
+            raise ValueError(f"Unsupported edit operation: {op}")
+        labels.append(spec["label"])
+        if spec.get("vf"):
+            vfs.append(spec["vf"])
+        if spec.get("af"):
+            afs.append(spec["af"])
+
+    src = Path(input_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Source clip not found: {src}")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required for Editing Room processing")
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+
+    def _run(include_af: bool) -> subprocess.CompletedProcess:
+        cmd = [ffmpeg, "-y", "-i", str(src)]
+        if vfs:
+            cmd.extend(["-vf", ",".join(vfs)])
+        if include_af and afs:
+            cmd.extend(["-af", ",".join(afs), "-c:a", "aac", "-b:a", "128k"])
+        else:
+            cmd.extend(["-c:a", "copy"])
+        cmd.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(out),
+            ]
+        )
+        try:
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("Editing Room chain timed out after 180s") from exc
+
+    res = _run(include_af=bool(afs))
+    if res.returncode != 0 and afs:
+        res = _run(include_af=False)
+    if res.returncode != 0 or not out.is_file():
+        raise RuntimeError(f"Editing Room chain failed: {res.stderr[-400:]}")
+
+    return {
+        "operations": list(operations),
+        "operation": "+".join(operations),
+        "labels": labels,
+        "label": " → ".join(labels),
+        "input_path": str(src),
+        "output_path": str(out),
+        "render_ms": int((time.perf_counter() - t0) * 1000),
+        "bytes": out.stat().st_size,
+    }

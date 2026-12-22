@@ -2286,6 +2286,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   initCharacterSwap();
   initPipelineUI();
+  initBatchSeeds();
   initCloudProviders();
   initPlaybooks();
   initDirectorChips();
@@ -2832,46 +2833,93 @@ function initEditingRoom() {
     };
   }
 
-  document.querySelectorAll(".edit-op-btn").forEach((btn) => {
-    btn.onclick = async () => {
-      if (!currentSourceRef) {
-        showToast("Select a recent clip or upload an MP4 first", "error");
+  const chainToggle = document.getElementById("edit-chain-toggle");
+  const chainBar = document.getElementById("edit-chain-bar");
+  const chainSummary = document.getElementById("edit-chain-summary");
+  const runChainBtn = document.getElementById("edit-run-chain-btn");
+  const clearChainBtn = document.getElementById("edit-clear-chain-btn");
+  const chainOps = [];
+  const updateChainUI = () => {
+    if (chainBar) chainBar.classList.toggle("hidden", !chainToggle?.checked);
+    if (runChainBtn) runChainBtn.textContent = `Run Chain (${chainOps.length})`;
+    if (chainSummary) {
+      chainSummary.textContent = chainOps.length
+        ? chainOps.map((k) => document.querySelector(`[data-edit-op="${k}"] strong`)?.textContent || k).join(" → ")
+        : "Select 2+ operations to chain in one pass.";
+    }
+    document.querySelectorAll(".edit-op-btn").forEach((b) => {
+      b.classList.toggle("selected", chainOps.includes(b.dataset.editOp));
+    });
+  };
+  if (chainToggle) chainToggle.onchange = updateChainUI;
+  if (clearChainBtn) {
+    clearChainBtn.onclick = () => {
+      chainOps.length = 0;
+      updateChainUI();
+    };
+  }
+
+  const executeEdit = async (payload, triggerBtn) => {
+    if (!currentSourceRef) {
+      showToast("Select a recent clip or upload an MP4 first", "error");
+      return;
+    }
+    if (statusPill) {
+      statusPill.textContent = "Processing…";
+      statusPill.className = "badge-status status-pending_review";
+    }
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const res = await api("/api/edit-room/process", {
+        method: "POST",
+        body: JSON.stringify({ media_url: currentSourceRef, ...payload }),
+      });
+      if (res.output_url) {
+        preview.src = res.output_url;
+        preview.load();
+        if (dlLink) {
+          dlLink.href = res.output_url;
+          dlLink.classList.remove("hidden");
+        }
+      }
+      if (statusPill) {
+        statusPill.textContent = `Done · ${res.render_ms}ms`;
+        statusPill.className = "badge-status status-done";
+      }
+      if (metaText) metaText.textContent = `${res.label} · ${Math.round((res.bytes || 0) / 1024)} KB · ${res.render_ms}ms`;
+      showToast(`${res.label} complete`, "ok");
+    } catch (err) {
+      if (statusPill) {
+        statusPill.textContent = "Failed";
+        statusPill.className = "badge-status status-failed";
+      }
+      showToast(err.message, "error");
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  };
+
+  if (runChainBtn) {
+    runChainBtn.onclick = async () => {
+      if (!chainOps.length) {
+        showToast("Pick at least 1 operation to chain", "error");
         return;
       }
+      await executeEdit({ operations: [...chainOps] }, runChainBtn);
+    };
+  }
+
+  document.querySelectorAll(".edit-op-btn").forEach((btn) => {
+    btn.onclick = async () => {
       const op = btn.dataset.editOp;
-      if (statusPill) {
-        statusPill.textContent = "Processing…";
-        statusPill.className = "badge-status status-pending_review";
+      if (chainToggle?.checked) {
+        const idx = chainOps.indexOf(op);
+        if (idx >= 0) chainOps.splice(idx, 1);
+        else chainOps.push(op);
+        updateChainUI();
+        return;
       }
-      btn.disabled = true;
-      try {
-        const res = await api("/api/edit-room/process", {
-          method: "POST",
-          body: JSON.stringify({ media_url: currentSourceRef, operation: op }),
-        });
-        if (res.output_url) {
-          preview.src = res.output_url;
-          preview.load();
-          if (dlLink) {
-            dlLink.href = res.output_url;
-            dlLink.classList.remove("hidden");
-          }
-        }
-        if (statusPill) {
-          statusPill.textContent = `Done · ${res.render_ms}ms`;
-          statusPill.className = "badge-status status-done";
-        }
-        if (metaText) metaText.textContent = `${res.label} · ${Math.round((res.bytes || 0) / 1024)} KB · ${res.render_ms}ms`;
-        showToast(`${res.label} complete`, "ok");
-      } catch (err) {
-        if (statusPill) {
-          statusPill.textContent = "Failed";
-          statusPill.className = "badge-status status-failed";
-        }
-        showToast(err.message, "error");
-      } finally {
-        btn.disabled = false;
-      }
+      await executeEdit({ operation: op }, btn);
     };
   });
 
@@ -2880,6 +2928,43 @@ function initEditingRoom() {
     document.querySelector('[data-vmode="swap"]')?.click();
     showToast("Opened Character Swap in Video Studio", "info");
   });
+}
+
+function initBatchSeeds() {
+  const wireBatch = (btnId, task, promptId, modelId, resId, stepsId) => {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    btn.onclick = async () => {
+      const prompt = document.getElementById(promptId)?.value.trim() || "";
+      if (!prompt) {
+        showToast("Enter a prompt first to generate 4 seed variations", "error");
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await api("/api/quick-create/batch", {
+          method: "POST",
+          body: JSON.stringify({
+            prompt,
+            count: 4,
+            task,
+            model_name: document.getElementById(modelId)?.value || "auto",
+            resolution: document.getElementById(resId)?.value || "360p",
+            steps: Number(document.getElementById(stepsId)?.value || 8),
+            duration_sec: task === "t2v" ? Number(document.getElementById("quick-duration")?.value || 2) : 0.5,
+          }),
+        });
+        showToast(`Queued ${res.count} seed variations`, "ok");
+        await refreshJobs();
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  };
+  wireBatch("video-batch-btn", "t2v", "quick-prompt-input", "video-model", "video-resolution", "video-steps");
+  wireBatch("photo-batch-btn", "t2i", "photo-prompt-input", "photo-model", "photo-resolution", "photo-steps");
 }
 
 // --- Opt-In Cloud APIs & LAN GPU Providers ---
@@ -3230,6 +3315,28 @@ async function refreshPipeline() {
 }
 
 function initPipelineUI() {
+  const benchBtn = document.getElementById("run-benchmark-btn");
+  const benchBar = document.getElementById("benchmark-result-bar");
+  if (benchBtn && benchBar) {
+    benchBtn.onclick = async () => {
+      benchBtn.disabled = true;
+      benchBtn.textContent = "Benchmarking…";
+      try {
+        const b = await api("/api/benchmark/run", { method: "POST", body: "{}" });
+        benchBar.classList.remove("hidden");
+        benchBar.innerHTML =
+          `<span class="tiny"><strong>Benchmark:</strong> Video 360p <code>${b.video_ms}ms</code> · Photo 512px <code>${b.photo_ms}ms</code></span>` +
+          `<span class="tiny mono muted">profile: ${b.gpu_profile} · rec: ${b.recommended_steps} steps @ ${b.recommended_resolution} (${b.backend})</span>`;
+        showToast(`Benchmark complete (${b.video_ms}ms / ${b.photo_ms}ms)`, "ok");
+      } catch (err) {
+        showToast(err.message, "error");
+      } finally {
+        benchBtn.disabled = false;
+        benchBtn.textContent = "Benchmark GPU";
+      }
+    };
+  }
+
   const unloadBtn = document.getElementById("pipeline-unload-btn");
   if (unloadBtn) {
     unloadBtn.onclick = async () => {

@@ -429,10 +429,13 @@
             </details>
 
             <div class="dock-cta-sticky">
-              <button id="quick-create-btn" type="button" class="btn-primary lg full">
-                <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
-                <span>Generate Video</span>
-              </button>
+              <div class="batch-cta-row">
+                <button id="quick-create-btn" type="button" class="btn-primary lg full">
+                  <svg class="ico-sm" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3" fill="currentColor" stroke="none"/></svg>
+                  <span>Generate Video</span>
+                </button>
+                <button id="video-batch-btn" type="button" class="btn-secondary btn-sm" title="Generate 4 fast seed variations to pick the best one" style="white-space:nowrap;padding:0 10px">4× Seeds</button>
+              </div>
             </div>
             </div>
           </div>
@@ -635,10 +638,13 @@
             </details>
 
             <div class="dock-cta-sticky">
-              <button id="photo-create-btn" type="button" class="btn-primary lg full">
-                <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-                <span>Generate Photo</span>
-              </button>
+              <div class="batch-cta-row">
+                <button id="photo-create-btn" type="button" class="btn-primary lg full">
+                  <svg class="ico-sm" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                  <span>Generate Photo</span>
+                </button>
+                <button id="photo-batch-btn" type="button" class="btn-secondary btn-sm" title="Generate 4 fast seed variations to pick the best one" style="white-space:nowrap;padding:0 10px">4× Seeds</button>
+              </div>
             </div>
           </div>
         </div>
@@ -1316,7 +1322,13 @@ validate_model_stack, retry_job, ...</div>
             </div>
 
             <div>
-              <h3 style="margin:0 0 8px">2. One-Click Operations</h3>
+              <div class="row-between" style="margin-bottom:8px">
+                <h3 style="margin:0">2. One-Click Operations</h3>
+                <label class="row-gap tiny muted" style="cursor:pointer;white-space:nowrap">
+                  <input id="edit-chain-toggle" type="checkbox" />
+                  <span>Chain Mode</span>
+                </label>
+              </div>
               <div class="edit-ops-grid">
                 <button type="button" class="edit-op-btn" data-edit-op="upscale"><strong>2× Upscale</strong><span>Lanczos + subtle sharpen</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="fps_boost"><strong>60fps Boost</strong><span>Smooth 60fps output</span></button>
@@ -1326,6 +1338,13 @@ validate_model_stack, retry_job, ...</div>
                 <button type="button" class="edit-op-btn" data-edit-op="color_cinematic"><strong>Color · Cinematic</strong><span>Vintage film contrast</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="color_warm"><strong>Color · Warm</strong><span>Soft amber warmth</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="stabilize_lufs"><strong>Clean &amp; -14 LUFS</strong><span>Denoise + YouTube audio</span></button>
+              </div>
+              <div id="edit-chain-bar" class="edit-chain-bar hidden">
+                <div id="edit-chain-summary" class="tiny muted mono">Select 2+ operations to chain in one pass.</div>
+                <div class="row-gap">
+                  <button type="button" id="edit-run-chain-btn" class="btn-primary btn-sm">Run Chain (0)</button>
+                  <button type="button" id="edit-clear-chain-btn" class="btn-secondary btn-sm">Clear</button>
+                </div>
               </div>
               <button type="button" id="edit-swap-jump-btn" class="btn-secondary btn-sm" style="margin-top:10px;width:100%">Character Swap (Video Studio) →</button>
             </div>
@@ -1354,6 +1373,7 @@ validate_model_stack, retry_job, ...</div>
           </div>
           <div class="row-gap">
             <span class="badge-status" id="pipeline-state-pill">Idle · VRAM Free</span>
+            <button id="run-benchmark-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Benchmark GPU</button>
             <button id="pipeline-unload-btn" type="button" class="btn-secondary btn-sm">Unload VRAM</button>
           </div>
         </div>
@@ -1361,6 +1381,7 @@ validate_model_stack, retry_job, ...</div>
         <div id="pipeline-gpu-banner" class="gpu-banner">
           <span class="muted tiny mono">Detecting GPU hardware &amp; optimal profile…</span>
         </div>
+        <div id="benchmark-result-bar" class="gpu-banner hidden" style="margin-top:6px;border-color:rgba(229,169,60,0.35)"></div>
 
         <!-- Section 1: 3-Column Top Row (Current Used Presets | Drop ComfyUI Workflow | Scan Existing Models) -->
         <div class="drop-top-3">
