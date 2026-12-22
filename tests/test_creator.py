@@ -12,7 +12,7 @@ from urllib import request as urlreq
 import zipfile
 
 from engine.config import EngineConfig
-from engine.creator import build_instagram_shot_prompts, generate_30_day_calendar, randomize_creator_story
+from engine.creator import build_instagram_shot_prompts, generate_30_day_calendar, get_creator_meta, randomize_creator_story
 from engine.mcp_server import TOOLS
 from engine.server import MythicStudio, create_http_server
 
@@ -29,10 +29,18 @@ class TestAICreatorStudio(unittest.TestCase):
         self.assertIn("no logos and no lettering", shots[0]["prompt"])
         self.assertIn("explicitly clothed", shots[0]["prompt"])
 
+        meta = get_creator_meta()
+        self.assertEqual(len(meta["niches"]), 12)
+        self.assertEqual(len(meta["packs"]), 6)
+
         cal = generate_30_day_calendar(r, pace="steady")
         self.assertEqual(len(cal), 30)
         self.assertEqual(cal[0]["day_num"], 1)
         self.assertEqual(cal[29]["day_num"], 30)
+        self.assertEqual(len({d["hook"] for d in cal}), 30)
+        self.assertEqual(len({d["caption"] for d in cal}), 30)
+        self.assertEqual({d["week"] for d in cal}, {1, 2, 3, 4})
+        self.assertTrue(all(d.get("week_theme") for d in cal))
 
     def test_rest_and_mcp_instagram_pack_and_zip_export(self) -> None:
         self.assertEqual(len(TOOLS), 41)

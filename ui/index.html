@@ -999,41 +999,44 @@
             <p class="subtitle">Zero-prompt realistic Instagram persona builder, multi-shot carousel packs (4:5 / 1:1 / 9:16), and 30-day content calendar.</p>
           </div>
           <div class="segmented" id="creator-subtab-pills">
-            <button type="button" class="seg active" data-ctab="identity">1. Identity &amp; World</button>
-            <button type="button" class="seg" data-ctab="studio">2. Instagram Studio</button>
-            <button type="button" class="seg" data-ctab="calendar">3. 30-Day Calendar</button>
+            <button type="button" class="seg active" data-ctab="identity">1. Identity</button>
+            <button type="button" class="seg" data-ctab="studio">2. Studio</button>
+            <button type="button" class="seg" data-ctab="calendar">3. 30-Day Plan</button>
           </div>
         </div>
 
         <!-- Sub-tab 1: Identity & World -->
-        <div id="creator-tab-identity" class="card">
-          <div class="row-between" style="margin-bottom:10px">
-            <h3>Persona Profile &amp; Persistent World</h3>
-            <div class="row-gap">
-              <select id="creator-profile-select" style="width:200px"><option value="">Select creator…</option></select>
-              <button type="button" id="creator-randomize-btn" class="btn-secondary btn-sm">Randomize Story</button>
+        <div id="creator-tab-identity" style="display:flex;flex-direction:column;gap:12px">
+          <div class="card">
+            <div class="row-between" style="margin-bottom:10px">
+              <h3>Persona Profile &amp; Persistent World</h3>
+              <div class="row-gap">
+                <select id="creator-profile-select" style="width:200px"><option value="">Select creator…</option></select>
+                <button type="button" id="creator-randomize-btn" class="btn-secondary btn-sm">Randomize Story</button>
+              </div>
+            </div>
+            <div class="creator-form-grid">
+              <div class="dock-group"><label class="dock-label" for="creator-name">Name</label><input id="creator-name" type="text" placeholder="e.g. Maya" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-niche">Niche</label><select id="creator-niche"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-age">Age</label><input id="creator-age" type="number" min="18" max="65" value="25" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-city">City</label><input id="creator-city" type="text" placeholder="Austin, TX" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-personality">Personality</label><input id="creator-personality" type="text" placeholder="warm, witty…" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-interests">Interests</label><input id="creator-interests" type="text" placeholder="coffee, morning runs…" /></div>
+            </div>
+            <div class="creator-form-grid" style="margin-top:8px">
+              <div class="dock-group"><label class="dock-label" for="creator-hair">Hair</label><input id="creator-hair" type="text" placeholder="wavy chestnut hair…" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-eyes">Eyes</label><input id="creator-eyes" type="text" placeholder="hazel green eyes…" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-skin">Skin Tone &amp; Texture</label><input id="creator-skin" type="text" placeholder="warm olive skin…" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-marks">Signature Mark</label><input id="creator-marks" type="text" placeholder="light freckles…" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-wardrobe">Closet Outfits</label><input id="creator-wardrobe" type="text" placeholder="comma-separated outfits" /></div>
+              <div class="dock-group"><label class="dock-label" for="creator-rooms">Persistent Rooms</label><input id="creator-rooms" type="text" placeholder="comma-separated locations" /></div>
+            </div>
+            <div class="row-between" style="margin-top:10px">
+              <span class="muted tiny">Explicit clothing &amp; <code>no logos and no lettering</code> are appended automatically on every render.</span>
+              <button type="button" id="creator-save-btn" class="btn-primary btn-sm">Create Creator Profile</button>
             </div>
           </div>
-          <div class="creator-form-grid">
-            <div class="dock-group"><label class="dock-label" for="creator-name">Name</label><input id="creator-name" type="text" placeholder="e.g. Maya" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-niche">Niche</label><select id="creator-niche"></select></div>
-            <div class="dock-group"><label class="dock-label" for="creator-age">Age</label><input id="creator-age" type="number" min="18" max="65" value="25" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-city">City</label><input id="creator-city" type="text" placeholder="Austin, TX" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-personality">Personality</label><input id="creator-personality" type="text" placeholder="warm, witty…" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-interests">Interests</label><input id="creator-interests" type="text" placeholder="coffee, morning runs…" /></div>
-          </div>
-          <div class="creator-form-grid" style="margin-top:8px">
-            <div class="dock-group"><label class="dock-label" for="creator-hair">Hair</label><input id="creator-hair" type="text" placeholder="wavy chestnut hair…" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-eyes">Eyes</label><input id="creator-eyes" type="text" placeholder="hazel green eyes…" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-skin">Skin Tone &amp; Texture</label><input id="creator-skin" type="text" placeholder="warm olive skin…" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-marks">Signature Mark</label><input id="creator-marks" type="text" placeholder="light freckles…" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-wardrobe">Closet Outfits</label><input id="creator-wardrobe" type="text" placeholder="comma-separated outfits" /></div>
-            <div class="dock-group"><label class="dock-label" for="creator-rooms">Persistent Rooms</label><input id="creator-rooms" type="text" placeholder="comma-separated locations" /></div>
-          </div>
-          <div class="row-between" style="margin-top:10px">
-            <span class="muted tiny">Explicit clothing &amp; <code>no logos and no lettering</code> are appended automatically on every render.</span>
-            <button type="button" id="creator-save-btn" class="btn-primary btn-sm">Create Creator Profile</button>
-          </div>
+          <div id="creator-dossier-card" class="card creator-dossier"></div>
         </div>
 
         <!-- Sub-tab 2: No-Prompt Multi-Shot Instagram Studio -->
@@ -1058,26 +1061,44 @@
           </div>
           <div id="creator-export-box" class="result-box hidden"></div>
           <div class="card">
-            <h3>Generated Shots (Keep / Drop QC)</h3>
+            <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
+              <div class="row-gap">
+                <h3 style="margin:0">Generated Shots (Keep / Drop QC)</h3>
+                <span id="creator-qc-summary" class="badge-status">0 kept</span>
+              </div>
+              <div class="segmented" id="creator-qc-filter">
+                <button type="button" class="seg active" data-qcf="all">All</button>
+                <button type="button" class="seg" data-qcf="kept">Kept</button>
+                <button type="button" class="seg" data-qcf="dropped">Dropped</button>
+              </div>
+            </div>
             <div id="creator-gallery-grid" class="dataset-grid"></div>
           </div>
         </div>
 
         <!-- Sub-tab 3: 30-Day Story Content Calendar -->
         <div id="creator-tab-calendar" class="card hidden">
-          <div class="row-between" style="margin-bottom:10px">
+          <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:10px">
             <div>
-              <h3>30-Day Story Content Calendar</h3>
-              <span class="muted tiny">Auto-plans cohesive Feed, Carousel, Story, and 9:16 Reel posts with captions.</span>
+              <h3 style="margin:0">30-Day Story Content Calendar</h3>
+              <span class="muted tiny">30 unique hooks across 4 weekly themes — Feed, Carousel, Story, and 9:16 Reels.</span>
             </div>
-            <div class="row-gap">
+            <div class="row-gap" style="flex-wrap:wrap">
               <select id="creator-pace" style="width:150px">
                 <option value="steady">Steady (Warm-up)</option>
                 <option value="balanced">Balanced</option>
                 <option value="max-growth">Max Growth</option>
               </select>
+              <button type="button" id="creator-export-csv-btn" class="btn-secondary btn-sm">Export CSV</button>
               <button type="button" id="creator-calendar-btn" class="btn-primary btn-sm">Write First 30 Days</button>
             </div>
+          </div>
+          <div class="segmented" id="creator-week-filter" style="margin-bottom:12px;width:fit-content;max-width:100%;flex-wrap:wrap">
+            <button type="button" class="seg active" data-week="all">All 30</button>
+            <button type="button" class="seg" data-week="1">W1 Intro</button>
+            <button type="button" class="seg" data-week="2">W2 Lifestyle</button>
+            <button type="button" class="seg" data-week="3">W3 Craft</button>
+            <button type="button" class="seg" data-week="4">W4 Growth</button>
           </div>
           <div id="creator-calendar-grid" class="calendar-grid"></div>
         </div>

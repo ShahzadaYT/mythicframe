@@ -3240,27 +3240,116 @@ async function refreshCreatorProfiles() {
     activeCreatorId = profiles[0].id;
     sel.value = activeCreatorId;
     await loadCreatorProfile(activeCreatorId);
+  } else {
+    renderCreatorDossier(null);
   }
 }
 
-async function loadCreatorProfile(profileId) {
-  activeCreatorId = profileId;
-  const prof = await api(`/api/creator/profiles/${profileId}`);
+let creatorQcFilter = "all";
+let creatorWeekFilter = "all";
+let lastCreatorProfile = null;
+
+function _fmtBadgeClass(fmt) {
+  const f = String(fmt || "").toLowerCase();
+  if (f.includes("reel")) return "fmt-reel";
+  if (f.includes("carousel")) return "fmt-carousel";
+  if (f.includes("story")) return "fmt-story";
+  return "fmt-feed";
+}
+
+function renderCreatorDossier(prof) {
+  const card = document.getElementById("creator-dossier-card");
+  if (!card) return;
+  const p = prof || {
+    name: document.getElementById("creator-name")?.value.trim() || "Maya",
+    niche: document.getElementById("creator-niche")?.value || "Lifestyle / Travel",
+    age: document.getElementById("creator-age")?.value || 25,
+    city: document.getElementById("creator-city")?.value.trim() || "Austin, TX",
+    personality: document.getElementById("creator-personality")?.value.trim() || "",
+    look: {
+      hair: document.getElementById("creator-hair")?.value.trim() || "",
+      eyes: document.getElementById("creator-eyes")?.value.trim() || "",
+      skin: document.getElementById("creator-skin")?.value.trim() || "",
+      marks: document.getElementById("creator-marks")?.value.trim() || "",
+    },
+    wardrobe: (document.getElementById("creator-wardrobe")?.value || "").split(",").map((s) => s.trim()).filter(Boolean),
+    rooms: (document.getElementById("creator-rooms")?.value || "").split(",").map((s) => s.trim()).filter(Boolean),
+  };
+  const initials = String(p.name || "C").trim().slice(0, 2).toUpperCase();
+  const traits = [p.look?.hair, p.look?.eyes, p.look?.skin, p.look?.marks].filter(Boolean);
+  const outfits = Array.isArray(p.wardrobe) ? p.wardrobe : [];
+  const rooms = Array.isArray(p.rooms) ? p.rooms : [];
+  card.innerHTML = "";
+  const head = document.createElement("div");
+  head.className = "creator-dossier-head";
+  const left = document.createElement("div");
+  left.className = "row-gap";
+  left.style.gap = "12px";
+  left.innerHTML = `<div class="creator-avatar">${initials}</div><div><strong style="font-size:15px">${p.name || "Untitled Creator"}</strong> <span class="muted tiny">· ${p.age || 25} · ${p.city || "Any city"}</span><div class="tiny muted">${p.niche || ""}${p.personality ? ` — ${p.personality}` : ""}</div></div>`;
+  const goBtn = document.createElement("button");
+  goBtn.type = "button";
+  goBtn.className = "btn-secondary btn-sm";
+  goBtn.textContent = "Open Instagram Studio →";
+  goBtn.onclick = () => setCreatorSubtab("studio");
+  head.appendChild(left);
+  head.appendChild(goBtn);
+  card.appendChild(head);
+
+  const chipRow = document.createElement("div");
+  chipRow.className = "creator-chips";
+  for (const t of traits) {
+    const c = document.createElement("span");
+    c.className = "creator-chip";
+    c.textContent = t;
+    chipRow.appendChild(c);
+  }
+  for (const w of outfits.slice(0, 4)) {
+    const c = document.createElement("span");
+    c.className = "creator-chip";
+    c.textContent = `Outfit: ${w}`;
+    chipRow.appendChild(c);
+  }
+  for (const r of rooms.slice(0, 3)) {
+    const c = document.createElement("span");
+    c.className = "creator-chip";
+    c.textContent = `Room: ${r}`;
+    chipRow.appendChild(c);
+  }
+  if (!chipRow.children.length) {
+    const c = document.createElement("span");
+    c.className = "muted tiny";
+    c.textContent = "Click Randomize Story or fill out the form above to preview your live Persona Blueprint.";
+    chipRow.appendChild(c);
+  }
+  card.appendChild(chipRow);
+}
+
+function renderCreatorGalleryAndCalendar(prof) {
+  if (!prof) return;
   const items = prof.items || [];
 
-  // Gallery (day_num === 0)
+  // Gallery (day_num === 0) with QC filter + single-reflow DocumentFragment
   const gallery = document.getElementById("creator-gallery-grid");
-  const studioItems = items.filter((it) => !it.day_num || it.day_num === 0);
+  const qcBadge = document.getElementById("creator-qc-summary");
+  const allStudio = items.filter((it) => !it.day_num || it.day_num === 0);
+  const keptCount = allStudio.filter((it) => it.kept).length;
+  if (qcBadge) qcBadge.textContent = `${keptCount}/${allStudio.length} kept`;
+  const studioItems = allStudio.filter((it) => {
+    if (creatorQcFilter === "kept") return !!it.kept;
+    if (creatorQcFilter === "dropped") return !it.kept;
+    return true;
+  });
   if (gallery) {
     gallery.innerHTML = "";
     if (!studioItems.length) {
-      gallery.innerHTML = `<div class="muted tiny">No shots yet. Pick a pack above and click Generate Multi-Shot Pack.</div>`;
+      gallery.innerHTML = `<div class="muted tiny">${allStudio.length ? "No shots match this QC filter." : "No shots yet. Pick a pack above and click Generate Multi-Shot Pack."}</div>`;
     } else {
+      const frag = document.createDocumentFragment();
       for (const it of studioItems) {
         const card = document.createElement("div");
         card.className = `ds-card ${it.kept ? "" : "dropped"}`;
         const media = it.media_url
-          ? `<img src="${it.media_url}" alt="${it.hook}" />`
+          ? `<img src="${it.media_url}" alt="${it.hook}" loading="lazy" decoding="async" />`
           : `<div class="step-thumb"><span class="spinner"></span></div>`;
         card.innerHTML = `${media}<div class="ds-body"><div class="row-between"><strong class="tiny">${it.hook || it.format}</strong><span class="badge-status ${it.kept ? "status-done" : "status-failed"}">${it.kept ? "keep" : "drop"}</span></div><div class="ds-caption">${it.caption}</div></div>`;
         const img = card.querySelector("img");
@@ -3273,7 +3362,7 @@ async function loadCreatorProfile(profileId) {
         toggle.textContent = it.kept ? "Drop" : "Keep";
         toggle.onclick = async () => {
           await api(`/api/creator/items/${it.id}/keep`, { method: "POST", body: JSON.stringify({ kept: !it.kept }) });
-          await loadCreatorProfile(profileId);
+          await loadCreatorProfile(prof.id);
         };
         actions.appendChild(toggle);
         if (it.media_url) {
@@ -3289,25 +3378,33 @@ async function loadCreatorProfile(profileId) {
           actions.appendChild(reelBtn);
         }
         card.querySelector(".ds-body").appendChild(actions);
-        gallery.appendChild(card);
+        frag.appendChild(card);
       }
+      gallery.appendChild(frag);
     }
   }
 
-  // 30-day calendar (day_num > 0)
+  // 30-day calendar (day_num > 0) with Week filter + color-coded format pills + single-reflow DocumentFragment
   const calGrid = document.getElementById("creator-calendar-grid");
-  const calItems = items.filter((it) => it.day_num > 0);
+  const allCal = items.filter((it) => it.day_num > 0);
+  const calItems = allCal.filter((it) => {
+    if (creatorWeekFilter === "all") return true;
+    const wk = Math.min(4, Math.ceil(Number(it.day_num) / 7));
+    return String(wk) === String(creatorWeekFilter);
+  });
   if (calGrid) {
     calGrid.innerHTML = "";
     if (!calItems.length) {
       calGrid.innerHTML = `<div class="muted tiny">Click Write First 30 Days to generate a story-driven monthly plan.</div>`;
     } else {
+      const frag = document.createDocumentFragment();
       for (const it of calItems) {
+        const wk = Math.min(4, Math.ceil(Number(it.day_num) / 7));
         const card = document.createElement("div");
         card.className = "cal-card";
         card.innerHTML =
-          `<div class="row-between"><strong class="tiny">Day ${it.day_num}</strong><span class="badge-status">${it.format}</span></div>` +
-          `<div class="tiny">${it.hook}</div>` +
+          `<div class="row-between"><strong class="tiny">Day ${it.day_num} <span class="muted">· W${wk}</span></strong><span class="badge-status ${_fmtBadgeClass(it.format)}">${it.format}</span></div>` +
+          `<div class="tiny" style="font-weight:600">${it.hook}</div>` +
           `<div class="ds-caption">${it.caption}</div>`;
         const row = document.createElement("div");
         row.className = "row-gap";
@@ -3318,7 +3415,7 @@ async function loadCreatorProfile(profileId) {
         qBtn.onclick = async () => {
           await api(`/api/creator/items/${it.id}/queue`, { method: "POST", body: "{}" });
           showToast(`Queued Day ${it.day_num}`, "info");
-          pollCreatorProfile(profileId);
+          pollCreatorProfile(prof.id);
         };
         const cpBtn = document.createElement("button");
         cpBtn.type = "button";
@@ -3331,10 +3428,19 @@ async function loadCreatorProfile(profileId) {
         row.appendChild(qBtn);
         row.appendChild(cpBtn);
         card.appendChild(row);
-        calGrid.appendChild(card);
+        frag.appendChild(card);
       }
+      calGrid.appendChild(frag);
     }
   }
+}
+
+async function loadCreatorProfile(profileId) {
+  activeCreatorId = profileId;
+  const prof = await api(`/api/creator/profiles/${profileId}`);
+  lastCreatorProfile = prof;
+  renderCreatorDossier(prof);
+  renderCreatorGalleryAndCalendar(prof);
 }
 
 function pollCreatorProfile(profileId) {
@@ -3359,6 +3465,51 @@ async function initCreatorStudio() {
   document.querySelectorAll("#creator-subtab-pills .seg").forEach((b) => {
     b.onclick = () => setCreatorSubtab(b.dataset.ctab);
   });
+  document.querySelectorAll("#creator-qc-filter .seg").forEach((b) => {
+    b.onclick = () => {
+      creatorQcFilter = b.dataset.qcf || "all";
+      document.querySelectorAll("#creator-qc-filter .seg").forEach((x) => x.classList.toggle("active", x === b));
+      renderCreatorGalleryAndCalendar(lastCreatorProfile);
+    };
+  });
+  document.querySelectorAll("#creator-week-filter .seg").forEach((b) => {
+    b.onclick = () => {
+      creatorWeekFilter = b.dataset.week || "all";
+      document.querySelectorAll("#creator-week-filter .seg").forEach((x) => x.classList.toggle("active", x === b));
+      renderCreatorGalleryAndCalendar(lastCreatorProfile);
+    };
+  });
+  const csvBtn = document.getElementById("creator-export-csv-btn");
+  if (csvBtn) {
+    csvBtn.onclick = () => {
+      const cal = (lastCreatorProfile?.items || []).filter((it) => it.day_num > 0);
+      if (!cal.length) {
+        showToast("Generate the 30-day calendar first", "error");
+        return;
+      }
+      const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const lines = ["Day,Week,Format,Hook,Scene,Caption"];
+      for (const it of cal) {
+        const wk = Math.min(4, Math.ceil(Number(it.day_num) / 7));
+        lines.push([it.day_num, wk, it.format, it.hook, it.scene, it.caption].map(escCsv).join(","));
+      }
+      const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${(lastCreatorProfile?.name || "creator").toLowerCase().replace(/\s+/g, "_")}_30_day_calendar.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("Exported 30-day calendar CSV", "ok");
+    };
+  }
+  for (const id of [
+    "creator-name", "creator-niche", "creator-age", "creator-city", "creator-personality",
+    "creator-hair", "creator-eyes", "creator-skin", "creator-marks", "creator-wardrobe", "creator-rooms",
+  ]) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener("input", () => renderCreatorDossier(null));
+  }
 
   try {
     const meta = await api("/api/creator/meta");
@@ -3397,6 +3548,7 @@ async function initCreatorStudio() {
       document.getElementById("creator-marks").value = r.look.marks;
       document.getElementById("creator-wardrobe").value = r.wardrobe.join(", ");
       document.getElementById("creator-rooms").value = r.rooms.join(", ");
+      renderCreatorDossier(r);
       showToast(`Randomized ${r.name} (${r.niche})`, "info");
     };
   }

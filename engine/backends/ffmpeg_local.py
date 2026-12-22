@@ -78,13 +78,15 @@ class FfmpegLocalBackend(EngineBackend):
         height = max(120, (req.height // 2) * 2)
         duration = max(0.5, min(float(req.duration_sec), 30.0))
 
-        # Seed-derived subtle tone variation so different seeds produce visually distinct clips.
+        # Seed-derived tone variation so different seeds produce visually distinct clips/stills.
         freq_hz = 220 + (abs(req.seed) % 330)
-        hue_deg = abs(req.seed * 37) % 360
+        hue_deg = abs(req.seed * 67) % 360
+        bright = ((abs(req.seed) % 5) - 2) * 0.04
+        contrast = 0.92 + (abs(req.seed) % 4) * 0.08
 
         if req.task == "t2i":
             media_path = output_dir / f"{req.job_id}.png"
-            vf = f"hue=h={hue_deg},scale={width}:{height}"
+            vf = f"hue=h={hue_deg},eq=brightness={bright:.2f}:contrast={contrast:.2f},scale={width}:{height}"
             cmd = [
                 ffmpeg,
                 "-y",

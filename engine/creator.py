@@ -23,6 +23,11 @@ CREATOR_NICHES: list[str] = [
     "Minimalist Fashion",
     "Cozy / Gamer",
     "Culinary",
+    "Photography / Film",
+    "Music / DJ",
+    "Architecture / Design",
+    "Outdoor / Adventure",
+    "Beauty / Skincare",
 ]
 
 INSTAGRAM_FORMATS: dict[str, dict[str, Any]] = {
@@ -37,6 +42,8 @@ CAMERA_STYLES: list[str] = [
     "Candid 35mm Street",
     "85mm Editorial Portrait",
     "Handheld Smartphone Reel",
+    "50mm Analog Film",
+    "Ultra-Wide Travel POV",
 ]
 
 WARDROBE_PRESETS: list[str] = [
@@ -46,6 +53,10 @@ WARDROBE_PRESETS: list[str] = [
     "Summer sundress",
     "Evening monochrome jacket",
     "Cozy knit loungewear",
+    "Tailored trench coat & boots",
+    "Vintage leather bomber",
+    "Relaxed linen button-down",
+    "Utility cargo jacket & tee",
 ]
 
 ROOM_PRESETS: list[str] = [
@@ -54,6 +65,11 @@ ROOM_PRESETS: list[str] = [
     "Aesthetic corner coffee shop",
     "City rooftop at golden hour",
     "Minimalist home studio",
+    "Concrete art gallery atrium",
+    "Warm vinyl listening lounge",
+    "Coastal boardwalk overlook",
+    "Modern sunlit kitchen island",
+    "Neighborhood bookstore alley",
 ]
 
 LIGHTING_PRESETS: list[str] = [
@@ -62,6 +78,9 @@ LIGHTING_PRESETS: list[str] = [
     "Overhead gym ambient",
     "Cozy warm lamp evening",
     "Overcast editorial daylight",
+    "Blue hour city twilight",
+    "Dappled tree-shade noon",
+    "Neon storefront bounce",
 ]
 
 EXPRESSION_PRESETS: list[str] = [
@@ -70,6 +89,8 @@ EXPRESSION_PRESETS: list[str] = [
     "Confident eye contact",
     "Relaxed neutral glance",
     "Playful wink",
+    "Thoughtful gaze off-camera",
+    "Focused mid-motion",
 ]
 
 INSTA_SHOT_PACKS: dict[str, dict[str, Any]] = {
@@ -90,6 +111,29 @@ INSTA_SHOT_PACKS: dict[str, dict[str, Any]] = {
             ("Candid Walk", "Candid 35mm Street", "Golden hour warm sun", "Candid mid-laugh"),
             ("Close-Up Detail", "iPhone Front Selfie", "Soft window daylight", "Soft natural smile"),
             ("Closing Look", "Full-Length Mirror Shot", "Cozy warm lamp evening", "Relaxed neutral glance"),
+        ],
+    },
+    "golden-editorial": {
+        "id": "golden-editorial",
+        "label": "Golden Hour Editorial · 5 Shots",
+        "shots": [
+            ("Hero Close-Up", "85mm Editorial Portrait", "Golden hour warm sun", "Confident eye contact"),
+            ("Sun Flare Walk", "50mm Analog Film", "Golden hour warm sun", "Candid mid-laugh"),
+            ("Side Profile", "85mm Editorial Portrait", "Blue hour city twilight", "Thoughtful gaze off-camera"),
+            ("Candid Glance", "Candid 35mm Street", "Golden hour warm sun", "Soft natural smile"),
+            ("Wide Atmosphere", "Ultra-Wide Travel POV", "Blue hour city twilight", "Relaxed neutral glance"),
+        ],
+    },
+    "travel-diary": {
+        "id": "travel-diary",
+        "label": "Travel Diary · 6 Shots",
+        "shots": [
+            ("Morning Coffee Stop", "50mm Analog Film", "Soft window daylight", "Soft natural smile"),
+            ("City Overlook POV", "Ultra-Wide Travel POV", "Golden hour warm sun", "Thoughtful gaze off-camera"),
+            ("Street Crossing", "Candid 35mm Street", "Overcast editorial daylight", "Focused mid-motion"),
+            ("Mirror Hotel Fit", "Full-Length Mirror Shot", "Soft window daylight", "Confident eye contact"),
+            ("Sunset Walk", "Handheld Smartphone Reel", "Golden hour warm sun", "Candid mid-laugh"),
+            ("Night Lights Wrap", "50mm Analog Film", "Neon storefront bounce", "Playful wink"),
         ],
     },
     "lifestyle-6": {
@@ -124,22 +168,102 @@ INSTA_SHOT_PACKS: dict[str, dict[str, Any]] = {
     },
 }
 
-_NAMES = ["Maya", "Sora", "Elena", "Nadia", "Chloe", "Kira", "Amara", "Zoe"]
-_CITIES = ["Austin, TX", "Miami, FL", "Toronto, ON", "London, UK", "Lisbon, PT", "Vancouver, BC"]
-_HAIR = ["wavy chestnut hair", "sleek jet-black bob", "honey blonde layered hair", "copper auburn waves", "dark espresso curls"]
-_EYES = ["hazel green eyes", "warm brown eyes", "light grey-blue eyes", "deep amber eyes"]
-_SKIN = ["warm olive skin with subtle freckles", "light neutral skin with natural texture", "rich golden-brown skin", "sun-kissed fair skin"]
-_MARKS = ["tiny mole above left cheekbone", "light nose freckles", "distinctive dimples", "clean natural brow arch"]
-_PERSONALITIES = ["warm, witty, effortlessly grounded", "ambitious, playful, coffee-obsessed", "calm, minimalist, quietly confident"]
+_NAMES = [
+    "Maya", "Sora", "Mateo", "Amara", "Priya", "Kai", "Elena", "Tariq", "Mei", "Chloe",
+    "Liam", "Noor", "Sofia", "Devon", "Hana", "Lucas", "Zara", "Diego", "Aisha", "Kenji",
+]
+_CITIES = [
+    "Austin, TX", "Tokyo, JP", "Seoul, KR", "London, UK", "Lisbon, PT", "Dubai, UAE",
+    "Melbourne, AU", "Toronto, ON", "Barcelona, ES", "New York, NY", "Paris, FR",
+    "Vancouver, BC", "Singapore", "Stockholm, SE", "Miami, FL", "Mexico City, MX",
+]
+_HAIR = [
+    "wavy chestnut hair", "sleek jet-black bob", "honey blonde layered hair", "copper auburn waves",
+    "dark espresso curls", "textured short crop", "shoulder-length soft shag", "braided dark coils",
+    "ash brown curtain bangs", "cropped curly fade",
+]
+_EYES = [
+    "hazel green eyes", "warm brown eyes", "light grey-blue eyes", "deep amber eyes",
+    "dark obsidian eyes", "olive flecked eyes",
+]
+_SKIN = [
+    "warm olive skin with subtle freckles", "light neutral skin with natural texture",
+    "rich golden-brown skin", "sun-kissed fair skin", "deep espresso radiant skin",
+    "soft bronze undertone skin",
+]
+_MARKS = [
+    "tiny mole above left cheekbone", "light nose freckles", "distinctive dimples",
+    "clean natural brow arch", "warm smile lines around eyes", "subtle cleft chin",
+]
+_PERSONALITIES = [
+    "warm, witty, effortlessly grounded",
+    "ambitious, playful, coffee-obsessed",
+    "calm, minimalist, quietly confident",
+    "curious, adventurous, spontaneous",
+    "observant, artistic, dry humor",
+    "energetic, encouraging, community-first",
+]
 _INTERESTS_BY_NICHE: dict[str, str] = {
-    "Fitness / Gym": "morning strength training, iced matcha, trail runs, meal prep",
-    "Lifestyle / Travel": "boutique cafes, coastal road trips, film photography, Sunday markets",
-    "Street Editorial": "vintage thrifting, architectural walks, vinyl shops, late-night ramen",
-    "Tech / Founder": "product design, minimalist desks, espresso bars, weekend hikes",
-    "Minimalist Fashion": "neutral tailoring, gallery mornings, linen sets, quiet luxury",
-    "Cozy / Gamer": "indie games, mechanical keyboards, rainy-day playlists, ramen bowls",
-    "Culinary": "sourdough baking, farmers markets, ceramic tableware, home espresso",
+    "Fitness / Gym": "morning strength training, iced matcha, trail runs, meal prep, mobility work",
+    "Lifestyle / Travel": "boutique cafes, coastal road trips, film photography, Sunday markets, hidden courtyards",
+    "Street Editorial": "vintage thrifting, architectural walks, vinyl shops, late-night ramen, concrete plazas",
+    "Tech / Founder": "product design, minimalist desks, espresso bars, weekend hikes, hardware prototypes",
+    "Minimalist Fashion": "neutral tailoring, gallery mornings, linen sets, quiet luxury, capsule wardrobes",
+    "Cozy / Gamer": "indie games, mechanical keyboards, rainy-day playlists, ramen bowls, desk lighting",
+    "Culinary": "sourdough baking, farmers markets, ceramic tableware, home espresso, spice blends",
+    "Photography / Film": "35mm street rolls, darkroom prints, golden hour walks, vintage lenses, zine layouts",
+    "Music / DJ": "crate digging, rooftop sunset sets, analog synths, late studio sessions, headphone checks",
+    "Architecture / Design": "brutalist facades, natural light studies, sculptural furniture, blueprint sketches, museum cafes",
+    "Outdoor / Adventure": "alpine ridgelines, camp coffee, trail mapping, cold plunges, golden dusk bivouacs",
+    "Beauty / Skincare": "morning glass-skin routine, botanical serums, clean daylight swatches, minimalist vanities, SPF habits",
 }
+
+# 30 unique, non-repeating story hooks grouped into 4 cohesive weekly themes.
+_WEEKLY_HOOKS: list[tuple[int, str, str]] = [
+    # Week 1: Intro & Daily Rhythm (Days 1-7)
+    (1, "Intro & Daily Rhythm", "First cup before the city wakes up"),
+    (1, "Intro & Daily Rhythm", "Quick intro: what I'm actually building this year"),
+    (1, "Intro & Daily Rhythm", "Three non-negotiables in my morning routine"),
+    (1, "Intro & Daily Rhythm", "The uniform I keep reaching for all week"),
+    (1, "Intro & Daily Rhythm", "Five-minute reset when energy dips at 3pm"),
+    (1, "Intro & Daily Rhythm", "Weekend walk with no headphones, just street noise"),
+    (1, "Intro & Daily Rhythm", "Sunday night prep that saves my whole Monday"),
+    # Week 2: Lifestyle & City Deep Dive (Days 8-14)
+    (2, "Lifestyle & City Deep Dive", "My favorite quiet corner in town right now"),
+    (2, "Lifestyle & City Deep Dive", "One neighborhood spot that never misses"),
+    (2, "Lifestyle & City Deep Dive", "Golden hour light hit this street perfectly"),
+    (2, "Lifestyle & City Deep Dive", "Unfiltered daylight check — zero heavy edits"),
+    (2, "Lifestyle & City Deep Dive", "What's actually inside my everyday tote bag"),
+    (2, "Lifestyle & City Deep Dive", "Mid-week errand run turned mini photo walk"),
+    (2, "Lifestyle & City Deep Dive", "Saturday market haul & slow afternoon plans"),
+    # Week 3: Craft & Behind the Scenes (Days 15-21)
+    (3, "Craft & Behind the Scenes", "Raw frame vs. final color — side by side"),
+    (3, "Craft & Behind the Scenes", "Mistake I stopped making after months of testing"),
+    (3, "Craft & Behind the Scenes", "Three tiny details that elevate any simple shot"),
+    (3, "Craft & Behind the Scenes", "How I pick locations with natural bounce light"),
+    (3, "Craft & Behind the Scenes", "Behind the lens from today's 20-minute session"),
+    (3, "Craft & Behind the Scenes", "Gear & setup breakdown — keeping it lightweight"),
+    (3, "Craft & Behind the Scenes", "One playlist + one project on a rainy afternoon"),
+    # Week 4: Community, Q&A & Milestones (Days 22-30)
+    (4, "Community, Q&A & Milestones", "Answering the top question sitting in my DMs"),
+    (4, "Community, Q&A & Milestones", "Unpopular opinion that actually works for me"),
+    (4, "Community, Q&A & Milestones", "Three favorites I'd re-buy without thinking"),
+    (4, "Community, Q&A & Milestones", "Throwback moment vs. where things stand today"),
+    (4, "Community, Q&A & Milestones", "Help me pick next week's shoot location"),
+    (4, "Community, Q&A & Milestones", "Honest check-in: what felt harder than expected"),
+    (4, "Community, Q&A & Milestones", "Small wins worth celebrating this month"),
+    (4, "Community, Q&A & Milestones", "A quiet evening wind-down before the month wraps"),
+    (4, "Community, Q&A & Milestones", "Day 30 wrap: what worked, what's next"),
+]
+
+_CAPTION_TEMPLATES: list[str] = [
+    "{hook}. Caught this around {city} between {topic}. #{tag}",
+    "Day {day} in {city} — {hook}. Leaning into {topic} today. #{tag}",
+    "{hook} ✨ Slow moment with {topic} in {city}. #{tag}",
+    "Notes from {city}: {hook}. Always coming back to {topic}. #{tag}",
+    "{hook}. Simple rhythm, real texture, {topic} energy. #{tag}",
+    "Checking in from {city} — {hook}. Big week for {topic}. #{tag}",
+]
 
 
 def get_creator_meta() -> dict[str, Any]:
@@ -161,7 +285,7 @@ def randomize_creator_story(niche: str = "Lifestyle / Travel") -> dict[str, Any]
     return {
         "name": rng.choice(_NAMES),
         "niche": clean_niche,
-        "age": rng.randint(22, 31),
+        "age": rng.randint(21, 34),
         "city": rng.choice(_CITIES),
         "personality": rng.choice(_PERSONALITIES),
         "interests": _INTERESTS_BY_NICHE.get(clean_niche, _INTERESTS_BY_NICHE["Lifestyle / Travel"]),
@@ -171,8 +295,8 @@ def randomize_creator_story(niche: str = "Lifestyle / Travel") -> dict[str, Any]
             "skin": rng.choice(_SKIN),
             "marks": rng.choice(_MARKS),
         },
-        "wardrobe": rng.sample(WARDROBE_PRESETS, 3),
-        "rooms": rng.sample(ROOM_PRESETS, 2),
+        "wardrobe": rng.sample(WARDROBE_PRESETS, 4),
+        "rooms": rng.sample(ROOM_PRESETS, 3),
     }
 
 
@@ -243,14 +367,14 @@ def build_instagram_shot_prompts(
 
 
 def generate_30_day_calendar(profile: dict[str, Any], *, pace: str = "steady") -> list[dict[str, Any]]:
-    """Deterministically generate a 30-day story-driven Instagram content calendar."""
-    name = str(profile.get("name") or "Creator")
+    """Generate a 30-day story-driven Instagram content calendar with 30 unique hooks & weekly themes."""
     niche = str(profile.get("niche") or "Lifestyle / Travel")
     city = str(profile.get("city") or "the city")
     interests = [x.strip() for x in str(profile.get("interests") or "coffee, morning walks, design").split(",") if x.strip()]
     wardrobe = profile.get("wardrobe") if isinstance(profile.get("wardrobe"), list) and profile.get("wardrobe") else WARDROBE_PRESETS
     rooms = profile.get("rooms") if isinstance(profile.get("rooms"), list) and profile.get("rooms") else ROOM_PRESETS
     look_desc = _describe_look(profile)
+    tag = niche.lower().split("/")[0].strip().replace(" ", "")
 
     if pace == "max-growth":
         formats = ["9:16 Reel", "4:5 Carousel", "9:16 Reel", "9:16 Story", "9:16 Reel"]
@@ -259,32 +383,27 @@ def generate_30_day_calendar(profile: dict[str, Any], *, pace: str = "steady") -
     else:  # steady
         formats = ["4:5 Feed", "9:16 Story", "4:5 Carousel", "9:16 Reel", "4:5 Feed"]
 
-    hooks = [
-        "Morning reset before the day gets loud",
-        "POV: finding the quietest corner in town",
-        "Three small habits keeping me consistent",
-        "Quick fit check before heading out",
-        "Behind the lens from today's shoot",
-        "Golden hour always wins",
-    ]
-
     calendar: list[dict[str, Any]] = []
     for day in range(1, 31):
+        week, week_theme, hook = _WEEKLY_HOOKS[day - 1]
         fmt = formats[(day - 1) % len(formats)]
         outfit = str(wardrobe[(day - 1) % len(wardrobe)])
         room = str(rooms[(day - 1) % len(rooms)])
         topic = interests[(day - 1) % len(interests)]
-        hook = hooks[(day - 1) % len(hooks)]
+        light = LIGHTING_PRESETS[(day - 1) % len(LIGHTING_PRESETS)]
+        tpl = _CAPTION_TEMPLATES[(day - 1) % len(_CAPTION_TEMPLATES)]
         scene = f"{room} — {topic}"
-        caption = f"Day {day}: {hook}. Little moments around {city} with {topic}. ✨ #{niche.lower().split('/')[0].strip()}"
+        caption = tpl.format(day=day, hook=hook, city=city, topic=topic, tag=tag)
         prompt = (
             f"Candid photorealistic photo of {look_desc}, wearing {outfit}, in {room}, "
-            f"theme: {topic}. Soft natural daylight, authentic skin texture, explicitly clothed, "
+            f"theme: {topic}. {light}, authentic skin texture, explicitly clothed, "
             "no logos and no lettering."
         )
         calendar.append(
             {
                 "day_num": day,
+                "week": week,
+                "week_theme": week_theme,
                 "format": fmt,
                 "hook": hook,
                 "scene": scene,
