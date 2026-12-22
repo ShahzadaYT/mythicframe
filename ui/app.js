@@ -46,6 +46,8 @@ function switchView(viewName) {
   document.querySelectorAll(".view").forEach((v) => v.classList.add("hidden"));
   const target = document.getElementById(`view-${viewName}`);
   if (target) target.classList.remove("hidden");
+  const ws = document.querySelector(".workspace");
+  if (ws) ws.scrollTop = 0;
   document.querySelectorAll(".nav-btn").forEach((b) => {
     const isFilmBtn = b.dataset.group === "film";
     b.classList.toggle("active", b.dataset.view === viewName || (isFilmBtn && FILM_VIEWS.has(viewName)));
@@ -900,7 +902,7 @@ async function selectProject(id) {
       row.className = "item-row";
       row.innerHTML = `<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1"><span class="shot-index">${String(
         i + 1
-      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${s.title}</strong> <span class="muted">(${s.duration_sec}s · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.prompt}</div></div></div>`;
+      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${s.title}</strong> <span class="muted">(${s.task === "t2i" || !Number(s.duration_sec) ? "still" : `${s.duration_sec}s`} · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.prompt}</div></div></div>`;
       const acts = document.createElement("div");
       acts.className = "item-actions";
       const editBtn = document.createElement("button");

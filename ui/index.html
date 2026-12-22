@@ -15,7 +15,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.6.1</span>
+        <span class="version-tag" id="app-version-tag">v2.6.2</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -1720,10 +1720,15 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
           <button id="generate-all-btn" type="button" class="btn-primary">Generate All Pending</button>
         </div>
 
-        <div class="card">
-          <h3>Starter Templates</h3>
-          <div id="templates-bar" class="template-grid"></div>
-        </div>
+        <details class="adv-drawer">
+          <summary class="adv-summary">
+            <span>Starter Templates</span>
+            <span class="tiny muted">Optional 3–4 shot presets</span>
+          </summary>
+          <div class="adv-body">
+            <div id="templates-bar" class="template-grid"></div>
+          </div>
+        </details>
 
         <div class="card">
           <h3>Storyboard Shots</h3>

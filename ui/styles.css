@@ -245,7 +245,7 @@ body {
   flex-direction: column;
   gap: 14px;
 }
-.view { display: flex; flex-direction: column; gap: 14px; }
+.view { display: flex; flex-direction: column; gap: 14px; flex-shrink: 0; }
 
 .page-head {
   display: flex;
@@ -1623,12 +1623,15 @@ a { color: var(--accent); }
 .film-stepper-bar {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
+  min-height: 44px;
   gap: 4px;
   padding: 4px;
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--border);
   overflow-x: auto;
+  overflow-y: hidden;
 }
 .film-step-btn {
   flex: 1;
