@@ -345,7 +345,7 @@ document.addEventListener("keydown", (e) => {
     document.getElementById("shortcuts-modal").classList.toggle("hidden");
     return;
   }
-  const views = ["quick", "photo", "assets", "drop", "bible", "shots", "takes", "cut"];
+  const views = ["quick", "photo", "drama", "creator", "assets", "bible", "drop", "agents"];
   const idx = Number(e.key) - 1;
   if (idx >= 0 && idx < views.length && e.key.length === 1) {
     switchView(views[idx]);
@@ -2874,7 +2874,18 @@ function initPromptOptimizer() {
       famEl.textContent = `${res.family} · ${res.notes}`;
       textEl.textContent = res.compiled_prompt;
       preview.classList.remove("hidden");
-      showToast(`Compiled for ${res.family}`, "ok");
+      let stepNote = "";
+      const recSteps = Number(res.sampling?.recommended_steps || 0);
+      if (recSteps > 0) {
+        const clamped = Math.max(4, Math.min(20, Math.round(recSteps)));
+        const vs = document.getElementById("video-steps");
+        const vv = document.getElementById("video-steps-val");
+        if (vs) vs.value = String(clamped);
+        if (vv) vv.textContent = String(clamped);
+        updateAdvSummaries();
+        stepNote = ` (${clamped} steps)`;
+      }
+      showToast(`Compiled for ${res.family}${stepNote}`, "ok");
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -2912,7 +2923,18 @@ function initPromptOptimizer() {
         });
         inp.value = res.compiled_prompt;
         document.getElementById("photo-char-count").textContent = `${inp.value.length} chars`;
-        showToast(`Optimized for ${res.family}`, "ok");
+        let stepNote = "";
+        const recSteps = Number(res.sampling?.recommended_steps || 0);
+        if (recSteps > 0) {
+          const clamped = Math.max(4, Math.min(20, Math.round(recSteps)));
+          const ps = document.getElementById("photo-steps");
+          const pv = document.getElementById("photo-steps-val");
+          if (ps) ps.value = String(clamped);
+          if (pv) pv.textContent = String(clamped);
+          updateAdvSummaries();
+          stepNote = ` (${clamped} steps)`;
+        }
+        showToast(`Optimized for ${res.family}${stepNote}`, "ok");
       } catch (err) {
         showToast(err.message, "error");
       } finally {
