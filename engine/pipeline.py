@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass, field
 import gc
 import hashlib
 import json
+import re
 import shutil
 from functools import lru_cache
 from pathlib import Path
@@ -37,7 +38,7 @@ MODEL_FAMILIES: dict[str, dict[str, Any]] = {
         "kind": "video",
         "vae": "vae-h3",
         "text_encoders": ["qwen"],
-        "optional": ["vision_encoder", "audio_encoder", "lora"],
+        "optional": ["audio_vae", "vision_encoder", "audio_encoder", "lora"],
         "diffusers_class": "DiffusionPipeline",
     },
     "hunyuan": {
@@ -126,7 +127,7 @@ VAE_CHANNELS: dict[str, int] = {
 INFERENCE_PRESETS: dict[str, dict[str, Any]] = {
     "ltx": {"scheduler": "flow_match_euler", "guidance_scale": 3.0, "flow_shift": 3.0},
     "wan": {"scheduler": "flow_match_euler", "guidance_scale": 5.0, "flow_shift": 5.0},
-    "minimax-h3": {"scheduler": "flow_match_euler", "guidance_scale": 4.5, "flow_shift": 3.0},
+    "minimax-h3": {"scheduler": "minimax_h3", "guidance_scale": None, "flow_shift": None},
     "hunyuan": {"scheduler": "flow_match_euler", "guidance_scale": 6.0, "flow_shift": 7.0},
     "flux": {"scheduler": "flow_match_euler", "guidance_scale": 3.5, "flow_shift": 3.0},
     "z-image": {"scheduler": "flow_match_euler", "guidance_scale": 0.0, "flow_shift": 3.0},
@@ -223,6 +224,37 @@ def _header(path: str, _mtime: float) -> dict[str, Any]:
     return header
 
 
+def _h3_blocker(path: Path, header: dict[str, Any], vae_path: str | None, encoder_path: str | None) -> str | None:
+    name = path.stem.lower()
+    if "adaln_t_table" not in header or "audio_patch_proj.weight" not in header:
+        return "only the condensed (pruned) INT8 H3 video files work so far"
+    if "ref2va" in name or "ref2v" in name:
+        return "the reference version of H3 is not supported yet, use the fl2va file"
+    if header.get("blocks.0.attn.out_proj.weight", {}).get("dtype") != "I8":
+        return "only the INT8 version works so far"
+    if not vae_path or not Path(vae_path).is_file():
+        return "no H3 video VAE paired"
+    vae = _header(vae_path, Path(vae_path).stat().st_mtime)
+    if vae.get("decoder.x_embedder.weight", {}).get("shape") != [2048, 24]:  # the H3 image VAE is [1024, 24]
+        return "needs the H3 video VAE (minimax_h3_video_vae)"
+    if not encoder_path or not Path(encoder_path).is_file():
+        return "no Qwen3-VL 32B text encoder paired"
+    encoder = _header(encoder_path, Path(encoder_path).stat().st_mtime)
+    if encoder.get("model.layers.0.mlp.down_proj.weight", {}).get("dtype") != "I8":
+        return "needs the INT8 text encoder (qwen3vl_32b_minimax_h3_int8_convrot)"
+    return None
+
+
+def distilled_steps(lora_paths: list[str] | None) -> int | None:
+    """Step count a speed-up LoRA was made for ("...turbo_4step..."), or None for ordinary LoRAs."""
+    for ref in lora_paths or []:
+        name = Path(ref).stem.lower()
+        found = re.search(r"(\d+)[ _-]?step(?!\d)", name)
+        if any(tag in name for tag in ("turbo", "lightx2v", "fastwan", "distill")):
+            return int(found[1]) if found else 4
+    return None
+
+
 def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[str, str] | None) -> str | None:
     """Why MythicFrame's own engine cannot run this model, or None when it can. Reads file headers only."""
     p = Path(path)
@@ -236,6 +268,8 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
         header = _header(str(p), p.stat().st_mtime)
     except (OSError, ValueError):
         return "unreadable file"
+    if arch == "minimax-h3":
+        return _h3_blocker(p, header, vae_path, (text_encoders or {}).get("qwen"))
     if any(v.get("dtype") in ("I8", "I4") for v in header.values()):
         return "INT8/INT4 weights, needs the FP8, BF16 or FP16 version"
     if arch == "sdxl":
@@ -258,17 +292,22 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
 # Several encoders/VAEs share a type (Qwen3 4B vs Qwen3-VL 32B, Wan 2.1 vs 2.2 VAE); these names mark the right one.
 _FILE_HINTS: dict[str, tuple[str, ...]] = {
     "z-image": ("qwen_3_4b", "qwen3_4b", "qwen3-4b", "qwen-3-4b"),
-    "minimax-h3": ("minimax_h3", "minimax-h3", "qwen3vl_32b"),
+    "minimax-h3": ("minimax_h3_int8", "minimax_h3_video_vae_int8", "minimax_h3_video_vae", "minimax_h3", "minimax-h3", "qwen3vl_32b"),
     "wan2.2-5b": ("wan2_2", "wan2.2", "wan22"),
     "wan": ("wan_2.1", "wan2_1", "wan2.1", "wan21"),
 }
 
 
 def _prefer(items: list[dict[str, Any]], arch: str, model_path: str = "") -> list[dict[str, Any]]:
-    """Stable sort: files whose name marks them as made for this model come first."""
+    """Stable sort: files whose name marks them as made for this model come first, best hint first."""
     key = "wan2.2-5b" if arch == "wan" and "5b" in Path(model_path).stem.lower() else arch
     hints = _FILE_HINTS.get(key, ())
-    return sorted(items, key=lambda i: not any(h in Path(str(i.get("path") or "")).stem.lower() for h in hints))
+
+    def rank(item: dict[str, Any]) -> int:
+        stem = Path(str(item.get("path") or "")).stem.lower()
+        return next((n for n, h in enumerate(hints) if h in stem), len(hints))
+
+    return sorted(items, key=rank)
 
 
 def _pick_vae(target_sub: str, vaes: list[dict[str, Any]]) -> str | None:
@@ -497,7 +536,7 @@ def resolve_model_stacks(
         )
 
         audio_vae_path = ov.get("audio_vae_path") or (
-            str(audio_vaes[0]["path"]) if ("audio_vae" in spec["optional"] and audio_vaes) else None
+            str(_prefer(audio_vaes, arch)[0]["path"]) if ("audio_vae" in spec["optional"] and audio_vaes) else None
         )
         audio_encoder_path = ov.get("audio_encoder_path") or (
             str(audio_encoders[0]["path"]) if ("audio_encoder" in spec["optional"] and audio_encoders) else None
@@ -511,6 +550,10 @@ def resolve_model_stacks(
 
         ov_loras = ov.get("lora_paths") if isinstance(ov.get("lora_paths"), list) else []
         lora_paths = [str(x) for x in ov_loras if x]
+        if arch == "minimax-h3" and not ov:
+            # H3 streams from disk, so every step is slow; start with the 4-step LoRA when it is installed.
+            turbo = next((str(l["path"]) for l in loras if "h3_fl2v_turbo_4step" in Path(str(l["path"])).stem.lower()), None)
+            lora_paths = [turbo] if turbo else []
 
         missing: list[str] = []
         if not self_contained:

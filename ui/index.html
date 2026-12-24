@@ -15,7 +15,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.6.4</span>
+        <span class="version-tag" id="app-version-tag">v2.7.0</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -1502,7 +1502,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
                 </tr>
                 <tr>
                   <td><span class="slot-num mono">05</span>LoRA</td>
-                  <td><select id="wire-lora-select"><option value="">None</option></select></td>
+                  <td><div style="display:flex;gap:8px"><select id="wire-lora-select" style="flex:1;min-width:0"><option value="">None</option></select><input id="wire-lora-strength" type="number" min="0" max="2" step="0.05" value="1" aria-label="LoRA strength" title="LoRA strength" style="width:72px" /></div></td>
                 </tr>
                 <tr>
                   <td><span class="slot-num mono">06</span>Audio VAE / Enc</td>

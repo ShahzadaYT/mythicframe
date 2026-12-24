@@ -1,0 +1,425 @@
+"""MiniMax H3 (video + sound) from the condensed INT8 single files, no ComfyUI.
+
+The transformer (19.5 GB) and text encoder (27 GB) are larger than a 16 GB card and most PCs' RAM, so their blocks are
+read from disk as they are needed. As many transformer blocks as fit stay in VRAM; the text encoder makes one pass.
+"""
+
+from __future__ import annotations
+
+import gc
+import json
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+
+from engine.backends.native_loader import PackedLinear, UnsupportedModelFile, apply_lora, read_lora, split_strength
+
+FPS = 24
+_DTYPES = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16, "I8": torch.int8, "U8": torch.uint8}
+
+
+class WeightFile:
+    """Plain safetensors reader. Memory-mapping these files counts against Windows' commit limit and can crash."""
+
+    def __init__(self, path: str | Path):
+        self._f = open(path, "rb")
+        size = int.from_bytes(self._f.read(8), "little")
+        self.header = json.loads(self._f.read(size))
+        self.metadata = self.header.pop("__metadata__", None) or {}
+        self._base = 8 + size
+        self._buffer = torch.empty(0, dtype=torch.uint8)
+
+    def read(self, key: str, device: str = "cuda") -> torch.Tensor:
+        info = self.header[key]
+        start, end = info["data_offsets"]
+        if self._buffer.numel() < end - start:
+            self._buffer = torch.empty(end - start, dtype=torch.uint8, pin_memory=device == "cuda")
+        view = self._buffer[: end - start]
+        self._f.seek(self._base + start)
+        if self._f.readinto(memoryview(view.numpy())) != end - start:
+            raise UnsupportedModelFile(f"{Path(self._f.name).name} is incomplete; copy or download it again.")
+        return view.to(device, copy=True).view(_DTYPES[info["dtype"]]).reshape(info["shape"])
+
+    def kind(self, base: str) -> str | None:
+        """Packed kind of a layer, or None when its weight is stored uncompressed."""
+        if f"{base}.comfy_quant" not in self.header:
+            return None
+        conf = json.loads(bytes(self.read(f"{base}.comfy_quant", "cpu").tolist()))
+        if conf.get("format") != "int8_tensorwise" or conf.get("convrot_groupsize", 256) != 256:
+            raise UnsupportedModelFile(f"{Path(self._f.name).name} uses {conf.get('format')} weights, which cannot be decoded yet.")
+        return "int8rot" if conf.get("convrot") else "int8"
+
+    def close(self) -> None:
+        self._f.close()
+
+
+def _read_layers(f: WeightFile, prefix: str | tuple[str, ...], convert) -> tuple[dict, dict]:
+    """Read every tensor below prefix: (plain tensors, {weight key: (raw, kind, scale)}), renamed by convert."""
+    plain, raws, scales, kind = {}, {}, {}, None
+    for key in f.header:
+        if not key.startswith(prefix) or key.endswith((".comfy_quant", ".weight_scale")):
+            continue
+        base, _, leaf = key.rpartition(".")
+        layer_kind = f.kind(base) if leaf == "weight" else None
+        if layer_kind is None:
+            plain[key] = f.read(key)
+        else:
+            kind = layer_kind
+            raws[key] = f.read(key).view(torch.uint8)
+            scales[key] = f.read(f"{base}.weight_scale").float().reshape(-1, 1).expand(raws[key].shape[0], 1)
+    raws, scales = convert(raws), convert(scales)
+    return convert(plain), {k: (v, kind, scales[k]) for k, v in raws.items()}
+
+
+def _fill(model: nn.Module, plain: dict, packed: dict, dtype: torch.dtype = torch.bfloat16) -> None:
+    """Put tensors into a (meta) model. Reuses PackedLinear shells so attached LoRAs survive streaming."""
+    for key, (raw, kind, scale) in packed.items():
+        name = key.removesuffix(".weight")
+        module = model.get_submodule(name)
+        if not isinstance(module, PackedLinear):
+            if tuple(module.weight.shape) != tuple(raw.shape):
+                raise UnsupportedModelFile(f"Shape mismatch at {name}: file {tuple(raw.shape)}, model {tuple(module.weight.shape)}")
+            parent, _, leaf = name.rpartition(".")
+            shell = PackedLinear(None, kind, None)
+            setattr(model.get_submodule(parent), leaf, shell)
+            module = shell
+        module.raw, module.scale = raw, scale.contiguous()
+    for key, val in plain.items():
+        parent, _, leaf = key.rpartition(".")
+        module = model.get_submodule(parent)
+        if isinstance(module, PackedLinear):
+            module.bias = nn.Parameter(val.to(dtype), requires_grad=False)
+            continue
+        if leaf not in module._parameters or tuple(module._parameters[leaf].shape) != tuple(val.shape):
+            raise UnsupportedModelFile(f"This file does not match the expected model at {key}.")
+        keep = val.dtype if val.dtype in (torch.float32, torch.bfloat16) else dtype
+        module._parameters[leaf] = nn.Parameter(val.to(keep), requires_grad=False)
+
+
+def _add_shells(model: nn.Module, f: WeightFile, prefix: str, kind: str, convert) -> None:
+    """Swap in empty packed layers for a streamed block, so LoRAs can attach before its first load."""
+    bases = [k.removesuffix(".comfy_quant") for k in f.header if k.startswith(prefix) and k.endswith(".comfy_quant")]
+    for key in convert({f"{b}.weight": torch.empty(6, 1) for b in bases}):
+        parent, _, leaf = key.removesuffix(".weight").rpartition(".")
+        setattr(model.get_submodule(parent), leaf, PackedLinear(None, kind, None))
+
+
+def _stream(module: nn.Module, load) -> None:
+    """Load a block just before it runs and drop it right after."""
+
+    def drop(mod, _args, output):
+        for sub in mod.modules():
+            if isinstance(sub, PackedLinear):
+                sub.raw = sub.scale = None
+            for name, p in sub._parameters.items():
+                if p is not None:
+                    sub._parameters[name] = nn.Parameter(torch.empty_like(p, device="meta"), requires_grad=False)
+        return output
+
+    module.register_forward_pre_hook(lambda *_: load())
+    module.register_forward_hook(drop)
+
+
+def _check_filled(model: nn.Module, streamed: str) -> None:
+    empty = [n for n, p in model.named_parameters() if p.is_meta and not n.startswith(streamed)]
+    if empty:
+        raise UnsupportedModelFile(f"{len(empty)} weights are missing from the file (e.g. {empty[:2]}).")
+
+
+@torch.inference_mode()
+def encode_prompt(path: str, tokenizer, prompt: str, image=None) -> dict:
+    """Prompt (and optional start frame) -> the hidden state after layer 50 of Qwen3-VL 32B, plus row tags."""
+    from accelerate import init_empty_weights
+    import transformers as tf
+
+    f = WeightFile(path)
+    if f.header.get("model.embed_tokens.weight", {}).get("shape") != [151936, 5120]:
+        raise UnsupportedModelFile(f"MiniMax H3 needs the Qwen3-VL 32B text encoder; {Path(path).name} is a different model.")
+    config = tf.Qwen3VLConfig(
+        text_config=dict(
+            vocab_size=151936, hidden_size=5120, intermediate_size=25600, num_hidden_layers=50, num_attention_heads=64,
+            num_key_value_heads=8, head_dim=128, rms_norm_eps=1e-6, max_position_embeddings=262144,
+            rope_parameters={"rope_type": "default", "rope_theta": 5000000.0, "mrope_section": [24, 20, 20], "mrope_interleaved": True},
+        ),
+        vision_config=dict(out_hidden_size=5120),
+    )
+    config._attn_implementation = "sdpa"
+    with init_empty_weights():
+        model = tf.Qwen3VLModel(config).eval()
+    model.language_model.norm = nn.Identity()  # H3 conditions on the un-normalized layer 50 output
+
+    def rename(sd: dict) -> dict:
+        return {("language_" + k if k.startswith("model.") else k): v for k, v in sd.items()}
+
+    # "model.layers.0.x" -> "language_model.layers.0.x"
+    _fill(model, *_read_layers(f, "model.embed_tokens.", rename))
+    if image is not None:
+        _fill(model, *_read_layers(f, "visual.", rename))
+    model.language_model.rotary_emb.to("cuda")
+    model.visual.rotary_pos_emb.to("cuda") if hasattr(model.visual, "rotary_pos_emb") else None
+    for i, layer in enumerate(model.language_model.layers):
+        _stream(layer, lambda i=i: _fill(model, *_read_layers(f, f"model.layers.{i}.", rename)))
+
+    ids: list[int] = []
+    tags: list[int] = []
+    extra: dict = {}
+    if image is not None:
+        processor = tf.Qwen2VLImageProcessor(
+            patch_size=16, temporal_patch_size=2, merge_size=2, image_mean=[0.5] * 3, image_std=[0.5] * 3,
+            size={"shortest_edge": 65536, "longest_edge": 16777216},
+        )
+        vision = processor(images=[image], return_tensors="pt")
+        extra = {
+            "pixel_values": vision["pixel_values"].to("cuda", torch.bfloat16),
+            "image_grid_thw": vision["image_grid_thw"].to("cuda"),
+        }
+        count = int(vision["image_grid_thw"][0].prod()) // 4
+        label = tokenizer("<Picture 1>: ", add_special_tokens=False)["input_ids"]
+        block = tokenizer.convert_tokens_to_ids(["<|vision_start|>"] + ["<|image_pad|>"] * count + ["<|vision_end|>"])
+        ids, tags = label + block, [1] * len(label) + [0] * len(block)
+    text = tokenizer(prompt, add_special_tokens=False)["input_ids"]
+    ids, tags = ids + text, tags + [1] * len(text)
+    input_ids = torch.tensor([ids], device="cuda")
+    if image is not None:
+        extra["mm_token_type_ids"] = (input_ids == config.image_token_id).long()
+    try:
+        out = model(input_ids=input_ids, attention_mask=torch.ones_like(input_ids), use_cache=False, **extra)
+        return {"prompt_embeds": out.last_hidden_state.clone(), "text_token_tags": torch.tensor(tags)}
+    finally:
+        f.close()
+        del model
+        gc.collect()
+        torch.cuda.empty_cache()
+
+
+class _TimestepTable(nn.Module):
+    """Condensed H3 files replace the timestep MLP with a table over t in [0, 1]; read it with linear interpolation."""
+
+    def __init__(self, table: torch.Tensor):
+        super().__init__()
+        self.register_buffer("table", table.float())
+
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        pos = t.float().clamp(0, 1) * (self.table.shape[0] - 1)
+        low = pos.floor().long().clamp(max=self.table.shape[0] - 2)
+        return torch.lerp(self.table[low], self.table[low + 1], (pos - low).unsqueeze(-1))
+
+
+class _PassThrough(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.dtype_probe = nn.Parameter(torch.zeros(1, device="cuda"), requires_grad=False)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x
+
+
+def _block_modulation(self, temb):
+    # The table already contains the activation, so the SiLU of the full model must not run again.
+    return self.linear(temb.to(self.linear.weight.dtype)).view(-1, 6 * self.hidden_size).chunk(6, dim=-1)
+
+
+def _final_modulation(self, hidden_states, temb, timestep_indices):
+    shift, scale = self.linear(temb.to(self.linear.weight.dtype)).chunk(2, dim=-1)
+    return self.norm(hidden_states) * (1.0 + scale.index_select(0, timestep_indices)) + shift.index_select(0, timestep_indices)
+
+
+def _convert(sd: dict) -> dict:
+    from diffusers.loaders.single_file_utils import convert_minimax_h3_transformer_checkpoint_to_diffusers
+
+    return convert_minimax_h3_transformer_checkpoint_to_diffusers(sd, None)
+
+
+def load_transformer(path: str, loras: list[str], num_tokens: int, free_mib: int) -> nn.Module:
+    """num_tokens sizes the working memory; whatever VRAM is left holds resident blocks."""
+    from accelerate import init_empty_weights
+    import diffusers
+
+    f = WeightFile(path)
+    if "adaln_t_table" not in f.header:
+        raise UnsupportedModelFile(f"{Path(path).name} is not a condensed (pruned) MiniMax H3 file.")
+    with init_empty_weights():
+        model = diffusers.MiniMaxH3Transformer3DModel(time_embed_dim=f.header["adaln_t_table"]["shape"][1]).eval()
+    for block in model.transformer_blocks:
+        block.adaln_proj.forward = _block_modulation.__get__(block.adaln_proj)
+    model.norm_out.forward = _final_modulation.__get__(model.norm_out)
+    model.time_proj = _TimestepTable(f.read("adaln_t_table"))
+    model.time_embedder = _PassThrough()
+    model.rope.to("cuda")
+
+    for prefix in sorted({k.split(".")[0] + "." for k in f.header} - {"blocks.", "adaln_t_table.", "rope."}):
+        _fill(model, *_read_layers(f, prefix, _convert))
+    _check_filled(model, "transformer_blocks.")
+
+    block_bytes = sum(v["data_offsets"][1] - v["data_offsets"][0] for k, v in f.header.items() if k.startswith("blocks.0."))
+    lora_bytes = sum(Path(split_strength(r)[0]).stat().st_size for r in loras)
+    working = 2.2 * 2**30 + num_tokens * 150_000 + lora_bytes
+    # free_mib was measured before the shared parts above were loaded.
+    room = free_mib * 2**20 - torch.cuda.memory_allocated() - working
+    resident = max(0, min(len(model.transformer_blocks), int(room // block_bytes)))
+    kind = f.kind("blocks.0.attn.out_proj")
+    if kind is None:
+        raise UnsupportedModelFile(f"{Path(path).name} is not a compressed INT8 MiniMax H3 file.")
+    for i, block in enumerate(model.transformer_blocks):
+        load = lambda i=i: _fill(model, *_read_layers(f, f"blocks.{i}.", _convert))  # noqa: E731
+        if i < resident:
+            load()
+        else:
+            _add_shells(model, f, f"blocks.{i}.", kind, _convert)
+            _stream(block, load)
+    model._mf_file, model._mf_resident = f, resident
+
+    bases = sorted({k.rpartition(".")[0] for k in f.header if k.endswith(".weight")})
+    for ref in loras:
+        pairs, deltas = read_lora(*split_strength(ref), bases, _convert)
+        attach_lora(model, pairs, deltas)
+    return model
+
+
+def attach_lora(model: nn.Module, pairs: dict, deltas: dict) -> None:
+    """Streamed blocks have empty weights between runs, so only their packed layers can take a LoRA."""
+    # ponytail: LoRA parts for the timing projections of H3 blocks are skipped; they do not fit the condensed table.
+    usable = {k: v for k, v in pairs.items() if isinstance(model.get_submodule(k.removesuffix(".weight")), PackedLinear)}
+    rest = {k: v for k, v in pairs.items() if k not in usable and not k.startswith("transformer_blocks.")}
+    if not usable:
+        raise UnsupportedModelFile("This LoRA has no layers MiniMax H3 can use.")
+    for key, (_, up) in usable.items():
+        module = model.get_submodule(key.removesuffix(".weight"))
+        module.loras.append(usable[key])
+    apply_lora(model, {k: v for k, v in rest.items() if "adaln" not in k and "norm_out" not in k}, {})
+
+
+def _convert_vae(sd: dict) -> dict:
+    out = {}
+    for key, val in sd.items():
+        if key in ("decoder.mask_token", "latents_mean", "latents_std"):
+            continue
+        for old, new in (
+            ("decoder.x_embedder.", "decoder.proj_in."), ("encoder.down.", "encoder.down_blocks."), (".block.", ".resnets."),
+            (".downsample.", ".downsamplers.0."), (".nin_shortcut.", ".conv_shortcut."), (".attn.to_out.", ".attn.to_out.0."),
+            (".ff.w2.", ".ff.net.2."),
+        ):
+            key = key.replace(old, new)
+        if ".attn.to_qkv." in key:
+            # The VAE stores [q k v] per attention head (32 heads of 64), unlike the transformer's stacked q; k; v.
+            for name, part in zip(("to_q", "to_k", "to_v"), val.unflatten(0, (32, 3, 64)).unbind(1)):
+                out[key.replace("to_qkv", name)] = part.flatten(0, 1).contiguous()
+        elif ".ff.w1." in key:
+            gate, value = val.chunk(2, dim=0)
+            out[key.replace(".ff.w1.", ".ff.net.0.proj.")] = torch.cat([value, gate], dim=0)
+        else:
+            out[key] = val
+    return out
+
+
+def load_video_vae(path: str, half: str) -> nn.Module:
+    """half: "encoder" (start frame) or "decoder" (final video). Only that half is read, to leave VRAM for the work."""
+    from accelerate import init_empty_weights
+    import diffusers
+
+    f = WeightFile(path)
+    calibration = json.loads(f.metadata.get("minimax_h3_video_vae", "{}"))
+    if "decoder.x_embedder.weight" not in f.header or "latents_mean" not in calibration:
+        raise UnsupportedModelFile(f"{Path(path).name} is not the MiniMax H3 video VAE.")
+    with init_empty_weights():
+        model = diffusers.AutoencoderKLMiniMaxH3().eval()
+    setattr(model, "decoder" if half == "encoder" else "encoder", nn.Module())
+    plain, packed = _read_layers(f, (half + ".", "quant_conv.", "post_quant_conv."), _convert_vae)
+    # It has the GPU to itself, so expand the weights once instead of on every call.
+    plain |= {k: PackedLinear(*v).weight_float().to(torch.bfloat16) for k, v in packed.items()}
+    for key, val in plain.items():
+        if ".attn.to_" in key or ".ff.net." in key:
+            plain[key] = val.to(torch.bfloat16)
+    _fill(model, plain, {}, dtype=torch.float32)
+    f.close()
+    _check_filled(model, "-")
+    model.register_to_config(**{k: calibration[k] for k in ("latents_mean", "latents_std")})
+    return model.to("cuda")
+
+
+def load_audio_vae(path: str) -> nn.Module:
+    import diffusers
+
+    f = WeightFile(path)
+    model = diffusers.AutoencoderKLMiniMaxH3Audio().eval()
+    for module in model.modules():
+        if hasattr(module, "weight_g"):
+            nn.utils.remove_weight_norm(module)  # the file stores the merged weights
+    model.load_state_dict({k: f.read(k, "cpu") for k in f.header if not k.startswith("latents_")})
+    model.register_to_config(**{k: f.read(k, "cpu").flatten().tolist() for k in ("latents_mean", "latents_std")})
+    f.close()
+    return model.to("cuda").requires_grad_(False)
+
+
+def _run(blocks, components: dict, **inputs):
+    pipe = blocks.init_pipeline()
+    # Diffusers refuses clips under 5 s, the length H3 was trained on. Shorter ones work and are handy as tests.
+    pipe.__class__ = type("ShortClipPipeline", (type(pipe),), {"min_duration": 0.0})
+    pipe.update_components(**components)
+    return pipe(**inputs)
+
+
+@torch.inference_mode()
+def generate(
+    *, model_path: str, video_vae: str, audio_vae: str, text_encoder: str, loras: list[str], tokenizer, prompt: str,
+    width: int, height: int, num_frames: int, steps: int, seed: int, image=None, free_mib: int, progress_cb=None,
+) -> dict:
+    """Returns {"frames": (N, H, W, 3) floats, "audio": (2, samples) tensor, "sampling_rate": int, "resident_blocks": int}."""
+    from diffusers import MiniMaxH3Scheduler
+    from diffusers.modular_pipelines.minimax_h3 import modular_blocks_minimax_h3 as h3
+
+    tick = progress_cb or (lambda _p: None)
+    num_frames = max(1, round((num_frames - 5) / 17)) * 17 + 5  # the VAE decodes 17n + 5 frames
+    cond = encode_prompt(text_encoder, tokenizer, prompt, image)
+    tick(0.25)
+    if image is not None:
+        vae = load_video_vae(video_vae, "encoder")
+        state = _run(h3.MiniMaxH3KeyframeVaeEncoderStep(), {"vae": vae}, keyframes=[image])
+        cond |= {"condition_latents": state.get("condition_latents"), "keyframe_anchors": ("first",)}
+        del vae
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    tokens = (width // 32) * (height // 32) * ((num_frames - 5) // 17 * 5 + 3) + len(cond["text_token_tags"])
+    transformer = load_transformer(model_path, loras, tokens, free_mib)
+    tick(0.35)
+    done = 0
+
+    def count(*_):
+        nonlocal done
+        done += 1
+        tick(min(0.85, 0.35 + 0.5 * done / steps))
+
+    transformer.register_forward_hook(count)
+    blocks = h3.MiniMaxH3FL2VACoreDenoiseStep() if image is not None else h3.MiniMaxH3CoreDenoiseStep()
+    try:
+        state = _run(
+            blocks,
+            {
+                "transformer": transformer,
+                "scheduler": MiniMaxH3Scheduler(shift=12.0),
+                "audio_scheduler": MiniMaxH3Scheduler(shift=3.0),
+            },
+            **cond, width=width, height=height, num_frames=num_frames, num_inference_steps=steps + 1,  # it counts grid points, not steps
+            generator=torch.Generator("cpu").manual_seed(seed),
+        )
+    finally:
+        transformer._mf_file.close()
+        resident = transformer._mf_resident
+        del transformer
+        gc.collect()
+        torch.cuda.empty_cache()
+    latents, audio_latents = state.get("latents"), state.get("audio_latents")
+
+    video = _run(h3.MiniMaxH3VideoDecodeStep(), {"vae": load_video_vae(video_vae, "decoder")}, latents=latents, output_type="np").get("videos")
+    gc.collect()
+    torch.cuda.empty_cache()
+    tick(0.95)
+    sound = _run(h3.MiniMaxH3AudioDecodeStep(), {"audio_vae": load_audio_vae(audio_vae)}, audio_latents=audio_latents)
+    gc.collect()
+    torch.cuda.empty_cache()
+    return {
+        "frames": video[0], "audio": sound.get("audio")[0].cpu(), "sampling_rate": sound.get("sampling_rate"),
+        "resident_blocks": resident,
+    }

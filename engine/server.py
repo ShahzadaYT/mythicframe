@@ -1140,8 +1140,16 @@ class MythicStudio:
             resolved = resolve_model_stacks(self.db.list_models(), existing_ov)
             for st in resolved["stacks"]:
                 mid = st.get("model_id")
-                if not mid or mid in existing_ov:
+                if not mid:
                     continue
+                if mid in existing_ov:
+                    # Keep a saved pairing unless it cannot run and the newly scanned files fix that.
+                    if run_blocker(st["architecture"], st["diffusion_path"], st["vae_path"], st["text_encoders"]) is None:
+                        continue
+                    others = {k: v for k, v in existing_ov.items() if k != mid}
+                    st = next(s for s in resolve_model_stacks(self.db.list_models(), others)["stacks"] if s["model_id"] == mid)
+                    if run_blocker(st["architecture"], st["diffusion_path"], st["vae_path"], st["text_encoders"]) is not None:
+                        continue
                 has_aux = bool(
                     st.get("vae_path")
                     or st.get("text_encoders")

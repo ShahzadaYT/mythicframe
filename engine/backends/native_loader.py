@@ -19,8 +19,9 @@ import torch.nn.functional as F
 FAMILIES = {
     "z-image": ("qwen", "Tongyi-MAI/Z-Image-Turbo", "tokenizer"),
     "wan": ("umt5", "Wan-AI/Wan2.2-TI2V-5B-Diffusers", "tokenizer"),
+    "minimax-h3": ("qwen", "Qwen/Qwen3-VL-32B-Instruct", "."),
 }
-_FP8 = {"F8_E4M3": torch.float8_e4m3fn, "F8_E5M2": torch.float8_e5m2}
+_FP8 = {"F8_E4M3": "e4m3", "F8_E5M2": "e5m2"}
 _FP8_MAX = 448.0
 _SCALE_SUFFIXES = (".scale_weight", ".weight_scale")
 
@@ -52,25 +53,125 @@ class UnsupportedModelFile(RuntimeError):
     """The file is readable but MythicFrame cannot run it; the message says why."""
 
 
-class ScaledFP8Linear(nn.Module):
-    """Linear layer whose weight stays FP8 in VRAM. Stored as uint8 so dtype probes never see FP8."""
+def rotate256(x: torch.Tensor) -> torch.Tensor:
+    """Apply the "convrot" rotation to the last dimension in groups of 256. It is its own inverse.
 
-    def __init__(self, raw: torch.Tensor, fp8_dtype: torch.dtype, scale: torch.Tensor, bias: torch.Tensor | None):
+    The matrix is the 4-fold Kronecker power of a symmetric 4x4 Hadamard block divided by 16, recovered by comparing
+    an INT8 checkpoint with its uncompressed twin.
+    """
+    shape = x.shape
+    x = x.reshape(*shape[:-1], -1, 4, 4, 4, 4)
+    h = x.new_tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]]) / 2
+    for dim in (-1, -2, -3, -4):
+        x = (x.transpose(dim, -1) @ h).transpose(dim, -1)
+    return x.reshape(shape)
+
+
+class PackedLinear(nn.Module):
+    """Linear layer whose weight stays 8-bit in VRAM. kind: "e4m3", "e5m2", "int8" or "int8rot".
+
+    Stored as uint8 so dtype probes never see FP8. LoRAs are added at run time, so they lose no precision.
+    """
+
+    _DTYPES = {"e4m3": torch.float8_e4m3fn, "e5m2": torch.float8_e5m2, "int8": torch.int8, "int8rot": torch.int8}
+
+    def __init__(self, raw: torch.Tensor | None, kind: str, scale: torch.Tensor | None, bias: torch.Tensor | None = None):
         super().__init__()
-        self.fp8_dtype = fp8_dtype
+        self.kind = kind
         self.register_buffer("raw", raw)
-        self.register_buffer("scale", scale.float())
+        self.register_buffer("scale", scale.float() if scale is not None else None)
         self.bias = nn.Parameter(bias, requires_grad=False) if bias is not None else None
+        self.loras: list[tuple[torch.Tensor, torch.Tensor]] = []
 
     def _apply(self, fn, recurse=True):
         # .to(dtype) must move the layer without touching the packed weight or its scale precision.
         super()._apply(fn, recurse)
-        self.scale = self.scale.float()
+        if self.scale is not None:
+            self.scale = self.scale.float()
+        self.loras = [(fn(a), fn(b)) for a, b in self.loras]
         return self
 
+    def weight_float(self) -> torch.Tensor:
+        weight = self.raw.view(self._DTYPES[self.kind]).float() * self.scale
+        return rotate256(weight) if self.kind == "int8rot" else weight
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        weight = (self.raw.view(self.fp8_dtype).float() * self.scale).to(x.dtype)
-        return F.linear(x, weight, self.bias.to(x.dtype) if self.bias is not None else None)
+        # The scale is per row (or one for all), so it can multiply the output instead of the whole weight.
+        rotated = rotate256(x) if self.kind == "int8rot" else x
+        out = F.linear(rotated, self.raw.view(self._DTYPES[self.kind]).to(x.dtype)) * self.scale.reshape(-1).to(x.dtype)
+        if self.bias is not None:
+            out = out + self.bias.to(x.dtype)
+        for down, up in self.loras:
+            out = out + F.linear(F.linear(x, down.to(x.dtype)), up.to(x.dtype))
+        return out
+
+
+def split_strength(ref: str) -> tuple[str, float]:
+    """"C:/x.safetensors@0.8" -> ("C:/x.safetensors", 0.8)."""
+    path, sep, strength = ref.rpartition("@")
+    try:
+        return (path, float(strength)) if sep else (ref, 1.0)
+    except ValueError:
+        return ref, 1.0
+
+
+def read_lora(path: str, strength: float, bases: list[str], convert, device: str = "cuda") -> tuple[dict, dict]:
+    """Read a LoRA into model names: ({weight key: (down, up)}, {parameter key: delta}).
+
+    bases: layer names as the original checkpoint spells them; convert renames/splits rows exactly like the weights.
+    Accepts lora_A/lora_B, lora_down/lora_up, kohya underscore names, alpha, and diff/diff_b full deltas.
+    """
+    sd = _load(path, device)
+    by_flat = {b.replace(".", "_"): b for b in bases}
+    parts: dict[str, dict[str, torch.Tensor]] = {}
+    for key, val in sd.items():
+        name = key.replace(".default.", ".")
+        m = re.fullmatch(r"(.+?)\.(lora_A|lora_B|lora_down|lora_up)(?:\.weight)?|(.+?)\.(alpha|diff|diff_b)", name)
+        if m is None:
+            continue
+        base, kind = (m[1], m[2]) if m[1] else (m[3], m[4])
+        for prefix in ("base_model.model.", "model.diffusion_model.", "diffusion_model.", "transformer.", "lora_unet_", "lora_transformer_"):
+            base = base.removeprefix(prefix)
+        base = by_flat.get(base.replace(".", "_"))
+        if base is not None:
+            kind = {"lora_A": "down", "lora_down": "down", "lora_B": "up", "lora_up": "up"}.get(kind, kind)
+            parts.setdefault(base, {})[kind] = val
+    pairs: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+    deltas: dict[str, torch.Tensor] = {}
+    for base, p in parts.items():
+        if "down" in p and "up" in p and p["down"].ndim == 2:
+            rank = p["down"].shape[0]
+            scale = strength * (float(p["alpha"]) / rank if "alpha" in p else 1.0)
+            for key, up in convert({f"{base}.weight": p["up"].float() * scale}).items():
+                pairs[key] = (p["down"].to(torch.bfloat16), up.to(torch.bfloat16))
+        for kind, leaf in (("diff", "weight"), ("diff_b", "bias")):
+            if kind in p:
+                deltas.update({k: v.float() * strength for k, v in convert({f"{base}.{leaf}": p[kind]}).items()})
+    if not pairs and not deltas:
+        raise UnsupportedModelFile(f"{Path(path).name} does not match this model, so none of it was applied.")
+    return pairs, deltas
+
+
+@torch.no_grad()
+def apply_lora(model: nn.Module, pairs: dict, deltas: dict) -> None:
+    """Attach a read_lora() result. Packed layers get it at run time, ordinary weights are updated in place."""
+    params = dict(model.named_parameters())
+    for key, (down, up) in pairs.items():
+        name = key.removesuffix(".weight")
+        module = model.get_submodule(name)
+        if up.shape[0] != getattr(module, "raw", getattr(module, "weight", up)).shape[0]:
+            raise UnsupportedModelFile(f"LoRA was made for a different model size (layer {name}).")
+        if isinstance(module, PackedLinear):
+            module.loras.append((down, up))
+        else:
+            module.weight += (up.float() @ down.float()).to(module.weight)
+    for key, delta in deltas.items():
+        module = model.get_submodule(key.rpartition(".")[0]) if key not in params else None
+        if key in params:
+            params[key] += delta.reshape(params[key].shape).to(params[key])
+        elif isinstance(module, PackedLinear) and key.endswith(".weight"):
+            raw, kind, scale = _pack_fp8(module.weight_float() + delta)
+            module.raw, module.kind, module.scale = raw, kind, scale
 
 
 def read_header(path: str | Path) -> dict:
@@ -104,19 +205,19 @@ def _place(model: nn.Module, name: str, module: nn.Module) -> None:
 
 
 def _assign(model: nn.Module, plain: dict, packed: dict, dtype: torch.dtype, device: str) -> nn.Module:
-    """Fill a meta-device model. packed: weight key -> (uint8 weight, fp8 dtype, scale). Fails on any gap."""
+    """Fill a meta-device model. packed: weight key -> (uint8 weight, kind, scale). Fails on any gap."""
     keep32 = getattr(model, "_keep_in_fp32_modules", None) or []
     precise = getattr(model, "_skip_layerwise_casting_patterns", None) or []
-    for key, (raw, fp8_dtype, scale) in packed.items():
+    for key, (raw, kind, scale) in packed.items():
         name = key.removesuffix(".weight")
         if any(p in name for p in precise):  # small, precision-sensitive layers: expand them fully
-            plain[key] = raw.view(fp8_dtype).float() * scale
+            plain[key] = PackedLinear(raw, kind, scale).weight_float()
             continue
         want = tuple(model.get_submodule(name).weight.shape)
         if want != tuple(raw.shape):
             raise UnsupportedModelFile(f"Shape mismatch at {name}: file {tuple(raw.shape)}, model {want}")
         bias = plain.pop(f"{name}.bias", None)
-        _place(model, name, ScaledFP8Linear(raw, fp8_dtype, scale, bias.to(dtype) if bias is not None else None))
+        _place(model, name, PackedLinear(raw, kind, scale, bias.to(dtype) if bias is not None else None))
     plain = {
         k: v.to(torch.float32 if any(n in k.split(".") for n in keep32) else dtype) if v.is_floating_point() else v
         for k, v in plain.items()
@@ -133,8 +234,8 @@ def _assign(model: nn.Module, plain: dict, packed: dict, dtype: torch.dtype, dev
     return model.to(device).eval().requires_grad_(False)
 
 
-def _split_packed(path: str, device: str) -> tuple[dict, dict, torch.dtype | None]:
-    """Read a transformer file into (plain tensors, scales keyed by weight name, fp8 dtype or None)."""
+def _split_packed(path: str, device: str) -> tuple[dict, dict, str | None]:
+    """Read a transformer file into (plain tensors, scales keyed by weight name, packed kind or None)."""
     header = check_supported(path)
     sd = {k.removeprefix("model.diffusion_model."): v for k, v in _load(path, device).items()}
     fp8 = {v["dtype"] for v in header.values()} & set(_FP8)
@@ -149,13 +250,14 @@ def _split_packed(path: str, device: str) -> tuple[dict, dict, torch.dtype | Non
     return sd, scales, _FP8[fp8.pop()] if fp8 else None
 
 
-def _load_transformer(cls, config: dict, convert, path: str, dtype: torch.dtype, device: str) -> nn.Module:
+def _load_transformer(cls, config: dict, convert, path: str, dtype: torch.dtype, device: str, loras: list[str] = ()) -> nn.Module:
     from accelerate import init_empty_weights
 
-    sd, scales, fp8_dtype = _split_packed(path, device)
-    if fp8_dtype is not None:
+    sd, scales, kind = _split_packed(path, device)
+    bases = sorted({k.rpartition(".")[0] for k in sd})
+    if kind is not None:
         for key, val in sd.items():
-            if val.dtype == fp8_dtype:
+            if val.dtype == PackedLinear._DTYPES[kind]:
                 rows = val.shape[0]
                 scales[key] = scales.get(key, val.new_ones(1, dtype=torch.float32)).float().reshape(-1, 1).expand(rows, 1)
                 sd[key] = val.view(torch.uint8)
@@ -164,14 +266,17 @@ def _load_transformer(cls, config: dict, convert, path: str, dtype: torch.dtype,
     sd = convert(sd)
     with init_empty_weights():
         model = cls.from_config(config)
-    packed = {k: (sd.pop(k).contiguous(), fp8_dtype, s.contiguous()) for k, s in scales.items()}
-    return _assign(model, sd, packed, dtype, device)
+    packed = {k: (sd.pop(k).contiguous(), kind, s.contiguous()) for k, s in scales.items()}
+    model = _assign(model, sd, packed, dtype, device)
+    for ref in loras:
+        apply_lora(model, *read_lora(*split_strength(ref), bases, convert, device))
+    return model
 
 
-def _pack_fp8(weight: torch.Tensor) -> tuple[torch.Tensor, torch.dtype, torch.Tensor]:
+def _pack_fp8(weight: torch.Tensor) -> tuple[torch.Tensor, str, torch.Tensor]:
     weight = weight.float()
     scale = (weight.abs().amax(dim=1, keepdim=True) / _FP8_MAX).clamp(min=1e-12)
-    return (weight / scale).to(torch.float8_e4m3fn).view(torch.uint8), torch.float8_e4m3fn, scale
+    return (weight / scale).to(torch.float8_e4m3fn).view(torch.uint8), "e4m3", scale
 
 
 def _load_text_encoder(arch: str, path: str, dtype: torch.dtype, device: str) -> nn.Module:
@@ -291,11 +396,11 @@ def _tokenizer(arch: str, data_dir: Path):
     if not (local / "tokenizer_config.json").is_file():
         from huggingface_hub import snapshot_download
 
-        snapshot_download(repo, allow_patterns=[f"{sub}/*"], local_dir=str(root))
+        snapshot_download(repo, allow_patterns=["tokenizer*.json", "vocab.json", "merges.txt"] if sub == "." else [f"{sub}/*"], local_dir=str(root))
     return AutoTokenizer.from_pretrained(str(local))
 
 
-def load_pipeline(arch: str, model_path: str, vae_path: str, device: str = "cuda"):
+def load_pipeline(arch: str, model_path: str, vae_path: str, loras: list[str] = (), device: str = "cuda"):
     """Build the pipeline without its text encoder; encode_prompts() supplies the embeddings."""
     import diffusers
     from diffusers.loaders import single_file_utils as sfu
@@ -303,7 +408,7 @@ def load_pipeline(arch: str, model_path: str, vae_path: str, device: str = "cuda
     if arch == "z-image":
         # The cap_embedder/x_embedder defaults in Diffusers already describe Z-Image Turbo.
         transformer = _load_transformer(
-            diffusers.ZImageTransformer2DModel, {}, sfu.convert_z_image_transformer_checkpoint_to_diffusers, model_path, torch.bfloat16, device
+            diffusers.ZImageTransformer2DModel, {}, sfu.convert_z_image_transformer_checkpoint_to_diffusers, model_path, torch.bfloat16, device, loras
         )
         scheduler = diffusers.FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=3.0)
         return diffusers.ZImagePipeline(
@@ -312,7 +417,7 @@ def load_pipeline(arch: str, model_path: str, vae_path: str, device: str = "cuda
 
     config = dict(num_attention_heads=24, attention_head_dim=128, in_channels=48, out_channels=48, ffn_dim=14336, num_layers=30)
     transformer = _load_transformer(
-        diffusers.WanTransformer3DModel, config, sfu.convert_wan_transformer_to_diffusers, model_path, torch.bfloat16, device
+        diffusers.WanTransformer3DModel, config, sfu.convert_wan_transformer_to_diffusers, model_path, torch.bfloat16, device, loras
     )
     scheduler = diffusers.UniPCMultistepScheduler(prediction_type="flow_prediction", use_flow_sigmas=True, flow_shift=5.0)
     return diffusers.WanPipeline(

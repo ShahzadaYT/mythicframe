@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from engine.backends.base import GenerationResult
 from engine.config import EngineConfig
+from engine.pipeline import distilled_steps
 from engine.server import MythicStudio
 
 
@@ -83,6 +84,31 @@ class TestNativeEngine(unittest.TestCase):
         for leaked in ("Accel", "Steps", "Avoid", "StartFrame", "Model:"):
             self.assertNotIn(leaked, req.prompt)
 
+    def test_h3_pairs_int8_encoder_and_turbo_lora_even_when_scanned_later(self) -> None:
+        a, b = self.root / "a", self.root / "b"
+        h3 = {"adaln_t_table": ("F32", [1025, 8]), "audio_patch_proj.weight": ("F32", [5376, 32]), "blocks.0.attn.out_proj.weight": ("I8", [1, 1])}
+        _fake(a / "diffusion_models" / "minimax_h3_fl2va_int8.safetensors", h3)
+        _fake(a / "diffusion_models" / "minimax_h3_ref2va_int8.safetensors", h3)
+        _fake(a / "vae" / "minimax_h3_video_vae.safetensors", {"decoder.x_embedder.weight": ("F32", [2048, 24])})
+        _fake(a / "vae" / "minimax_h3_image_vae.safetensors", {"decoder.x_embedder.weight": ("F32", [1024, 24])})
+        _fake(a / "vae" / "minimax_h3_audio_vae.safetensors", {"decoder.x": ("F32", [1])})
+        _fake(a / "loras" / "minimax_h3_fl2v_turbo_4step_v1.safetensors", {"x.lora_A.weight": ("F32", [1, 1])})
+        _fake(a / "text_encoders" / "qwen3vl_32b_minimax_h3_nvfp4.safetensors", {"model.layers.0.mlp.down_proj.weight": ("U8", [1, 1])})
+        _fake(b / "text_encoders" / "qwen3vl_32b_minimax_h3_int8.safetensors", {"model.layers.0.mlp.down_proj.weight": ("I8", [1, 1])})
+        self.studio.scan_models_folder(str(a))
+        blockers = {c["name"]: c["blocker"] for c in self.studio.model_choices()}
+        self.assertIn("INT8 text encoder", blockers["minimax_h3_fl2va_int8"])
+        self.studio.scan_models_folder(str(b))
+        blockers = {c["name"]: c["blocker"] for c in self.studio.model_choices()}
+        self.assertIsNone(blockers["minimax_h3_fl2va_int8"])
+        self.assertIn("reference", blockers["minimax_h3_ref2va_int8"])
+        stack = next(s for s in self.studio.get_pipeline_overview()["stacks"] if s["name"] == "minimax_h3_fl2va_int8")
+        self.assertIn("turbo_4step", stack["lora_paths"][0])
+        self.assertIn("audio_vae", stack["audio_vae_path"])
+        self.assertIn("video_vae", stack["vae_path"])
+        self.assertEqual(distilled_steps(stack["lora_paths"]), 4)
+        self.assertIsNone(distilled_steps(["C:/film_look.safetensors@0.8"]))
+
     def test_start_image_must_be_an_existing_image(self) -> None:
         with self.assertRaises(ValueError):
             self.studio.quick_create("a car", task="i2v", start_image="/media/missing.png")
@@ -98,14 +124,45 @@ class TestNativeEngine(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("diffusers"), "needs the GPU packages")
     def test_fp8_linear_matches_the_original_layer(self) -> None:
         import torch
-        from engine.backends.native_loader import ScaledFP8Linear, _pack_fp8
+        from engine.backends.native_loader import PackedLinear, _pack_fp8
 
         torch.manual_seed(0)
         weight, bias, x = torch.randn(32, 64) * 0.02, torch.randn(32), torch.randn(4, 64)
-        packed = ScaledFP8Linear(*_pack_fp8(weight), bias).to(torch.bfloat16)
+        packed = PackedLinear(*_pack_fp8(weight), bias).to(torch.bfloat16)
         self.assertEqual(packed.scale.dtype, torch.float32)
         want = torch.nn.functional.linear(x, weight, bias)
         self.assertLess((packed(x) - want).abs().max().item(), 0.05)
+        plain = packed(x)
+        down, up = torch.randn(4, 64) * 0.1, torch.randn(32, 4) * 0.1
+        packed.loras.append((down, up))
+        self.assertTrue(torch.allclose(packed(x) - plain, x @ down.T @ up.T, atol=1e-4))
+
+    @unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("diffusers"), "needs the GPU packages")
+    def test_rotated_int8_and_lora_file_formats(self) -> None:
+        import torch
+        from safetensors.torch import save_file
+        from engine.backends.native_loader import PackedLinear, read_lora, rotate256, split_strength
+
+        torch.manual_seed(0)
+        weight, x = torch.randn(8, 512), torch.randn(2, 512)
+        self.assertTrue(torch.allclose(rotate256(rotate256(x)), x, atol=1e-5))
+        rotated = rotate256(weight)
+        scale = rotated.abs().amax(1, keepdim=True) / 127
+        packed = PackedLinear((rotated / scale).round().to(torch.int8).view(torch.uint8), "int8rot", scale)
+        self.assertLess((packed(x) - x @ weight.T).abs().max().item(), 0.5)
+        self.assertEqual(split_strength("C:/a@b.safetensors@0.8"), ("C:/a@b.safetensors", 0.8))
+        down, up = torch.randn(2, 4), torch.randn(6, 2)
+        files = {
+            "diffusers": {"diffusion_model.blocks.0.q.lora_A.weight": down, "diffusion_model.blocks.0.q.lora_B.weight": up},
+            "kohya": {"lora_unet_blocks_0_q.lora_down.weight": down, "lora_unet_blocks_0_q.lora_up.weight": up, "lora_unet_blocks_0_q.alpha": torch.tensor(1.0)},
+        }
+        for name, tensors in files.items():
+            path = str(self.root / f"{name}.safetensors")
+            save_file(tensors, path)
+            pairs, _ = read_lora(path, 0.5, ["blocks.0.q"], lambda sd: sd, "cpu")
+            want = 0.5 * up @ down * (0.5 if name == "kohya" else 1.0)
+            got = pairs["blocks.0.q.weight"]
+            self.assertTrue(torch.allclose(got[1].float() @ got[0].float(), want, atol=0.05), name)
 
 
 if __name__ == "__main__":

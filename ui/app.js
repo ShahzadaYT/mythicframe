@@ -3192,6 +3192,31 @@ function initCloudProviders() {
 }
 
 // --- Unified Model Pipeline & Component Stacks ---
+// LoRAs are stored as "path@strength"; a plain path means full strength.
+const splitLora = (ref) => {
+  const m = /^(.*)@(\d*\.?\d+)$/.exec(ref || "");
+  return m ? [m[1], m[2]] : [ref || "", "1"];
+};
+const joinLora = (path, strength) => (path ? [Number(strength) === 1 || strength === "" ? path : `${path}@${Number(strength)}`] : []);
+
+// Show the parts paired with a model; empty means the "Auto" option of that box.
+const fillWireParts = (stack) => {
+  const setOpt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.value = [...el.options].some((o) => o.value === val) ? val : "";
+  };
+  const encoders = Object.values(stack.text_encoders || {});
+  const [loraPath, loraStrength] = splitLora((stack.lora_paths || [])[0]);
+  setOpt("wire-vae-select", stack.vae_path);
+  setOpt("wire-enc1-select", encoders[0]);
+  setOpt("wire-enc2-select", encoders[1]);
+  setOpt("wire-lora-select", loraPath);
+  document.getElementById("wire-lora-strength").value = loraStrength;
+  setOpt("wire-audio-select", stack.audio_vae_path || stack.audio_encoder_path || stack.vocoder_path);
+  setOpt("wire-vision-select", stack.vision_encoder_path);
+};
+
+let pipelineStacks = [];
 let pipelineRefreshSeq = 0;
 async function refreshPipeline() {
   const seq = ++pipelineRefreshSeq;
@@ -3226,6 +3251,7 @@ async function refreshPipeline() {
     }
 
     const stacks = data.stacks || [];
+    pipelineStacks = stacks;
     const vaes = (data.components && data.components.vaes) || [];
     const encoders = (data.components && data.components.text_encoders) || [];
     const loras = (data.components && data.components.loras) || [];
@@ -3334,17 +3360,7 @@ async function refreshPipeline() {
         dSel.value = defPair.model_id;
         const activeStack = stacks.find((s) => s.model_id === defPair.model_id);
         if (activeStack) {
-          const setIfOpt = (id, val) => {
-            const el = document.getElementById(id);
-            if (el && val && [...el.options].some((o) => o.value === val)) el.value = val;
-          };
-          setIfOpt("wire-vae-select", activeStack.vae_path);
-          const teVals = Object.values(activeStack.text_encoders || {});
-          setIfOpt("wire-enc1-select", teVals[0]);
-          setIfOpt("wire-enc2-select", teVals[1]);
-          setIfOpt("wire-lora-select", (activeStack.lora_paths || [])[0]);
-          setIfOpt("wire-audio-select", activeStack.audio_vae_path || activeStack.audio_encoder_path || activeStack.vocoder_path);
-          setIfOpt("wire-vision-select", activeStack.vision_encoder_path);
+          fillWireParts(activeStack);
         }
       }
     }
@@ -3366,7 +3382,7 @@ async function refreshPipeline() {
       const encEntries = Object.entries(encMap);
       const curEnc1 = encEntries[0] ? encEntries[0][1] : "";
       const curEnc2 = encEntries[1] ? encEntries[1][1] : "";
-      const curLora = (st.lora_paths && st.lora_paths[0]) || "";
+      const [curLora, curStrength] = splitLora(st.lora_paths && st.lora_paths[0]);
 
       const compat = st.compatibility || {};
       const compatPill =
@@ -3407,7 +3423,7 @@ async function refreshPipeline() {
         const te = {};
         if (enc1Sel.value) te.primary = enc1Sel.value;
         if (enc2Sel.value) te.secondary = enc2Sel.value;
-        const lps = loraSel.value ? [loraSel.value] : [];
+        const lps = joinLora(loraSel.value, loraSel.value === curLora ? curStrength : "1");
         try {
           await api("/api/pipeline/override", {
             method: "POST",
@@ -3509,7 +3525,7 @@ function initPipelineUI() {
       model_id: document.getElementById("wire-diffusion-select")?.value || "",
       vae_path: document.getElementById("wire-vae-select")?.value || null,
       text_encoders: te,
-      lora_paths: lr ? [lr] : [],
+      lora_paths: joinLora(lr, document.getElementById("wire-lora-strength").value),
       audio_vae_path: aud,
       vision_encoder_path: vis,
     };
@@ -3555,6 +3571,8 @@ function initPipelineUI() {
     const el = document.getElementById(id);
     if (el) {
       el.addEventListener("change", async () => {
+        const picked = id === "wire-diffusion-select" && pipelineStacks.find((s) => s.model_id === el.value);
+        if (picked) fillWireParts(picked);
         const ov = collectWireOverride();
         if (!ov.model_id) {
           renderCompatBanner(null);
