@@ -43,8 +43,9 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.6.3)
+## Highlights (v2.6.4)
 
+- **First release verified on a real GPU (RTX 4080 SUPER 16 GB):** Z-Image Turbo photos and Wan 2.2 5B text/image-to-video run from the separate `.safetensors` files you already have (scaled FP8 / NVFP4), with no ComfyUI. Auto picks an installed model that can run; the others are greyed out with the reason. MiniMax H3 and LTX 2.x single files are not supported yet.
 - **Unified 4-Stage Film Studio (`BUILD → Film Studio`):**
   1. **Pre-Prod (Blueprint & Bible):** 6 zero-LLM Cinematic Blueprints (*Noir Thriller*, *Product Commercial*, *Sci-Fi Trailer*, *Mini-Doc*, *Music Video*, *Vertical Short Drama*), editable Beat-Card Sequencer, and Story Bible (0 MB extra LLM VRAM).
   2. **Production (Shots & Queue):** Locked storyboard sequence, prompt preview, batch shoot, and live queue (optional Starter Templates drawer).

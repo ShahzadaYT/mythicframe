@@ -89,9 +89,9 @@ class TestRemoteApiBackend(unittest.TestCase):
                 self.assertEqual(saved["provider"]["key_masked"], "****9876")
                 self.assertNotIn(raw_secret, json.dumps(saved))
 
-                # 2. Local-first guarantee: auto STILL picks local ffmpeg_local, never remote_api!
+                # 2. Local-first guarantee: auto STILL picks a local backend, never remote_api!
                 auto_be = studio.registry.resolve("auto")
-                self.assertEqual(auto_be.name, "ffmpeg_local")
+                self.assertIn(auto_be.name, ("torch_cuda", "sd_cpp", "ffmpeg_local"))
 
                 # 3. GET /api/providers masks key and exposes unlocked cloud models.
                 with urlrequest.urlopen(f"{base}/api/providers", timeout=5) as resp_get:

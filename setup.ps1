@@ -4,7 +4,7 @@
 .DESCRIPTION
   - Checks Python, uv, ffmpeg, and NVIDIA GPU (nvidia-smi).
   - In CUDA mode: creates .venv, installs Apache-2.0 PyTorch CUDA + Diffusers + Hugging Face Hub
-    (plus best-effort SageAttention & cache-dit).
+    with pinned CUDA wheels, then verifies that PyTorch can really use the GPU.
   - In iGPU/CPU mode: keeps setup zero-bloat (stdlib Python + ffmpeg) and notes optional sd-cli (MIT).
   - Compiles native MythicFrame.exe launcher via desktop\build_exe.ps1 (unless -SkipExe).
   - Optionally creates a Desktop shortcut (-CreateShortcut).
@@ -74,24 +74,25 @@ if ($resolvedMode -eq "nvidia" -or $resolvedMode -eq "amd") {
     if ($resolvedMode -eq "nvidia") {
         Write-Host "Installing Apache-2.0 NVIDIA CUDA stack (PyTorch cu124 + Diffusers + HF Hub)..." -ForegroundColor Cyan
         if ($hasUv) {
-            & uv pip install --python $venvPy torch torchvision --index-url https://download.pytorch.org/whl/cu124
+            & uv pip install --python $venvPy torch==2.6.0+cu124 torchvision==0.21.0+cu124 --index-url https://download.pytorch.org/whl/cu124
             & uv pip install --python $venvPy diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
         } else {
             & $venvPy -m pip install --upgrade pip
-            & $venvPy -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+            & $venvPy -m pip install torch==2.6.0+cu124 torchvision==0.21.0+cu124 --index-url https://download.pytorch.org/whl/cu124
             & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
         }
 
-        Write-Host "Attempting optional accelerators (cache-dit)..." -ForegroundColor DarkCyan
-        try {
-            if ($hasUv) {
-                & uv pip install --python $venvPy cache-dit
-            } else {
-                & $venvPy -m pip install cache-dit
-            }
-        } catch {
-            Write-Warning "Optional cache-dit skipped (install manually if desired)."
+        # cache-dit is not installed: it needs torch>=2.7.1, and pulling that from PyPI replaces the
+        # CUDA build with a CPU-only one. Remove it from installs made by v2.6.3 and earlier.
+        if (Test-Path -Path (Join-Path $venvDir "Lib\site-packages\cache_dit-*.dist-info")) {
+            if ($hasUv) { & uv pip uninstall --python $venvPy cache-dit } else { & $venvPy -m pip uninstall -y cache-dit }
         }
+
+        & $venvPy -c "import torch, torchvision, sys; from diffusers import DiffusionPipeline; print('[check] torch', torch.__version__, '| CUDA:', torch.cuda.is_available()); sys.exit(0 if torch.cuda.is_available() else 1)"
+        if ($LASTEXITCODE -ne 0) {
+            throw "GPU check failed: PyTorch/Diffusers in $venvDir cannot use the NVIDIA GPU. See the output above; update the NVIDIA driver or delete .venv and re-run setup.ps1."
+        }
+        Write-Host "[ok] PyTorch can use the GPU" -ForegroundColor Green
         Write-Host "Note: For SageAttention Windows wheels, install matching your PyTorch/CUDA tuple from thu-ml/SageAttention." -ForegroundColor Gray
     } else {
         Write-Host "Installing AMD Radeon stack (DirectML + Diffusers + HF Hub)..." -ForegroundColor Cyan

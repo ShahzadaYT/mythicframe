@@ -134,14 +134,14 @@ class TestEndToEndPipeline(unittest.TestCase):
                         "height": 768,
                         "steps": 6,
                         "accel_profile": "turbo",
-                        "model_name": "z-image-turbo",
+                        "model_name": "auto",
                         "seed": 77,
                     },
                 )
                 self.assertEqual(p_qc["shot"]["width"], 512)
                 self.assertEqual(p_qc["shot"]["height"], 768)
                 self.assertEqual(p_qc["shot"]["steps"], 6)
-                self.assertEqual(p_qc["shot"]["model_name"], "z-image-turbo")
+                self.assertIsNone(p_qc["shot"]["model_name"])
                 self.assertEqual(p_qc["accel_profile"], "turbo")
                 deadline = time.time() + 20
                 while time.time() < deadline:
@@ -166,6 +166,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                         "resolution": "1080p",
                         "steps": 4,
                         "accel_profile": "turbo",
+                        "backend": "ffmpeg_local",
                         "model_name": "ltx-2.5",
                         "duration_sec": 1.0,
                         "start_image": photo_take["media_url"],
@@ -269,7 +270,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.6.3")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.6.4")
                 self.assertEqual(len(lines[1]["result"]["structuredContent"]), 1)
             finally:
                 httpd.shutdown()

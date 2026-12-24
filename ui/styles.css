@@ -638,6 +638,7 @@ textarea { resize: vertical; line-height: 1.48; }
   border: 1px solid var(--border);
   color: var(--text);
 }
+.model-card strong { overflow-wrap: anywhere; }
 .model-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
 .model-card {
   padding: 12px;

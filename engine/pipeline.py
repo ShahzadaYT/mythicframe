@@ -9,6 +9,8 @@ from dataclasses import asdict, dataclass, field
 import gc
 import hashlib
 import json
+import shutil
+from functools import lru_cache
 from pathlib import Path
 import threading
 import time
@@ -127,7 +129,7 @@ INFERENCE_PRESETS: dict[str, dict[str, Any]] = {
     "minimax-h3": {"scheduler": "flow_match_euler", "guidance_scale": 4.5, "flow_shift": 3.0},
     "hunyuan": {"scheduler": "flow_match_euler", "guidance_scale": 6.0, "flow_shift": 7.0},
     "flux": {"scheduler": "flow_match_euler", "guidance_scale": 3.5, "flow_shift": 3.0},
-    "z-image": {"scheduler": "flow_match_euler", "guidance_scale": 1.0, "flow_shift": 3.0},
+    "z-image": {"scheduler": "flow_match_euler", "guidance_scale": 0.0, "flow_shift": 3.0},
     "sdxl": {"scheduler": "dpm_multistep", "guidance_scale": 7.0, "flow_shift": None},
 }
 
@@ -211,6 +213,62 @@ def _classify_record(m: dict[str, Any]) -> tuple[str, str | None]:
     arch = str(m.get("architecture") or "unknown")
     hint = _infer_role_from_folder(Path(path_str)) if path_str else None
     return classify_component_role(arch, stem, folder_hint=hint)
+
+
+@lru_cache(maxsize=512)
+def _header(path: str, _mtime: float) -> dict[str, Any]:
+    with open(path, "rb") as f:
+        header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+    header.pop("__metadata__", None)
+    return header
+
+
+def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[str, str] | None) -> str | None:
+    """Why MythicFrame's own engine cannot run this model, or None when it can. Reads file headers only."""
+    p = Path(path)
+    if (p / "model_index.json").is_file():
+        return None
+    if not p.is_file():
+        return "file not found"
+    if p.suffix.lower() == ".gguf":
+        return None if (shutil.which("sd-cli") or shutil.which("sd")) else "GGUF needs sd-cli"
+    try:
+        header = _header(str(p), p.stat().st_mtime)
+    except (OSError, ValueError):
+        return "unreadable file"
+    if any(v.get("dtype") in ("I8", "I4") for v in header.values()):
+        return "INT8/INT4 weights, needs the FP8, BF16 or FP16 version"
+    if arch == "sdxl":
+        return None if any(k.startswith("first_stage_model.") for k in header) else "needs the all-in-one SDXL checkpoint"
+    if arch == "wan":
+        patch = next((v.get("shape") for k, v in header.items() if k.endswith("patch_embedding.weight")), None)
+        if not patch or patch[:2] != [3072, 48]:
+            return "only Wan 2.2 5B (TI2V) single files work so far"
+    elif arch == "z-image":
+        if not any(k.endswith("cap_embedder.0.weight") for k in header):
+            return "not a Z-Image model file"
+    else:
+        return "not supported as a single file yet"
+    if not vae_path:
+        return "no VAE paired"
+    slot = MODEL_FAMILIES[arch]["text_encoders"][0]
+    return None if (text_encoders or {}).get(slot) else f"no {slot} text encoder paired"
+
+
+# Several encoders/VAEs share a type (Qwen3 4B vs Qwen3-VL 32B, Wan 2.1 vs 2.2 VAE); these names mark the right one.
+_FILE_HINTS: dict[str, tuple[str, ...]] = {
+    "z-image": ("qwen_3_4b", "qwen3_4b", "qwen3-4b", "qwen-3-4b"),
+    "minimax-h3": ("minimax_h3", "minimax-h3", "qwen3vl_32b"),
+    "wan2.2-5b": ("wan2_2", "wan2.2", "wan22"),
+    "wan": ("wan_2.1", "wan2_1", "wan2.1", "wan21"),
+}
+
+
+def _prefer(items: list[dict[str, Any]], arch: str, model_path: str = "") -> list[dict[str, Any]]:
+    """Stable sort: files whose name marks them as made for this model come first."""
+    key = "wan2.2-5b" if arch == "wan" and "5b" in Path(model_path).stem.lower() else arch
+    hints = _FILE_HINTS.get(key, ())
+    return sorted(items, key=lambda i: not any(h in Path(str(i.get("path") or "")).stem.lower() for h in hints))
 
 
 def _pick_vae(target_sub: str, vaes: list[dict[str, Any]]) -> str | None:
@@ -416,12 +474,12 @@ def resolve_model_stacks(
         self_contained = bool(diff_path) and Path(diff_path).is_dir() and (Path(diff_path) / "model_index.json").is_file()
 
         ov = ov_map.get(model_id) or {}
-        raw_vae = ov.get("vae_path") or _pick_vae(spec["vae"], vaes)
+        raw_vae = ov.get("vae_path") or _pick_vae(spec["vae"], _prefer(vaes, arch, diff_path))
         raw_enc_ov = normalize_encoder_overrides(ov.get("text_encoders"), spec["text_encoders"])
 
         enc_map: dict[str, str] = {}
         for slot in spec["text_encoders"]:
-            picked = raw_enc_ov.get(slot) or _pick_encoder(slot, text_encoders)
+            picked = raw_enc_ov.get(slot) or _pick_encoder(slot, _prefer(text_encoders, arch))
             if picked:
                 enc_map[slot] = str(picked)
         for slot, ep in raw_enc_ov.items():

@@ -505,6 +505,8 @@ def _clean_user_path(raw: str | Path) -> Path:
 def inspect_model_file(path: str | Path) -> ModelInfo:
     """Auto-detect model format by extension and return metadata."""
     p = _clean_user_path(path)
+    if (p / "model_index.json").is_file():
+        return inspect_model_dir(p)
     if not p.is_file():
         raise FileNotFoundError(f"Model file not found: {p}")
     ext = p.suffix.lower()
@@ -513,6 +515,30 @@ def inspect_model_file(path: str | Path) -> ModelInfo:
     if ext == ".gguf":
         return inspect_gguf(p)
     raise ValueError(f"Unsupported model extension '{ext}'. Expected .safetensors or .gguf")
+
+
+def inspect_model_dir(path: Path) -> ModelInfo:
+    """Describe a Diffusers repo folder (model_index.json + component subfolders)."""
+    index = path / "model_index.json"
+    pipeline = str(json.loads(index.read_text(encoding="utf-8")).get("_class_name", ""))
+    low = pipeline.lower()
+    names = (("zimage", "z-image"), ("ltx", "ltx"), ("wan", "wan"), ("minimaxh3", "minimax-h3"), ("flux", "flux"), ("xl", "sdxl"), ("hunyuan", "hunyuan"))
+    arch = next((a for token, a in names if token in low), "unknown")
+    size = sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and ".cache" not in f.parts)
+    return ModelInfo(
+        name=path.name,
+        path=str(path.resolve()),
+        format="diffusers",
+        architecture=arch,
+        size_bytes=size,
+        sha256_fingerprint=_fast_fingerprint(index, index.stat().st_size),
+        tensor_count=0,
+        license=None,
+        license_tier="unknown",
+        estimated_vram_gb=_estimate_vram_gb(size, arch, "diffusers"),
+        recommended_backends=["torch_cuda"],
+        role="diffusion",
+    )
 
 
 def scan_models_folder(folder_path: str | Path, *, recursive: bool = True) -> list[ModelInfo]:
@@ -530,6 +556,10 @@ def scan_models_folder(folder_path: str | Path, *, recursive: bool = True) -> li
     candidates: list[Path] = []
     if recursive:
         for dirpath, dirnames, filenames in os.walk(root, onerror=lambda _e: None):
+            if "model_index.json" in filenames:  # a Diffusers repo is one model, not a pile of shards
+                candidates.append(Path(dirpath))
+                dirnames[:] = []
+                continue
             dirnames[:] = sorted(d for d in dirnames if d not in _PRUNE_DIRS)
             for fname in sorted(filenames):
                 if fname.lower().endswith((".safetensors", ".gguf")):

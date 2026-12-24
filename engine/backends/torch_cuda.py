@@ -14,7 +14,7 @@ from typing import Callable
 
 from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult
 from engine.backends.ffmpeg_local import build_contact_sheet
-from engine.pipeline import compute_turbo_hd_plan
+from engine.pipeline import compute_turbo_hd_plan, run_blocker
 from engine.timeline import hires_upscale_media
 
 VRAM_PROFILES: dict[str, dict] = {
@@ -272,11 +272,12 @@ class TorchCudaBackend(EngineBackend):
         output_dir: Path,
         progress_cb: Callable[[float], None] | None = None,
         *,
-        accel_profile: str = "balanced",
+        accel_profile: str | None = None,
         vram_profile: str | None = None,
         pipeline_manager: object | None = None,
         stack_key: str | None = None,
     ) -> GenerationResult:
+        accel_profile = accel_profile or req.accel_profile or "balanced"
         info = self.probe()
         if not info["available"]:
             raise RuntimeError(f"torch_cuda unavailable: {info['reason']}")
@@ -302,6 +303,10 @@ class TorchCudaBackend(EngineBackend):
         if not use_directml and torch.cuda.is_available():
             torch.cuda.reset_peak_memory_stats()
         pm = pipeline_manager or self.pipeline_manager
+        # The server registers the resolved stack just before calling us; without its key the pipeline is never reused.
+        active = getattr(pm, "active_stack", None)
+        if stack_key is None and active is not None and active.diffusion_path == req.model_path:
+            stack_key = active.stack_key
         eff_key = stack_key or f"{req.model_path}|{req.vae_path or ''}|{sorted((req.text_encoders or {}).items())}|{sorted(req.lora_paths or [])}"
         pipe = pm.get_pipe_handle(eff_key) if pm is not None and hasattr(pm, "get_pipe_handle") else None
         cache_hit = pipe is not None
@@ -312,6 +317,32 @@ class TorchCudaBackend(EngineBackend):
         preset = req.inference_preset or {}
         eff_guidance: float | None = float(preset["guidance_scale"]) if preset.get("guidance_scale") is not None else None
         sage_patched = False
+
+        model_p = Path(req.model_path)
+        arch = (req.architecture or "").lower()
+        native = False
+        if model_p.is_file():
+            blocker = run_blocker(arch, req.model_path, req.vae_path, req.text_encoders)
+            if blocker:
+                raise RuntimeError(f"MythicFrame cannot run {model_p.name}: {blocker}.")
+            native = arch in ("z-image", "wan")
+            if native and use_directml:
+                raise RuntimeError(f"{model_p.name} needs an NVIDIA GPU as a single file.")
+        if native:
+            from engine.backends import native_loader
+
+        if req.task == "i2v" and (not req.start_image or not Path(req.start_image).is_file()):
+            raise ValueError("Image-to-video needs a start image")
+        embeds: dict = {}
+        if native:
+            from engine.config import EngineConfig
+
+            encoder_path = (req.text_encoders or {})[native_loader.FAMILIES[arch][0]]
+            embeds = native_loader.encode_prompts(
+                pipe, arch, encoder_path, req.prompt, req.negative_prompt, EngineConfig().data_dir
+            )
+            if progress_cb:
+                progress_cb(0.15)
 
         try:
             if pipe is None:
@@ -327,30 +358,35 @@ class TorchCudaBackend(EngineBackend):
                 elif "sdxl" in lower_m and hasattr(diffusers, "StableDiffusionXLPipeline"):
                     loader_cls = diffusers.StableDiffusionXLPipeline
 
-                model_p = Path(req.model_path)
-                if model_p.is_file() and hasattr(loader_cls, "from_single_file"):
+                if native:
+                    pipe = native_loader.load_pipeline(arch, req.model_path, req.vae_path)
+                    loaded_modules += ["vae", "text_encoder"]
+                    active_scheduler = type(pipe.scheduler).__name__
+                    skipped_modules += [f"lora:{Path(lp).name}:not supported with FP8 single files yet" for lp in req.lora_paths or []]
+                elif model_p.is_file() and hasattr(loader_cls, "from_single_file"):
                     pipe = loader_cls.from_single_file(str(model_p), torch_dtype=dtype)
                 else:
                     pipe = loader_cls.from_pretrained(req.model_path, torch_dtype=dtype)
 
-                if req.vae_path:
+                if req.vae_path and not native:
                     ok_vae, vae_note = _safe_inject_vae(pipe, req.vae_path, dtype, diffusers)
                     if ok_vae:
                         loaded_modules.append("vae")
                     elif vae_note:
                         skipped_modules.append(vae_note)
 
-                aux_loaded, aux_skipped = _safe_inject_aux_modules(pipe, req, dtype, diffusers)
-                loaded_modules.extend(aux_loaded)
-                skipped_modules.extend(aux_skipped)
+                if not native:
+                    aux_loaded, aux_skipped = _safe_inject_aux_modules(pipe, req, dtype, diffusers)
+                    loaded_modules.extend(aux_loaded)
+                    skipped_modules.extend(aux_skipped)
 
-                lora_loaded, lora_skipped = _safe_load_loras(pipe, req.lora_paths)
-                loaded_modules.extend(lora_loaded)
-                skipped_modules.extend(lora_skipped)
+                    lora_loaded, lora_skipped = _safe_load_loras(pipe, req.lora_paths)
+                    loaded_modules.extend(lora_loaded)
+                    skipped_modules.extend(lora_skipped)
 
-                active_scheduler = _configure_scheduler(pipe, req.architecture, preset, diffusers)
+                    active_scheduler = _configure_scheduler(pipe, req.architecture, preset, diffusers)
 
-                if accel_profile in ("turbo", "fast", "balanced") and not use_directml and vcfg["max_vram_mib"] <= 16500:
+                if not native and accel_profile in ("turbo", "fast", "balanced") and not use_directml and vcfg["max_vram_mib"] <= 16500:
                     if _try_quantize_fp8(pipe):
                         applied_accel.append("fp8_torchao")
                         if prof_name == "16gb-rtx4080":
@@ -363,7 +399,9 @@ class TorchCudaBackend(EngineBackend):
                     except Exception:
                         pass
 
-                if use_directml:
+                if native:
+                    pass  # already placed on the GPU part by part
+                elif use_directml:
                     import torch_directml  # type: ignore[import-not-found]
 
                     pipe = pipe.to(torch_directml.device())
@@ -391,7 +429,7 @@ class TorchCudaBackend(EngineBackend):
                 try:
                     torch.backends.cuda.matmul.allow_tf32 = True
                     torch.backends.cudnn.allow_tf32 = True
-                    torch.backends.cudnn.benchmark = True
+                    # cudnn.benchmark stays off: its trial runs add ~5 GB of VRAM to the first decode.
                     applied_accel.append("tf32")
                 except Exception:
                     pass
@@ -466,6 +504,9 @@ class TorchCudaBackend(EngineBackend):
                 applied_accel.append("turbo_hd_2stage")
 
             oom_recovered = False
+            if req.task == "i2v" and arch == "wan":
+                parts = {k: v for k, v in pipe.components.items() if k != "transformer_2"}
+                pipe = diffusers.WanImageToVideoPipeline(**parts, expand_timesteps=bool(pipe.config.expand_timesteps))
             try:
                 call_params = set(inspect.signature(pipe.__call__).parameters)
             except Exception:
@@ -483,6 +524,8 @@ class TorchCudaBackend(EngineBackend):
                     }
                     if eff_guidance is not None and "guidance_scale" in call_params:
                         img_kwargs["guidance_scale"] = eff_guidance
+                    if embeds:
+                        img_kwargs.update(embeds, prompt=None, negative_prompt=None)
                     out, oom_recovered = _call_pipe(img_kwargs)
                     media_path = output_dir / f"{req.job_id}.png"
                     out.images[0].save(media_path)
@@ -506,14 +549,15 @@ class TorchCudaBackend(EngineBackend):
                     }
                     if eff_guidance is not None and "guidance_scale" in call_params:
                         vid_kwargs["guidance_scale"] = eff_guidance
-                    if req.task == "i2v" and req.start_image and Path(req.start_image).is_file():
-                        try:
-                            if "image" in call_params:
-                                from PIL import Image  # type: ignore[import-not-found]
+                    if req.task == "i2v":
+                        if "image" not in call_params:
+                            raise RuntimeError(f"{model_p.name} cannot animate a start image; use Text to Video or another model.")
+                        from PIL import Image, ImageOps  # type: ignore[import-not-found]
 
-                                vid_kwargs["image"] = Image.open(req.start_image).convert("RGB")
-                        except Exception:
-                            pass
+                        # Crop to the output shape instead of stretching the picture.
+                        vid_kwargs["image"] = ImageOps.fit(Image.open(req.start_image).convert("RGB"), (gen_w, gen_h))
+                    if embeds:
+                        vid_kwargs.update(embeds, prompt=None, negative_prompt=None)
                     out, oom_recovered = _call_pipe(vid_kwargs)
                     media_path = output_dir / f"{req.job_id}.mp4"
                     export_to_video(out.frames[0], str(media_path), fps=req.fps)

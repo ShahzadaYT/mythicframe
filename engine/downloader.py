@@ -15,7 +15,7 @@ STARTER_MODELS: list[dict] = [
         "kind": "video",
         "repo_id": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
         "vram_gb": 8,
-        "size_gb": 5.2,
+        "size_gb": 28.9,
         "license": "Apache-2.0",
         "notes": "Fast consumer-GPU video starter for 8–16 GB cards.",
     },
@@ -25,7 +25,7 @@ STARTER_MODELS: list[dict] = [
         "kind": "video",
         "repo_id": "Lightricks/LTX-Video",
         "vram_gb": 10,
-        "size_gb": 7.6,
+        "size_gb": 28.4,
         "license": "Apache-2.0",
         "notes": "Strong speed/quality balance for local T2V and I2V.",
     },
@@ -35,9 +35,9 @@ STARTER_MODELS: list[dict] = [
         "kind": "photo",
         "repo_id": "black-forest-labs/FLUX.1-schnell",
         "vram_gb": 12,
-        "size_gb": 11.9,
+        "size_gb": 33.7,
         "license": "Apache-2.0",
-        "notes": "4-step high-speed still image starter.",
+        "notes": "4-step high-speed still image starter. Needs a Hugging Face login that has accepted the model terms.",
     },
     {
         "id": "z-image-turbo",
@@ -45,11 +45,14 @@ STARTER_MODELS: list[dict] = [
         "kind": "photo",
         "repo_id": "Tongyi-MAI/Z-Image-Turbo",
         "vram_gb": 8,
-        "size_gb": 6.2,
+        "size_gb": 32.8,
         "license": "Apache-2.0",
         "notes": "Lightweight fast local stills & start-frame keyframes.",
     },
 ]
+
+# Only the parts a Diffusers pipeline loads. Repos also carry every older checkpoint (LTX-Video: 254 GB in total).
+PIPELINE_FILES = ["model_index.json", "transformer/*", "vae/*", "text_encoder*/*", "tokenizer*/*", "scheduler/*"]
 
 _STARTER_BY_ID = {m["id"]: m for m in STARTER_MODELS}
 
@@ -186,6 +189,7 @@ class ModelDownloader:
                 local_path = snapshot_download(
                     repo_id=meta["repo_id"],
                     local_dir=str(dest_dir),
+                    allow_patterns=PIPELINE_FILES,
                 )
                 if cancel_ev.is_set():
                     self._set_state(model_id, state="cancelled", error="Cancelled by user")

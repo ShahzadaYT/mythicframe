@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from engine import __version__
 from engine.autopilot import (
@@ -45,6 +45,7 @@ from engine.pipeline import (
     PipelineManager,
     resolve_model_stacks,
     resolve_stack_for_request,
+    run_blocker,
     validate_override_pairing,
 )
 from engine.safety import (
@@ -151,7 +152,6 @@ class MythicStudio:
         self._jobs: queue.Queue[str | None] = queue.Queue()
         self._hw_cache: tuple[float, dict[str, Any]] | None = None
         self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
-        self._job_hires: dict[str, bool] = {}  # job_id -> hires_fix
         self._stale_lock_cleaned = self.vram.cleanup_stale_lock()
         self._startup_recovery = self.db.recover_interrupted_jobs()
         for jid in self._startup_recovery["requeued_ids"]:
@@ -269,6 +269,9 @@ class MythicStudio:
                     auto_refs[nm] = desc
         except Exception:
             pass
+        # Pickers send a model id (or auto); the prompt style depends on its family.
+        wanted = self._auto_model(task) if model.strip().lower() in ("", "auto") else model
+        model = next((c["architecture"] for c in self.model_choices() if c["model_id"] == wanted), model)
         compiled = compile_model_prompt(
             story,
             model=model,
@@ -779,6 +782,42 @@ class MythicStudio:
         res["output_url"] = self._media_url(str(out_path))
         return res
 
+    def model_choices(self) -> list[dict[str, Any]]:
+        """Diffusion models for the pickers, runnable ones first, each with the reason it cannot run (or None)."""
+        stacks = resolve_model_stacks(self.db.list_models(), self.db.list_model_overrides())["stacks"]
+        out = [
+            {
+                "model_id": s["model_id"],
+                "name": s["name"],
+                "architecture": s["architecture"],
+                "kind": s["kind"],
+                "blocker": run_blocker(s["architecture"], s["diffusion_path"], s.get("vae_path"), s.get("text_encoders")),
+            }
+            for s in stacks
+        ]
+        return sorted(out, key=lambda c: (c["blocker"] is not None, c["name"].lower()))
+
+    def _auto_model(self, task: str) -> str | None:
+        """Best installed model for Auto: the default, then the last one that worked, then any that can run."""
+        kind = "photo" if task == "t2i" else "video"
+        ready = [c["model_id"] for c in self.model_choices() if c["kind"] == kind and c["blocker"] is None]
+        for setting in ("default_pairing", "last_working_pairing"):
+            wanted = (self.db.get_setting(setting) or {}).get("model_id")
+            if wanted in ready:
+                return wanted
+        return ready[0] if ready else None
+
+    def _resolve_start_image(self, ref: str) -> str:
+        """Accept a /media/... URL from the UI or an absolute image path from an agent."""
+        ref = str(ref).split("?")[0]
+        if ref.startswith("/media/"):
+            path = safe_resolve_path(self.config.media_dir, unquote(ref[len("/media/"):]))
+        else:
+            path = Path(ref)
+        if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp") or not path.is_file():
+            raise ValueError(f"Start image not found or not an image: {Path(ref).name}")
+        return str(path)
+
     def quick_create_batch(self, prompt: str, *, count: int = 4, **kwargs: Any) -> dict[str, Any]:
         n = max(2, min(4, int(count)))
         raw_seed = kwargs.pop("seed", None)
@@ -1122,8 +1161,11 @@ class MythicStudio:
                         vocoder_path=st.get("vocoder_path"),
                     )
                     auto_paired_count += 1
-            if not self.db.get_setting("default_pairing") and resolved["stacks"]:
-                preferred = next((s for s in resolved["stacks"] if s.get("ready")), resolved["stacks"][0])
+            preferred_id = next((c["model_id"] for c in self.model_choices() if c["blocker"] is None), None) or next(
+                (s["model_id"] for s in resolved["stacks"] if s.get("ready") and s["architecture"] != "unknown"), None
+            )
+            if not self.db.get_setting("default_pairing") and preferred_id:
+                preferred = next(s for s in resolved["stacks"] if s["model_id"] == preferred_id)
                 self.db.set_setting("default_pairing", self._build_pairing_snapshot(preferred))
 
         return {
@@ -1325,6 +1367,7 @@ class MythicStudio:
             aspect = "4:3"
         else:
             aspect = "16:9"
+        opts = json.loads(shot.get("options_json") or "{}")
         res = self.quick_create(
             str(shot["prompt"]),
             task=str(shot.get("task") or "t2v"),
@@ -1335,6 +1378,8 @@ class MythicStudio:
             steps=max(4, min(50, int(steps))),
             seed=int(take.get("seed") or shot.get("seed") or 42),
             model_name=shot.get("model_name") or None,
+            negative_prompt=str(opts.get("negative_prompt") or ""),
+            start_image=opts.get("start_image") or None,
             accel_profile="fast",
             hires_fix=True,
             project_name=(proj or {}).get("name") or None,
@@ -1402,15 +1447,13 @@ class MythicStudio:
         parts = [clean_prompt]
         if style.strip():
             parts.append(f"Style: {style.strip()}")
-        parts.append(f"Accel: {accel_profile}")
-        parts.append(f"Steps: {clamped_steps}")
-        if chosen_model:
-            parts.append(f"Model: {chosen_model}")
-        if negative_prompt.strip():
-            parts.append(f"Avoid: {negative_prompt.strip()}")
-        if start_image:
-            parts.append(f"StartFrame: {Path(start_image).name}")
         styled_prompt = ". ".join(parts) + "."
+        options = {
+            "negative_prompt": negative_prompt.strip(),
+            "accel_profile": accel_profile,
+            "start_image": self._resolve_start_image(start_image) if start_image else None,
+            "hires_fix": bool(hires_fix),
+        }
         title = clean_prompt[:32].strip() or ("Photo" if task == "t2i" else "Video Clip")
         chosen_seed = int(seed) if seed is not None else int(time.time() * 1000) % 100000
         shot = self.db.add_shot(
@@ -1424,10 +1467,9 @@ class MythicStudio:
             steps=clamped_steps,
             seed=chosen_seed,
             model_name=chosen_model,
+            options=options,
         )
         job = self.enqueue_shot(shot["id"], backend=backend)
-        if hires_fix:
-            self._job_hires[job["id"]] = True
         return {
             "project_id": proj["id"],
             "shot": shot,
@@ -1635,12 +1677,24 @@ class MythicStudio:
             effective_model_path = model_ref_raw
         else:
             backend = self.registry.resolve(requested_backend)
+            if model_ref_raw.lower() in ("", "auto") and backend.name == "torch_cuda":
+                model_ref_raw = self._auto_model(shot["task"]) or ""
             resolved_stack = resolve_stack_for_request(
-                shot.get("model_name"),
+                model_ref_raw,
                 self.db.list_models(),
                 self.db.list_model_overrides(),
             )
-            effective_model_path = resolved_stack.diffusion_path if resolved_stack else shot.get("model_name")
+            effective_model_path = resolved_stack.diffusion_path if resolved_stack else model_ref_raw
+            if effective_model_path.lower() == "auto":
+                effective_model_path = None
+            if requested_backend == "auto" and backend.name == "ffmpeg_local":
+                if effective_model_path:
+                    # A chosen model must never "succeed" as an FFmpeg test pattern.
+                    gpu_reason = self.registry._by_name["torch_cuda"].probe()["reason"]
+                    raise RuntimeError(
+                        f"Cannot render with '{Path(effective_model_path).name}': {gpu_reason}. If this PC has a supported GPU, close MythicFrame and re-run setup.ps1."
+                    )
+                fallback_reason = "No model selected; rendered an FFmpeg test pattern (ffmpeg_local)"
             if (
                 requested_backend == "auto"
                 and backend.name in ("torch_cuda", "sd_cpp")
@@ -1685,6 +1739,7 @@ class MythicStudio:
         try:
             bible_entries = self.db.list_bible(shot["project_id"])
             compiled_prompt = compile_shot_prompt(shot["prompt"], bible_entries)
+            opts = json.loads(shot.get("options_json") or "{}")
             transition = self.pipeline.prepare_transition(resolved_stack) if resolved_stack else None
             self.db.update_job(job_id, state="running", progress=0.05, backend=backend.name, admission=adm_dict)
             req = GenerationRequest(
@@ -1707,7 +1762,10 @@ class MythicStudio:
                 vision_encoder_path=resolved_stack.vision_encoder_path if resolved_stack else None,
                 vocoder_path=resolved_stack.vocoder_path if resolved_stack else None,
                 inference_preset=resolved_stack.inference_preset if resolved_stack else None,
-                hires_fix=bool(self._job_hires.pop(job_id, False)),
+                hires_fix=bool(opts.get("hires_fix")),
+                negative_prompt=opts.get("negative_prompt") or "",
+                accel_profile=opts.get("accel_profile") or "balanced",
+                start_image=opts.get("start_image"),
                 title=shot["title"],
             )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
@@ -2491,7 +2549,7 @@ def create_http_server(
                 self._send_json(200, studio._decorate_persona(per))
                 return
             if p == "/api/models":
-                self._send_json(200, {"models": studio.db.list_models()})
+                self._send_json(200, {"models": studio.db.list_models(), "choices": studio.model_choices()})
                 return
             if p == "/api/models/starter-catalog":
                 self._send_json(200, studio.downloader.list_catalog())
@@ -2783,11 +2841,9 @@ def create_http_server(
                     mid = str(body.get("model_id", "")).strip()
                     custom_url = body.get("url") or None
                     def _on_done(dest: Path) -> None:
-                        if dest.is_file() and dest.suffix.lower() in (".safetensors", ".gguf"):
-                            try:
-                                studio.import_model_path(str(dest))
-                            except Exception:
-                                pass
+                        # A failure here must surface as a failed download, not a model that silently never appears.
+                        if dest.is_dir() or dest.suffix.lower() in (".safetensors", ".gguf"):
+                            studio.import_model_path(str(dest))
                     st = studio.downloader.start_download(mid, studio.config.models_dir, custom_url=custom_url, on_complete=_on_done)
                     self._send_json(202, st)
                     return

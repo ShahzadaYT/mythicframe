@@ -67,6 +67,8 @@ class StudioDB:
             cols = {r[1] for r in self._conn.execute("PRAGMA table_info(shots)").fetchall()}
             if "steps" not in cols:
                 self._conn.execute("ALTER TABLE shots ADD COLUMN steps INTEGER NOT NULL DEFAULT 12")
+            if "options_json" not in cols:
+                self._conn.execute("ALTER TABLE shots ADD COLUMN options_json TEXT NOT NULL DEFAULT '{}'")
             ov_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(model_overrides)").fetchall()}
             if ov_cols and "extra_json" not in ov_cols:
                 self._conn.execute("ALTER TABLE model_overrides ADD COLUMN extra_json TEXT NOT NULL DEFAULT '{}'")
@@ -113,6 +115,7 @@ class StudioDB:
                     steps INTEGER NOT NULL DEFAULT 12,
                     seed INTEGER NOT NULL DEFAULT 42,
                     model_name TEXT,
+                    options_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL
                 );
 
@@ -502,7 +505,9 @@ class StudioDB:
         steps: int = 12,
         seed: int = 42,
         model_name: str | None = None,
+        options: dict | None = None,
     ) -> dict:
+        """options: render settings that are not prompt text (negative_prompt, accel_profile, start_image, hires_fix)."""
         sid = _new_id("shot")
         ts = _now()
         with self._lock, self._conn:
@@ -512,8 +517,8 @@ class StudioDB:
             ).fetchone()[0]
             self._conn.execute(
                 """
-                INSERT INTO shots (id, project_id, sort_order, title, prompt, task, duration_sec, width, height, fps, steps, seed, model_name, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO shots (id, project_id, sort_order, title, prompt, task, duration_sec, width, height, fps, steps, seed, model_name, options_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     sid,
@@ -529,6 +534,7 @@ class StudioDB:
                     int(steps),
                     int(seed),
                     model_name,
+                    json.dumps(options or {}),
                     ts,
                 ),
             )

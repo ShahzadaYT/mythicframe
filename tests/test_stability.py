@@ -178,6 +178,27 @@ class TestStabilityAndResilience(unittest.TestCase):
             finally:
                 studio.close()
 
+    def test_chosen_model_without_gpu_fails_instead_of_test_pattern(self) -> None:
+        no_gpu = {"available": False, "reason": "mock: no GPU"}
+        with tempfile.TemporaryDirectory() as tmp:
+            studio = MythicStudio(EngineConfig(data_dir=Path(tmp) / "data"))
+            try:
+                reg = studio.registry._by_name
+                with patch.object(reg["torch_cuda"], "probe", return_value=no_gpu), patch.object(reg["sd_cpp"], "probe", return_value=no_gpu):
+                    proj = studio.db.create_project("NoGpu", "test")
+                    for model, state in (("wan-test.safetensors", "failed"), ("auto", "done"), (None, "done")):
+                        shot = studio.db.add_shot(proj["id"], "S", "desert", task="t2i", width=256, height=256, model_name=model)
+                        job = _wait_job(studio, studio.enqueue_shot(shot["id"])["id"])
+                        self.assertEqual(job["state"], state, model)
+                        if state == "failed":
+                            self.assertIn("mock: no GPU", job["error"])
+                            self.assertIsNone(job["take_id"])
+                        else:
+                            take = studio.db.get_take(job["take_id"])
+                            self.assertIn("test pattern", take["provenance"]["fallback_reason"])
+            finally:
+                studio.close()
+
 
 if __name__ == "__main__":
     unittest.main()

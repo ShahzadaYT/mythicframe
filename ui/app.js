@@ -14,6 +14,9 @@ const ICO = {
   edit: '<svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
 };
 
+// ffmpeg_local renders a colour-bar test pattern, never AI output: say so wherever a take is shown.
+const backendLabel = (name) => (name === "ffmpeg_local" ? "TEST PATTERN (no AI model)" : name);
+
 function showToast(msg, kind = "info") {
   const c = document.getElementById("toast-container");
   const el = document.createElement("div");
@@ -43,6 +46,7 @@ const FILM_VIEWS = new Set(["bible", "shots", "takes", "cut"]);
 let showAllProjects = false;
 
 function switchView(viewName) {
+  if (viewName === "drop") refreshPipeline().catch(() => {});
   document.querySelectorAll(".view").forEach((v) => {
     v.querySelectorAll("video").forEach((vid) => {
       try {
@@ -438,51 +442,37 @@ document.getElementById("gate-toggle-btn").onclick = async () => {
 };
 
 // Models & Recipes
-const BUILTIN_VIDEO_MODELS = [
-  ["auto", "Auto (Best Available)"],
-  ["ltx-2.5", "LTX 2.5 (Local Default)"],
-  ["minimax-h3-turbo", "MiniMax H3 Turbo"],
-  ["wan-2.2", "Wan 2.2"],
-  ["hunyuan-video", "HunyuanVideo"],
-];
-const BUILTIN_PHOTO_MODELS = [
-  ["auto", "Auto (Best Available)"],
-  ["z-image-turbo", "Z-Image Turbo"],
-  ["flux-1-dev", "FLUX.1 Dev"],
-  ["flux-1-schnell", "FLUX.1 Schnell"],
-  ["sdxl", "SDXL"],
-  ["qwen-image", "Qwen-Image"],
-];
-
-function syncModelDropdown(selectId, builtins, scannedModels) {
+function syncModelDropdown(selectId, kind, choices) {
   const sel = document.getElementById(selectId);
   if (!sel) return;
   const prev = sel.value;
-  let html = builtins.map(([v, label]) => `<option value="${v}">${label}</option>`).join("");
-  if (scannedModels.length) {
-    html += `<optgroup label="Scanned Local Models">`;
-    html += scannedModels.map((m) => `<option value="${m.path}">${m.name} (${m.architecture})</option>`).join("");
-    html += `</optgroup>`;
+  const cloud = sel.querySelector('optgroup[data-cloud-models="1"]');
+  sel.replaceChildren(new Option("Auto (Best Installed)", "auto"));
+  const mine = choices.filter((c) => c.kind === kind);
+  for (const [label, list] of [
+    ["Installed", mine.filter((c) => !c.blocker)],
+    ["Not usable yet", mine.filter((c) => c.blocker)],
+  ]) {
+    if (!list.length) continue;
+    const og = document.createElement("optgroup");
+    og.label = label;
+    for (const c of list) {
+      const opt = new Option(c.blocker ? `${c.name} — ${c.blocker}` : `${c.name} (${c.architecture})`, c.model_id);
+      opt.disabled = Boolean(c.blocker);
+      og.appendChild(opt);
+    }
+    sel.appendChild(og);
   }
-  sel.innerHTML = html;
+  if (cloud) sel.appendChild(cloud);
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
 }
 
 async function refreshModels() {
-  const { models } = await api("/api/models");
-  syncModelDropdown("video-model", BUILTIN_VIDEO_MODELS, models);
-  syncModelDropdown("photo-model", BUILTIN_PHOTO_MODELS, models);
-  syncModelDropdown(
-    "asset-model",
-    [
-      ["auto", "Auto (Best Available)"],
-      ["qwen-image", "Qwen-Image 2.1"],
-      ["minimax-h3-image", "MiniMax H3 Image"],
-      ["z-image-turbo", "Z-Image Turbo"],
-      ["flux-1-dev", "FLUX.1 Dev"],
-    ],
-    models
-  );
+  const { models, choices } = await api("/api/models");
+  syncModelDropdown("video-model", "video", choices);
+  syncModelDropdown("photo-model", "photo", choices);
+  syncModelDropdown("asset-model", "photo", choices);
+  syncModelDropdown("dir-model-select", "video", choices);
   if (typeof refreshPipeline === "function") refreshPipeline().catch(() => {});
   const el = document.getElementById("models-list");
   if (!models.length) {
@@ -720,7 +710,7 @@ async function refreshJobs() {
       const leftSpan = document.createElement("span");
       leftSpan.innerHTML = `<strong class="mono">${j.id}</strong> · <span class="badge-status status-${j.state}">${j.state}</span> · ${Math.round(
         j.progress * 100
-      )}% <span class="muted">· ${j.backend}</span>`;
+      )}% <span class="muted">· ${backendLabel(j.backend)}</span>`;
       if (j.state === "failed" && j.error) {
         const errEl = document.createElement("div");
         errEl.className = "muted tiny";
@@ -783,7 +773,7 @@ function renderPhotoStrip(takes) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "film-thumb";
-    btn.innerHTML = `<img src="${t.media_url}" alt="Photo thumbnail"/><div class="film-thumb-cap">${t.backend} · ${t.render_ms}ms</div>`;
+    btn.innerHTML = `<img src="${t.media_url}" alt="Photo thumbnail"/><div class="film-thumb-cap">${backendLabel(t.backend)} · ${t.render_ms}ms</div>`;
     btn.onclick = () => showPhotoOnStage(t.media_url, t.render_ms, t.backend, t.provenance?.prompt || "");
     track.appendChild(btn);
   }
@@ -793,7 +783,7 @@ function showPhotoOnStage(url, renderMs, backend, promptHint = "") {
   const emptyEl = document.getElementById("photo-empty");
   const preview = document.getElementById("photo-preview");
   emptyEl.classList.add("hidden");
-  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${backend} · ${renderMs}ms</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
+  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${backendLabel(backend)} · ${renderMs}ms</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
   preview.querySelector("img").onclick = () => openLightbox(url);
   const animBtn = preview.querySelector("#animate-photo-btn");
   if (animBtn) {
@@ -822,12 +812,12 @@ function renderFilmstrip(takes) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "film-thumb";
-    btn.innerHTML = `${t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="Take thumbnail"/>` : ""}<div class="film-thumb-cap">${t.backend} · ${t.render_ms}ms</div>`;
+    btn.innerHTML = `${t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="Take thumbnail"/>` : ""}<div class="film-thumb-cap">${backendLabel(t.backend)} · ${t.render_ms}ms</div>`;
     btn.onclick = () => {
       const stageEmpty = document.getElementById("stage-empty");
       const preview = document.getElementById("quick-preview");
       stageEmpty.classList.add("hidden");
-      preview.innerHTML = `<video controls autoplay src="${t.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${t.backend} · ${t.render_ms}ms</span><span class="stage-meta-pill"><a href="${t.media_url}" target="_blank">Open MP4</a></span></div>`;
+      preview.innerHTML = `<video controls autoplay src="${t.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${backendLabel(t.backend)} · ${t.render_ms}ms</span><span class="stage-meta-pill"><a href="${t.media_url}" target="_blank">Open MP4</a></span></div>`;
       preview.classList.remove("hidden");
     };
     track.appendChild(btn);
@@ -1047,7 +1037,7 @@ async function selectProject(id) {
 
       const prov = document.createElement("div");
       prov.className = "muted tiny mono";
-      prov.textContent = `${t.backend} · ${t.render_ms}ms${hash}`;
+      prov.textContent = `${backendLabel(t.backend)} · ${t.render_ms}ms${hash}`;
 
       const noteInput = document.createElement("input");
       noteInput.type = "text";
@@ -1187,9 +1177,9 @@ document.getElementById("quick-create-btn").onclick = async () => {
         renderingEl.classList.add("hidden");
         const proj = await api(`/api/projects/${res.project_id}`);
         const take = proj.takes.find((t) => t.id === j.take_id);
-        statusEl.textContent = `Done in ${take ? take.render_ms : 0} ms (${j.backend})`;
+        statusEl.textContent = `Done in ${take ? take.render_ms : 0} ms (${backendLabel(j.backend)})`;
         if (take && take.media_url) {
-          previewEl.innerHTML = `<video controls autoplay src="${take.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${j.backend} · ${take.render_ms}ms</span><span class="stage-meta-pill"><a href="${take.media_url}" target="_blank">Open MP4</a></span></div>`;
+          previewEl.innerHTML = `<video controls autoplay src="${take.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${backendLabel(j.backend)} · ${take.render_ms}ms</span><span class="stage-meta-pill"><a href="${take.media_url}" target="_blank">Open MP4</a></span></div>`;
           previewEl.classList.remove("hidden");
         }
         await selectProject(res.project_id);
@@ -2524,7 +2514,10 @@ function _launchPlaybookRecipe(recipe) {
     const selId = recipe.view === "photo" ? "photo-model" : "video-model";
     const sel = document.getElementById(selId);
     if (sel) {
-      sel.value = recipe.model;
+      // Recipes name a model family; use an installed match, else Auto.
+      const family = recipe.model.split("-")[0].toLowerCase();
+      const match = [...sel.options].find((o) => !o.disabled && o.textContent.toLowerCase().includes(`(${family}`));
+      sel.value = match ? match.value : "auto";
       sel.dispatchEvent(new Event("change"));
     }
   }
@@ -3199,7 +3192,9 @@ function initCloudProviders() {
 }
 
 // --- Unified Model Pipeline & Component Stacks ---
+let pipelineRefreshSeq = 0;
 async function refreshPipeline() {
+  const seq = ++pipelineRefreshSeq;
   const pill = document.getElementById("pipeline-state-pill");
   const list = document.getElementById("pipeline-stacks-list");
   const gpuBanner = document.getElementById("pipeline-gpu-banner");
@@ -3209,6 +3204,7 @@ async function refreshPipeline() {
       api("/api/pipeline/status"),
       api("/api/health").catch(() => null),
     ]);
+    if (seq !== pipelineRefreshSeq) return; // a newer refresh is on its way; don't overwrite it with old data
     if (gpuBanner && health && health.hardware && health.hardware.gpu_profile) {
       const gp = health.hardware.gpu_profile;
       const vramTxt = gp.vram_gb ? `${gp.vram_gb} GB` : "shared/auto";
@@ -3255,26 +3251,6 @@ async function refreshPipeline() {
     fillOpt("wire-lora-select", loras.length ? "None" : "No LoRA scanned yet", loras, (l) => l.path, (l) => l.name);
     fillOpt("wire-audio-select", audioItems.length ? "None / Auto" : "No Audio module scanned yet", audioItems, (a) => a.path, (a) => `${a.name} (${a.component_type || a.role || "audio"})`);
     fillOpt("wire-vision-select", visionEncs.length ? "None / Auto" : "No Vision/Video encoder scanned yet", visionEncs, (v) => v.path, (v) => `${v.name} (${v.component_type || "vision"})`);
-
-    // Sync local stacks into Video/Photo Studio model dropdowns
-    for (const selId of ["video-model", "photo-model"]) {
-      const sel = document.getElementById(selId);
-      if (!sel) continue;
-      const oldGroup = sel.querySelector('optgroup[data-local-stacks="1"]');
-      if (oldGroup) oldGroup.remove();
-      if (stacks.length) {
-        const og = document.createElement("optgroup");
-        og.label = "Local Scanned Stacks";
-        og.dataset.localStacks = "1";
-        for (const st of stacks) {
-          const opt = document.createElement("option");
-          opt.value = st.model_id;
-          opt.textContent = `${st.name} (${st.architecture}${st.ready ? "" : " · missing parts"})`;
-          og.appendChild(opt);
-        }
-        sel.appendChild(og);
-      }
-    }
 
     // Render Default Pairing & Last Working Preset inside CURRENT USED PRESETS
     const presetBox = document.getElementById("active-pairing-presets");
