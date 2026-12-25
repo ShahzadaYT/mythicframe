@@ -14,8 +14,23 @@ const ICO = {
   edit: '<svg class="ico-sm" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
 };
 
-// ffmpeg_local renders a colour-bar test pattern, never AI output: say so wherever a take is shown.
-const backendLabel = (name) => (name === "ffmpeg_local" ? "TEST PATTERN (no AI model)" : name);
+// Names, prompts and model titles come from users and downloaded files: escape them before they go into HTML.
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const fmtTime = (ms) => {
+  const s = Math.round(Number(ms || 0) / 1000);
+  return s < 1 ? "under 1 s" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+};
+
+const MODEL_NAMES = [[/ltx-?_?2\.5/, "LTX 2.5"], [/minimax_?h3/, "MiniMax H3"], [/wan2?[._]2/, "Wan 2.2"], [/z-?_?image/, "Z-Image"], [/flux/, "FLUX"]];
+
+// What made a take. ffmpeg_local renders a colour-bar test pattern, never AI output: say so wherever a take is shown.
+const friendlyModel = (file) => MODEL_NAMES.find(([re]) => re.test(file.toLowerCase()))?.[1] || file.replace(/\.(safetensors|gguf)$/, "");
+const takeLabel = (backend, provenance) => {
+  if (backend === "ffmpeg_local") return "TEST PATTERN (no AI model)";
+  const file = String(provenance?.model_path || "").split(/[\\/]/).pop();
+  return file ? friendlyModel(file) : backend || "waiting";
+};
 
 function showToast(msg, kind = "info") {
   const c = document.getElementById("toast-container");
@@ -25,6 +40,9 @@ function showToast(msg, kind = "info") {
   c.appendChild(el);
   setTimeout(() => el.remove(), 3400);
 }
+
+// Any button whose request fails shows why, even when its own code has no error handling.
+window.addEventListener("unhandledrejection", (e) => showToast(String(e.reason?.message || e.reason).slice(0, 200), "error"));
 
 async function api(url, opts = {}) {
   const res = await fetch(url, {
@@ -166,24 +184,39 @@ function updatePhotoResUI() {
   );
 }
 
+let videoLoras = null;
+let photoLoras = null;
+const loraSummary = (picker) => (picker?.refs().length ? ` · ${picker.refs().length} LoRA` : "");
+
+// Show the step count that will really be used; the slider only counts when nothing overrides it.
+function syncSteps(prefix, picker) {
+  const slider = document.getElementById(`${prefix}-steps`);
+  const fixed = picker?.fixedSteps(Number(slider.value));
+  const steps = fixed || Number(slider.value);
+  slider.disabled = Boolean(fixed);
+  slider.title = fixed ? "Set by the model or its speed-up LoRA" : "";
+  document.getElementById(`${prefix}-steps-val`).textContent = fixed ? `${steps} (fixed)` : String(steps);
+  return steps;
+}
+
 function updateAdvSummaries() {
   const vm = document.getElementById("video-model");
   const vs = document.getElementById("video-adv-summary");
   if (vm && vs) {
-    const mName = vm.value === "auto" ? "Auto" : (vm.options[vm.selectedIndex]?.text || vm.value).split(" (")[0];
+    const mName = vm.value === "auto" ? "Auto" : friendlyModel((vm.options[vm.selectedIndex]?.text || vm.value).split(" (")[0]);
     const res = document.getElementById("video-resolution")?.value || "360p";
-    const steps = document.getElementById("video-steps")?.value || "12";
+    const steps = syncSteps("video", videoLoras);
     const prof = document.getElementById("quick-accel")?.value || "balanced";
-    vs.textContent = `${mName} · ${res} · ${steps} steps · ${prof}`;
+    vs.textContent = `${mName} · ${res} · ${steps} steps · ${prof}${loraSummary(videoLoras)}`;
   }
   const pm = document.getElementById("photo-model");
   const ps = document.getElementById("photo-adv-summary");
   if (pm && ps) {
-    const mName = pm.value === "auto" ? "Auto" : (pm.options[pm.selectedIndex]?.text || pm.value).split(" (")[0];
+    const mName = pm.value === "auto" ? "Auto" : friendlyModel((pm.options[pm.selectedIndex]?.text || pm.value).split(" (")[0]);
     const res = document.getElementById("photo-resolution")?.value || "480p";
-    const steps = document.getElementById("photo-steps")?.value || "12";
+    const steps = syncSteps("photo", photoLoras);
     const prof = document.getElementById("photo-accel")?.value || "balanced";
-    ps.textContent = `${mName} · ${res} · ${steps} steps · ${prof}`;
+    ps.textContent = `${mName} · ${res} · ${steps} steps · ${prof}${loraSummary(photoLoras)}`;
   }
 }
 
@@ -416,19 +449,26 @@ async function refreshHealth() {
   if (vTag && h.version) vTag.textContent = `v${h.version}`;
   document.getElementById("gpu-badge").textContent = h.gpu_class;
   const active = h.backends.find((b) => b.available);
-  document.getElementById("backend-label").textContent = `backend: ${active ? active.name : "none"}`;
+  const nv = h.hardware?.nvidia;
+  const gb = (mib) => (mib / 1024).toFixed(1);
+  const label = document.getElementById("backend-label");
+  if (active?.name === "torch_cuda") label.textContent = nv?.vram_free_mib != null ? `GPU ready · ${gb(nv.vram_free_mib)} GB free` : "GPU ready";
+  else label.textContent = active?.name === "ffmpeg_local" ? "No GPU engine: test patterns only" : `backend: ${active ? active.name : "none"}`;
+  label.parentElement.title = nv?.vram_total_mib ? `${gb(nv.vram_free_mib)} of ${gb(nv.vram_total_mib)} GB GPU memory free. Renders need at least 5 GB.` : "";
   document.getElementById("backend-dot").classList.toggle("off", !active);
   document.getElementById("gate-label").textContent = `gate: ${h.gate_mode}`;
   document.getElementById("vram-pill").textContent = h.vram.busy ? `gpu lock: ${h.vram.holder}` : "gpu lock: free";
   document.getElementById("backends-list").innerHTML = h.backends
     .map(
       (b) =>
-        `<div class="item-row"><span><strong>${b.name}</strong> <span class="muted">(${b.kind} · ${b.license})</span></span><span class="badge-status ${
+        `<div class="item-row"><span><strong>${esc(b.name)}</strong> <span class="muted">(${b.kind} · ${b.license})</span></span><span class="badge-status ${
           b.available ? "status-done" : ""
         }">${b.available ? "ready" : b.reason}</span></div>`
     )
     .join("");
 }
+
+setInterval(() => document.hidden || refreshHealth().catch(() => {}), 30000); // free GPU memory changes with other programs
 
 document.getElementById("gate-toggle-btn").onclick = async () => {
   try {
@@ -467,14 +507,97 @@ function syncModelDropdown(selectId, kind, choices) {
   if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
 }
 
+let modelChoices = [];
+let loraChoices = {}; // model id -> LoRAs that fit it
+let autoModels = {}; // what "Auto" stands for: {photo, video}
+const loraPickers = [];
+
+// List of LoRAs with strengths for the model chosen in `selectId`. Starts with the ones paired with that model.
+function createLoraPicker(boxId, selectId, kind, onChange = () => {}) {
+  const box = document.getElementById(boxId);
+  const sel = document.getElementById(selectId);
+  let picked = null; // null: unchanged, use the model's own pairing
+  const modelId = () => (sel.value === "auto" ? autoModels[kind] : sel.value);
+  const refs = () => picked ?? (pipelineStacks.find((s) => s.model_id === modelId())?.lora_paths || []);
+  const set = (list) => {
+    picked = list;
+    render();
+    onChange();
+  };
+  const render = () => {
+    const fits = loraChoices[modelId()] || [];
+    box.replaceChildren();
+    refs().forEach((ref, i) => {
+      const [path, strength] = splitLora(ref);
+      const info = fits.find((l) => l.path === path);
+      const name = info?.name || path.split(/[\\/]/).pop();
+      const row = document.createElement("div");
+      row.className = "lora-row";
+      const label = document.createElement("span");
+      label.className = "lora-name";
+      label.textContent = label.title = name;
+      const num = document.createElement("input");
+      Object.assign(num, { type: "number", min: "0", max: "2", step: "0.05", value: strength, title: "Strength (1 = full)" });
+      num.setAttribute("aria-label", `Strength of ${name}`);
+      num.onchange = () => set(refs().flatMap((r, k) => (k === i ? joinLora(path, String(Math.min(2, Math.max(0, Number(num.value) || 0)))) : [r])));
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn-icon";
+      del.innerHTML = ICO.x;
+      del.setAttribute("aria-label", `Remove ${name}`);
+      del.onclick = () => set(refs().filter((_, k) => k !== i));
+      row.append(label, num, del);
+      box.appendChild(row);
+    });
+    const add = document.createElement("select");
+    add.setAttribute("aria-label", "Add a LoRA");
+    add.add(new Option(fits.length ? "+ Add LoRA…" : "No installed LoRA fits this model", ""));
+    add.disabled = !fits.length;
+    const used = new Set(refs().map((r) => splitLora(r)[0]));
+    for (const [title, list] of [["Fits this model", fits.filter((l) => !l.note)], ["May not suit it", fits.filter((l) => l.note)]]) {
+      const free = list.filter((l) => !used.has(l.path));
+      if (!free.length) continue;
+      const og = document.createElement("optgroup");
+      og.label = title;
+      for (const l of free) og.appendChild(new Option(l.name + (l.steps ? ` · ${l.steps} steps` : "") + (l.note ? ` · ${l.note}` : ""), l.path));
+      add.appendChild(og);
+    }
+    add.onchange = () => add.value && set([...refs(), add.value]);
+    box.appendChild(add);
+  };
+  sel.addEventListener("change", () => {
+    picked = null;
+    render();
+    onChange();
+  });
+  const picker = {
+    render,
+    refs,
+    value: () => (picked === null ? undefined : picked),
+    // Steps set by the model (LTX 2.5) or a speed-up LoRA, whatever the slider says; null when the slider decides.
+    fixedSteps: (wanted) => {
+      if (modelChoices.find((c) => c.model_id === modelId())?.architecture === "ltx") return 8;
+      const fits = loraChoices[modelId()] || [];
+      const max = refs().map((r) => fits.find((l) => l.path === splitLora(r)[0])?.steps).find(Boolean);
+      return max ? Math.min(max, wanted) : null;
+    },
+  };
+  loraPickers.push(picker);
+  return picker;
+}
+
 async function refreshModels() {
-  const { models, choices } = await api("/api/models");
+  const { models, choices, loras, auto } = await api("/api/models");
+  modelChoices = choices;
+  loraChoices = loras || {};
+  autoModels = auto || {};
   syncModelDropdown("video-model", "video", choices);
   syncModelDropdown("photo-model", "photo", choices);
   syncModelDropdown("asset-model", "photo", choices);
   syncModelDropdown("dir-model-select", "video", choices);
   if (typeof refreshPipeline === "function") refreshPipeline().catch(() => {});
   const el = document.getElementById("models-list");
+  document.getElementById("models-count").textContent = models.length ? `${models.length} files` : "";
   if (!models.length) {
     el.innerHTML = `<div class="muted tiny">No local models scanned yet. Drop a workflow or scan a models folder above.</div>`;
     return;
@@ -485,13 +608,20 @@ async function refreshModels() {
       <div class="model-card">
         <div class="row-between">
           <strong>${m.name}</strong>
-          <span class="kind-tag">${m.architecture}</span>
+          <span class="kind-tag">${esc(m.architecture)}</span>
         </div>
-        <div class="muted tiny">${m.format}${m.estimated_vram_gb ? ` · ~${m.estimated_vram_gb} GB VRAM` : ""} · license: ${m.license_tier}</div>
+        <div class="muted tiny">${esc(m.format)}${m.estimated_vram_gb ? ` · ~${m.estimated_vram_gb} GB VRAM` : ""}</div>
       </div>`
     )
     .join("");
+  filterModels();
 }
+
+function filterModels() {
+  const q = document.getElementById("models-filter").value.trim().toLowerCase();
+  document.querySelectorAll("#models-list .model-card").forEach((c) => c.classList.toggle("hidden", !c.textContent.toLowerCase().includes(q)));
+}
+document.getElementById("models-filter").addEventListener("input", filterModels);
 
 async function refreshStarterModels() {
   const grid = document.getElementById("starter-models-grid");
@@ -560,7 +690,7 @@ async function refreshRecipes() {
     for (const r of recipes) {
       const row = document.createElement("div");
       row.className = "item-row";
-      row.innerHTML = `<span><strong>${r.name}</strong> <span class="muted">· ${r.task} (${r.recipe?.width || "?"}×${r.recipe?.height || "?"})</span></span>`;
+      row.innerHTML = `<span><strong>${esc(r.name)}</strong> <span class="muted">· ${r.task} (${r.recipe?.width || "?"}×${r.recipe?.height || "?"})</span></span>`;
       const del = document.createElement("button");
       del.className = "btn-icon danger";
       del.innerHTML = ICO.trash;
@@ -577,7 +707,7 @@ async function refreshRecipes() {
   const prev = sel.value;
   const optsHtml =
     `<option value="">Default Engine</option>` +
-    recipes.map((r) => `<option value="${r.id}">${r.name}</option>`).join("");
+    recipes.map((r) => `<option value="${r.id}">${esc(r.name)}</option>`).join("");
   sel.innerHTML = optsHtml;
   if (recipes.some((r) => r.id === prev)) sel.value = prev;
   const psel = document.getElementById("photo-recipe");
@@ -616,7 +746,7 @@ async function refreshTemplates() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "tpl-card";
-    btn.innerHTML = `<strong>${t.name}</strong><span class="muted tiny">${t.description}</span><span class="kind-tag" style="align-self:flex-start;margin-top:4px">${t.shots.length} shots</span>`;
+    btn.innerHTML = `<strong>${esc(t.name)}</strong><span class="muted tiny">${esc(t.description)}</span><span class="kind-tag" style="align-self:flex-start;margin-top:4px">${t.shots.length} shots</span>`;
     btn.onclick = async () => {
       if (!activeProjectId) {
         showToast("Create or select a project first", "error");
@@ -660,7 +790,7 @@ async function refreshProjects() {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `proj-btn ${p.id === activeProjectId ? "active" : ""}`;
-    btn.innerHTML = `<span class="proj-name">${p.name}</span><span class="proj-meta">${p.shot_count}·${p.approved_takes}✓</span>`;
+    btn.innerHTML = `<span class="proj-name">${esc(p.name)}</span><span class="proj-meta">${p.shot_count}·${p.approved_takes}✓</span>`;
     btn.onclick = () => selectProject(p.id);
     const del = document.createElement("button");
     del.type = "button";
@@ -668,6 +798,7 @@ async function refreshProjects() {
     del.innerHTML = ICO.x;
     del.title = `Delete ${p.name}`;
     del.onclick = async () => {
+      if (p.shot_count && !confirm(`Delete "${p.name}" with its ${p.shot_count} shot(s) and takes? This cannot be undone.`)) return;
       await api(`/api/projects/${p.id}`, { method: "DELETE" });
       if (activeProjectId === p.id) activeProjectId = null;
       showToast(`Deleted ${p.name}`, "ok");
@@ -696,10 +827,14 @@ function updateGlobalProgress(jobs) {
   fill.style.width = `${Math.max(10, Math.round(avg * 100))}%`;
 }
 
+let lastJobStates = "";
 async function refreshJobs() {
   const { jobs } = await api("/api/jobs");
   updateGlobalProgress(jobs);
   const el = document.getElementById("jobs-list");
+  const states = jobs.map((j) => j.id + j.state).join();
+  const changed = states !== lastJobStates;
+  lastJobStates = states;
   el.innerHTML = "";
   if (!jobs.length) {
     el.innerHTML = `<div class="muted tiny">No jobs queued yet.</div>`;
@@ -710,7 +845,7 @@ async function refreshJobs() {
       const leftSpan = document.createElement("span");
       leftSpan.innerHTML = `<strong class="mono">${j.id}</strong> · <span class="badge-status status-${j.state}">${j.state}</span> · ${Math.round(
         j.progress * 100
-      )}% <span class="muted">· ${backendLabel(j.backend)}</span>`;
+      )}% <span class="muted">· ${takeLabel(j.backend)}</span>`;
       if (j.state === "failed" && j.error) {
         const errEl = document.createElement("div");
         errEl.className = "muted tiny";
@@ -719,14 +854,11 @@ async function refreshJobs() {
         leftSpan.appendChild(errEl);
       }
       row.appendChild(leftSpan);
-      if (j.state === "queued") {
+      if (j.state === "queued" || j.state === "running") {
         const cancel = document.createElement("button");
         cancel.className = "btn-secondary btn-sm";
-        cancel.textContent = "Cancel";
-        cancel.onclick = async () => {
-          await api(`/api/jobs/${j.id}/cancel`, { method: "POST", body: "{}" });
-          await refreshJobs();
-        };
+        cancel.textContent = j.state === "running" ? "Stop" : "Cancel";
+        cancel.onclick = () => stopJob(j.id);
         row.appendChild(cancel);
       } else if (j.state === "failed" || j.state === "cancelled") {
         const retry = document.createElement("button");
@@ -749,14 +881,63 @@ async function refreshJobs() {
   const hasActive = jobs.some((j) => j.state === "queued" || j.state === "running");
   if (hasActive && !activePollTimer) {
     activePollTimer = setInterval(async () => {
-      await refreshJobs();
-      await refreshHealth();
-      if (activeProjectId) await selectProject(activeProjectId);
-    }, 500);
+      try {
+        // Rebuilding the project reloads every clip on the page, so only do it when a job started or finished.
+        if ((await refreshJobs()) && activeProjectId) {
+          await refreshHealth();
+          await selectProject(activeProjectId);
+        }
+      } catch {} // server restarting; the next tick tries again
+    }, 1200);
   } else if (!hasActive && activePollTimer) {
     clearInterval(activePollTimer);
     activePollTimer = null;
   }
+  return changed;
+}
+
+async function stopJob(id) {
+  try {
+    await api(`/api/jobs/${id}/cancel`, { method: "POST", body: "{}" });
+    showToast("Stopping. The GPU is free again after the current step.", "ok");
+    await refreshJobs();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+// Follow one render on a studio stage: progress, elapsed time, Stop button, then onDone(take).
+function watchJob(jobId, projectId, prefix, onDone) {
+  const $ = (name) => document.getElementById(name);
+  const [status, stop, overlay, empty, preview] = [`${prefix}-status`, `${prefix}-stop-btn`, ...(prefix === "photo" ? ["photo-rendering", "photo-empty", "photo-preview"] : ["stage-rendering", "stage-empty", "quick-preview"])].map($);
+  const started = Date.now();
+  stop.onclick = () => stopJob(jobId);
+  let busy = false;
+  const poll = setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const j = await api(`/api/jobs/${jobId}`);
+      const label = j.state === "queued" ? "Waiting in the queue" : `Rendering ${Math.round(j.progress * 100)}%`;
+      status.textContent = `${label} · ${fmtTime(Date.now() - started)}`;
+      if (!["done", "failed", "cancelled"].includes(j.state)) return;
+      clearInterval(poll);
+      overlay.classList.add("hidden");
+      if (j.state === "done") {
+        const proj = await api(`/api/projects/${projectId}`);
+        onDone(proj.takes.find((t) => t.id === j.take_id));
+        await selectProject(projectId);
+      } else {
+        empty.classList.toggle("hidden", !preview.classList.contains("hidden"));
+        showToast(j.state === "cancelled" ? "Render stopped" : j.error || "Render failed", j.state === "cancelled" ? "info" : "error");
+      }
+      await refreshJobs();
+    } catch {
+      // one missed poll is not a failed render
+    } finally {
+      busy = false;
+    }
+  }, 700);
 }
 
 function renderPhotoStrip(takes) {
@@ -773,17 +954,18 @@ function renderPhotoStrip(takes) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "film-thumb";
-    btn.innerHTML = `<img src="${t.media_url}" alt="Photo thumbnail"/><div class="film-thumb-cap">${backendLabel(t.backend)} · ${t.render_ms}ms</div>`;
-    btn.onclick = () => showPhotoOnStage(t.media_url, t.render_ms, t.backend, t.provenance?.prompt || "");
+    btn.innerHTML = `<img src="${t.media_url}" alt="Photo thumbnail"/><div class="film-thumb-cap">${esc(takeLabel(t.backend, t.provenance))} · ${fmtTime(t.render_ms)}</div>`;
+    btn.onclick = () => showPhotoOnStage(t, t.provenance?.prompt || "");
     track.appendChild(btn);
   }
 }
 
-function showPhotoOnStage(url, renderMs, backend, promptHint = "") {
+function showPhotoOnStage(take, promptHint = "") {
+  const url = take.media_url;
   const emptyEl = document.getElementById("photo-empty");
   const preview = document.getElementById("photo-preview");
   emptyEl.classList.add("hidden");
-  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${backendLabel(backend)} · ${renderMs}ms</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
+  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
   preview.querySelector("img").onclick = () => openLightbox(url);
   const animBtn = preview.querySelector("#animate-photo-btn");
   if (animBtn) {
@@ -794,6 +976,13 @@ function showPhotoOnStage(url, renderMs, backend, promptHint = "") {
       showToast("Start frame sent to Video Studio", "ok");
     };
   }
+  preview.classList.remove("hidden");
+}
+
+function showVideoOnStage(take) {
+  const preview = document.getElementById("quick-preview");
+  document.getElementById("stage-empty").classList.add("hidden");
+  preview.innerHTML = `<video controls autoplay src="${take.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill"><a href="${take.media_url}" target="_blank">Open MP4</a></span></div>`;
   preview.classList.remove("hidden");
 }
 
@@ -812,14 +1001,8 @@ function renderFilmstrip(takes) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "film-thumb";
-    btn.innerHTML = `${t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="Take thumbnail"/>` : ""}<div class="film-thumb-cap">${backendLabel(t.backend)} · ${t.render_ms}ms</div>`;
-    btn.onclick = () => {
-      const stageEmpty = document.getElementById("stage-empty");
-      const preview = document.getElementById("quick-preview");
-      stageEmpty.classList.add("hidden");
-      preview.innerHTML = `<video controls autoplay src="${t.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${backendLabel(t.backend)} · ${t.render_ms}ms</span><span class="stage-meta-pill"><a href="${t.media_url}" target="_blank">Open MP4</a></span></div>`;
-      preview.classList.remove("hidden");
-    };
+    btn.innerHTML = `${t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="Take thumbnail"/>` : ""}<div class="film-thumb-cap">${esc(takeLabel(t.backend, t.provenance))} · ${fmtTime(t.render_ms)}</div>`;
+    btn.onclick = () => showVideoOnStage(t);
     track.appendChild(btn);
   }
 }
@@ -840,7 +1023,7 @@ async function selectProject(id) {
     for (const e of proj.bible) {
       const card = document.createElement("div");
       card.className = "bible-card";
-      card.innerHTML = `<div class="row-between"><span class="kind-tag">${e.kind}</span></div><strong>${e.name}</strong><div class="muted tiny">${e.description}</div>`;
+      card.innerHTML = `<div class="row-between"><span class="kind-tag">${e.kind}</span></div><strong>${esc(e.name)}</strong><div class="muted tiny">${esc(e.description)}</div>`;
       const del = document.createElement("button");
       del.className = "btn-secondary btn-sm";
       del.style.alignSelf = "flex-start";
@@ -899,7 +1082,7 @@ async function selectProject(id) {
       row.className = "item-row";
       row.innerHTML = `<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1"><span class="shot-index">${String(
         i + 1
-      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${s.title}</strong> <span class="muted">(${s.task === "t2i" || !Number(s.duration_sec) ? "still" : `${s.duration_sec}s`} · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.prompt}</div></div></div>`;
+      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${esc(s.title)}</strong> <span class="muted">(${s.task === "t2i" || !Number(s.duration_sec) ? "still" : `${s.duration_sec}s`} · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.prompt)}</div></div></div>`;
       const acts = document.createElement("div");
       acts.className = "item-actions";
       const editBtn = document.createElement("button");
@@ -914,7 +1097,7 @@ async function selectProject(id) {
         }
         const form = document.createElement("div");
         form.className = "shot-edit-row";
-        form.innerHTML = `<input class="ed-title" type="text" value="${String(s.title).replace(/"/g, "&quot;")}" /><input class="ed-prompt" type="text" value="${String(s.prompt).replace(/"/g, "&quot;")}" /><input class="ed-dur" type="number" step="0.5" min="0.5" max="15" value="${s.duration_sec}" />`;
+        form.innerHTML = `<input class="ed-title" type="text" value="${esc(s.title)}" /><input class="ed-prompt" type="text" value="${esc(s.prompt)}" /><input class="ed-dur" type="number" step="0.5" min="0.5" max="15" value="${s.duration_sec}" />`;
         const edActs = document.createElement("div");
         edActs.className = "item-actions";
         const saveBtn = document.createElement("button");
@@ -1009,7 +1192,7 @@ async function selectProject(id) {
       body.className = "take-body";
       const metaRow = document.createElement("div");
       metaRow.className = "row-between";
-      metaRow.innerHTML = `<span class="take-status badge-status status-${t.status}">${t.status}</span>`;
+      metaRow.innerHTML = `<span class="take-status badge-status status-${t.status}">${t.status.replace("_", " ")}</span>`;
 
       if (t.contact_sheet_url) {
         const toggle = document.createElement("div");
@@ -1037,7 +1220,7 @@ async function selectProject(id) {
 
       const prov = document.createElement("div");
       prov.className = "muted tiny mono";
-      prov.textContent = `${backendLabel(t.backend)} · ${t.render_ms}ms${hash}`;
+      prov.textContent = `${takeLabel(t.backend, t.provenance)} · ${fmtTime(t.render_ms)}${hash}`;
 
       const noteInput = document.createElement("input");
       noteInput.type = "text";
@@ -1134,134 +1317,77 @@ async function reviewTake(takeId, status, note = "") {
 }
 
 // Quick Create
-document.getElementById("quick-create-btn").onclick = async () => {
-  const prompt = document.getElementById("quick-prompt-input").value.trim();
-  if (!prompt) {
-    showToast("Enter a prompt first", "error");
+const customDims = (prefix) =>
+  document.getElementById(`${prefix}-resolution`).value === "custom"
+    ? { width: Number(document.getElementById(`${prefix}-width`).value), height: Number(document.getElementById(`${prefix}-height`).value) }
+    : {};
+
+// Everything the Video Studio panel is set to; Generate and 4x Seeds send the same settings.
+function videoPayload() {
+  const val = (id) => document.getElementById(id).value;
+  const task = val("video-mode") || "t2v";
+  const prompt = val("quick-prompt-input").trim();
+  if (!prompt) throw new Error("Enter a prompt first");
+  if (task === "i2v" && !selectedStartFrame) throw new Error("Choose a start photo first");
+  return {
+    task, prompt, ...customDims("video"),
+    style: val("quick-style"), aspect: val("quick-aspect"), resolution: val("video-resolution"), steps: Number(val("video-steps")),
+    model_name: val("video-model"), duration_sec: Number(val("quick-duration")), accel_profile: val("quick-accel"),
+    recipe_id: val("quick-recipe") || null, start_image: task === "i2v" ? selectedStartFrame : null, lora_paths: videoLoras.value(),
+  };
+}
+
+function photoPayload() {
+  const val = (id) => document.getElementById(id).value;
+  const prompt = val("photo-prompt-input").trim();
+  if (!prompt) throw new Error("Enter a photo prompt first");
+  const seed = val("photo-seed-input").trim();
+  return {
+    task: "t2i", prompt, ...customDims("photo"),
+    negative_prompt: val("photo-neg-input").trim(), style: val("photo-style"), aspect: val("photo-aspect"), resolution: val("photo-resolution"),
+    steps: Number(val("photo-steps")), model_name: val("photo-model"), accel_profile: val("photo-accel"),
+    seed: seed ? Number(seed) : null, recipe_id: val("photo-recipe") || null, lora_paths: photoLoras.value(),
+  };
+}
+
+async function createFrom(button, payload, prefix, overlayId, emptyId, onDone) {
+  let body;
+  try {
+    body = payload();
+  } catch (err) {
+    showToast(err.message, "error");
     return;
   }
-  const style = document.getElementById("quick-style").value;
-  const aspect = document.getElementById("quick-aspect").value;
-  const resolution = document.getElementById("video-resolution").value;
-  const width = resolution === "custom" ? Number(document.getElementById("video-width").value || 1280) : null;
-  const height = resolution === "custom" ? Number(document.getElementById("video-height").value || 720) : null;
-  const steps = Number(document.getElementById("video-steps").value || 12);
-  const model_name = document.getElementById("video-model").value || "auto";
-  const duration_sec = Number(document.getElementById("quick-duration").value || 2);
-  const accel_profile = document.getElementById("quick-accel").value || "balanced";
-  const recipe_id = document.getElementById("quick-recipe").value || null;
-  const task = document.getElementById("video-mode").value || "t2v";
-  const start_image = task === "i2v" ? selectedStartFrame : null;
-  const statusEl = document.getElementById("quick-status");
-  const renderingEl = document.getElementById("stage-rendering");
-  const emptyEl = document.getElementById("stage-empty");
-  const previewEl = document.getElementById("quick-preview");
-
-  statusEl.textContent = "Rendering…";
-  renderingEl.classList.remove("hidden");
-  emptyEl.classList.add("hidden");
-
+  const overlay = document.getElementById(overlayId);
+  button.disabled = true; // a double click must not queue two renders
+  document.getElementById(`${prefix}-status`).textContent = "Starting…";
   try {
-    const res = await api("/api/quick-create", {
-      method: "POST",
-      body: JSON.stringify({ task, prompt, style, aspect, resolution, width, height, steps, model_name, duration_sec, accel_profile, recipe_id, start_image }),
-    });
+    const res = await api("/api/quick-create", { method: "POST", body: JSON.stringify(body) });
+    overlay.classList.remove("hidden");
+    document.getElementById(emptyId).classList.add("hidden");
     activeProjectId = res.project_id;
+    watchJob(res.job.id, res.project_id, prefix, onDone);
     await refreshProjects();
     await refreshJobs();
-    const jobId = res.job.id;
-    const poll = setInterval(async () => {
-      const j = await api(`/api/jobs/${jobId}`);
-      if (j.state === "done") {
-        clearInterval(poll);
-        renderingEl.classList.add("hidden");
-        const proj = await api(`/api/projects/${res.project_id}`);
-        const take = proj.takes.find((t) => t.id === j.take_id);
-        statusEl.textContent = `Done in ${take ? take.render_ms : 0} ms (${backendLabel(j.backend)})`;
-        if (take && take.media_url) {
-          previewEl.innerHTML = `<video controls autoplay src="${take.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${backendLabel(j.backend)} · ${take.render_ms}ms</span><span class="stage-meta-pill"><a href="${take.media_url}" target="_blank">Open MP4</a></span></div>`;
-          previewEl.classList.remove("hidden");
-        }
-        await selectProject(res.project_id);
-        await refreshJobs();
-        showToast("Video rendered cleanly", "ok");
-      } else if (j.state === "failed" || j.state === "cancelled") {
-        clearInterval(poll);
-        renderingEl.classList.add("hidden");
-        emptyEl.classList.remove("hidden");
-        showToast(j.error || "Render failed", "error");
-      }
-    }, 320);
   } catch (err) {
-    renderingEl.classList.add("hidden");
-    emptyEl.classList.remove("hidden");
     showToast(err.message, "error");
+  } finally {
+    button.disabled = false;
   }
-};
+}
+
+document.getElementById("quick-create-btn").onclick = (e) =>
+  createFrom(e.currentTarget, videoPayload, "quick", "stage-rendering", "stage-empty", (take) => {
+    if (take?.media_url) showVideoOnStage(take);
+    showToast("Video ready", "ok");
+  });
 
 // Photo Studio Generate
-document.getElementById("photo-create-btn").onclick = async () => {
-  const prompt = document.getElementById("photo-prompt-input").value.trim();
-  if (!prompt) {
-    showToast("Enter a photo prompt first", "error");
-    return;
-  }
-  const negative_prompt = document.getElementById("photo-neg-input").value.trim();
-  const style = document.getElementById("photo-style").value;
-  const aspect = document.getElementById("photo-aspect").value;
-  const resolution = document.getElementById("photo-resolution").value;
-  const width = resolution === "custom" ? Number(document.getElementById("photo-width").value || 1024) : null;
-  const height = resolution === "custom" ? Number(document.getElementById("photo-height").value || 1024) : null;
-  const steps = Number(document.getElementById("photo-steps").value || 12);
-  const model_name = document.getElementById("photo-model").value || "auto";
-  const accel_profile = document.getElementById("photo-accel").value || "balanced";
-  const seedRaw = document.getElementById("photo-seed-input").value.trim();
-  const seed = seedRaw ? Number(seedRaw) : null;
-  const recipe_id = document.getElementById("photo-recipe").value || null;
-
-  const statusEl = document.getElementById("photo-status");
-  const renderingEl = document.getElementById("photo-rendering");
-  const emptyEl = document.getElementById("photo-empty");
-
-  statusEl.textContent = "Rendering photo…";
-  renderingEl.classList.remove("hidden");
-  emptyEl.classList.add("hidden");
-
-  try {
-    const res = await api("/api/quick-create", {
-      method: "POST",
-      body: JSON.stringify({ task: "t2i", prompt, negative_prompt, style, aspect, resolution, width, height, steps, model_name, accel_profile, seed, recipe_id }),
-    });
-    activeProjectId = res.project_id;
-    await refreshProjects();
-    await refreshJobs();
-    const jobId = res.job.id;
-    const poll = setInterval(async () => {
-      const j = await api(`/api/jobs/${jobId}`);
-      if (j.state === "done") {
-        clearInterval(poll);
-        renderingEl.classList.add("hidden");
-        const proj = await api(`/api/projects/${res.project_id}`);
-        const take = proj.takes.find((t) => t.id === j.take_id);
-        if (take && take.media_url) {
-          showPhotoOnStage(take.media_url, take.render_ms, j.backend, prompt);
-        }
-        await selectProject(res.project_id);
-        await refreshJobs();
-        showToast("Photo generated cleanly", "ok");
-      } else if (j.state === "failed" || j.state === "cancelled") {
-        clearInterval(poll);
-        renderingEl.classList.add("hidden");
-        emptyEl.classList.remove("hidden");
-        showToast(j.error || "Photo render failed", "error");
-      }
-    }, 300);
-  } catch (err) {
-    renderingEl.classList.add("hidden");
-    emptyEl.classList.remove("hidden");
-    showToast(err.message, "error");
-  }
-};
+document.getElementById("photo-create-btn").onclick = (e) =>
+  createFrom(e.currentTarget, photoPayload, "photo", "photo-rendering", "photo-empty", (take) => {
+    if (take?.media_url) showPhotoOnStage(take, take.provenance?.prompt || document.getElementById("photo-prompt-input").value.trim());
+    showToast("Photo ready", "ok");
+  });
 
 // Workflow compiler
 document.getElementById("sample-workflow-btn").onclick = async () => {
@@ -1509,10 +1635,13 @@ document.getElementById("render-cut-btn").onclick = async () => {
   const normalize_lufs = document.getElementById("cut-lufs").checked;
   const music_path = document.getElementById("cut-music-path").value.trim() || null;
   const music_volume = Number(document.getElementById("cut-music-vol").value || 0.22);
+  const btn = document.getElementById("render-cut-btn");
+  btn.disabled = true;
+  showToast("Rendering the master cut…");
   const res = await api(`/api/projects/${activeProjectId}/cut`, {
     method: "POST",
     body: JSON.stringify({ transition, look, normalize_lufs, music_path, music_volume }),
-  });
+  }).finally(() => (btn.disabled = false));
   const preview = document.getElementById("cut-preview");
   preview.innerHTML = `<video controls src="${res.cut_url}"></video><div class="row-between"><span class="muted tiny">${res.clip_count} clips · ${res.total_duration_sec}s</span><span class="item-actions"><a class="btn-secondary btn-sm" href="${res.cut_url}" target="_blank">Download MP4</a><a class="btn-secondary btn-sm" href="${res.fcpxml_url}" target="_blank">FCPXML 1.9</a></span></div>`;
   await selectProject(activeProjectId);
@@ -1579,10 +1708,10 @@ function syncSceneBibleDropdowns(bibleEntries) {
   const locs = bibleEntries.filter((e) => e.kind === "location");
   cSel.innerHTML =
     `<option value="">None</option>` +
-    chars.map((e) => `<option value="${String(e.name + ": " + e.description).replace(/"/g, "&quot;")}">${e.name}</option>`).join("");
+    chars.map((e) => `<option value="${esc(e.name + ": " + e.description)}">${esc(e.name)}</option>`).join("");
   lSel.innerHTML =
     `<option value="">None</option>` +
-    locs.map((e) => `<option value="${String(e.name + ": " + e.description).replace(/"/g, "&quot;")}">${e.name}</option>`).join("");
+    locs.map((e) => `<option value="${esc(e.name + ": " + e.description)}">${esc(e.name)}</option>`).join("");
 }
 
 const CHAR_VIEW_ICONS = {
@@ -1610,7 +1739,7 @@ function renderAssetViewTiles() {
     const iconSvg = isChar
       ? (CHAR_VIEW_ICONS[v.id] || '<svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="7" r="3"/><path d="M7 20v-2a5 5 0 0 1 10 0v2"/></svg>')
       : '<svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 15l5-5 4 4 4-4 5 5"/></svg>';
-    btn.innerHTML = `<span class="tile-check">✓</span>${iconSvg}<span>${v.label}</span>`;
+    btn.innerHTML = `<span class="tile-check">✓</span>${iconSvg}<span>${esc(v.label)}</span>`;
     btn.onclick = () => {
       if (assetSelectedViews.includes(v.id)) {
         if (assetSelectedViews.length <= 1) return;
@@ -1631,7 +1760,7 @@ function renderAssetPresetSelect() {
   const presets = assetKind === "character" ? assetPresetsData.character_presets : assetPresetsData.location_presets;
   const sel = document.getElementById("sheet-preset-select");
   sel.innerHTML = Object.entries(presets)
-    .map(([id, p]) => `<option value="${id}">${p.label}</option>`)
+    .map(([id, p]) => `<option value="${id}">${esc(p.label)}</option>`)
     .join("");
   sel.onchange = () => {
     const chosen = presets[sel.value];
@@ -1892,7 +2021,7 @@ async function refreshPersonas() {
   if (!sel) return;
   sel.innerHTML =
     `<option value="">Select persona…</option>` +
-    personas.map((p) => `<option value="${p.id}">${p.name} (${p.trigger_word})</option>`).join("");
+    personas.map((p) => `<option value="${p.id}">${esc(p.name)} (${esc(p.trigger_word)})</option>`).join("");
   if (activePersonaId && personas.some((p) => p.id === activePersonaId)) {
     sel.value = activePersonaId;
     await loadPersona(activePersonaId);
@@ -1932,9 +2061,9 @@ async function loadPersona(id) {
     const card = document.createElement("div");
     card.className = `ds-card ${it.kept ? "" : "dropped"}`;
     const media = it.media_url
-      ? `<img src="${it.media_url}" alt="${it.label}" />`
+      ? `<img src="${it.media_url}" alt="${esc(it.label)}" />`
       : `<div class="step-thumb"><span class="spinner"></span></div>`;
-    card.innerHTML = `${media}<div class="ds-body"><div class="row-between"><strong class="tiny">${it.label}</strong><span class="badge-status ${it.kept ? "status-done" : "status-failed"}">${it.kept ? "keep" : "drop"}</span></div><div class="ds-caption">${it.caption}</div></div>`;
+    card.innerHTML = `${media}<div class="ds-body"><div class="row-between"><strong class="tiny">${esc(it.label)}</strong><span class="badge-status ${it.kept ? "status-done" : "status-failed"}">${it.kept ? "keep" : "drop"}</span></div><div class="ds-caption">${esc(it.caption)}</div></div>`;
     const img = card.querySelector("img");
     if (img) img.onclick = () => openLightbox(it.media_url);
     const body = card.querySelector(".ds-body");
@@ -2092,7 +2221,7 @@ async function refreshSwapSheetChoices() {
     for (const p of personas || []) {
       const media = p.sheet_url || p.face_url || p.body_url;
       if (media) {
-        opts.push(`<option value="${media}">${p.name} (${p.trigger_word})</option>`);
+        opts.push(`<option value="${media}">${esc(p.name)} (${esc(p.trigger_word)})</option>`);
       }
     }
     sel.innerHTML = opts.join("");
@@ -2339,6 +2468,10 @@ document.addEventListener("DOMContentLoaded", () => {
     };
   }
   initCharacterSwap();
+  // The page shows ready-to-copy addresses; use the port this copy really runs on.
+  document.querySelectorAll("pre, .pb-code").forEach((el) => {
+    if (el.textContent.includes("http://127.0.0.1:4200")) el.textContent = el.textContent.replaceAll("http://127.0.0.1:4200", location.origin);
+  });
   initPipelineUI();
   initBatchSeeds();
   initCloudProviders();
@@ -2628,8 +2761,8 @@ function initPlaybooks() {
     const card = document.createElement("div");
     card.className = "pb-recipe-card";
     card.innerHTML =
-      `<div class="pb-recipe-thumb"><img class="pb-recipe-img" src="${r.img}" alt="${r.title}" loading="lazy" decoding="async" /><div class="pb-recipe-scrim"><span>${r.tag}</span></div></div>` +
-      `<strong style="font-size:13.5px">${r.title}</strong>` +
+      `<div class="pb-recipe-thumb"><img class="pb-recipe-img" src="${r.img}" alt="${esc(r.title)}" loading="lazy" decoding="async" /><div class="pb-recipe-scrim"><span>${r.tag}</span></div></div>` +
+      `<strong style="font-size:13.5px">${esc(r.title)}</strong>` +
       `<div class="muted tiny">${r.desc}</div>`;
     const btn = document.createElement("button");
     btn.type = "button";
@@ -2651,7 +2784,7 @@ function initPlaybooks() {
     recipesEl.scrollIntoView({ behavior: "smooth", block: "start" });
   });
   document.getElementById("pb-copy-mcp-btn")?.addEventListener("click", () => {
-    navigator.clipboard?.writeText("http://127.0.0.1:4200/mcp").catch(() => {});
+    navigator.clipboard?.writeText(`${location.origin}/mcp`).catch(() => {});
     showToast("Copied MCP endpoint URL", "ok");
   });
   document.querySelectorAll("[data-pb-goto]").forEach((btn) => {
@@ -2740,7 +2873,7 @@ function initPlaybooks() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `pb-portal-item ${idx === 0 ? "active" : ""}`;
-      btn.innerHTML = `<img src="${f.img}" alt="${f.title}" loading="lazy" decoding="async" /><div style="min-width:0"><div class="mono muted" style="font-size:10px">${f.num}</div><strong class="tiny" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${f.title}</strong></div>`;
+      btn.innerHTML = `<img src="${f.img}" alt="${esc(f.title)}" loading="lazy" decoding="async" /><div style="min-width:0"><div class="mono muted" style="font-size:10px">${f.num}</div><strong class="tiny" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.title)}</strong></div>`;
       btn.onclick = () => renderPortal(idx);
       pList.appendChild(btn);
     });
@@ -2848,7 +2981,7 @@ function initEditingRoom() {
       const clips = data.clips || [];
       recentSel.innerHTML =
         `<option value="">Select recent rendered clip…</option>` +
-        clips.map((c) => `<option value="${c.media_url}" data-path="${c.media_path}">${c.project_name} · ${c.take_id} (${c.duration_sec}s)</option>`).join("");
+        clips.map((c) => `<option value="${c.media_url}" data-path="${c.media_path}">${esc(c.project_name)} · ${c.take_id} (${Number(c.duration_sec || 0).toFixed(1)}s)</option>`).join("");
       if (!currentSourceRef && clips.length) {
         recentSel.value = clips[0].media_url;
         setSource(clips[0].media_url, clips[0].media_url, `${clips[0].project_name} · ${clips[0].take_id}`);
@@ -2989,30 +3122,14 @@ function initEditingRoom() {
 }
 
 function initBatchSeeds() {
-  const wireBatch = (btnId, task, promptId, modelId, resId, stepsId) => {
+  const wireBatch = (btnId, payload) => {
     const btn = document.getElementById(btnId);
-    if (!btn) return;
     btn.onclick = async () => {
-      const prompt = document.getElementById(promptId)?.value.trim() || "";
-      if (!prompt) {
-        showToast("Enter a prompt first to generate 4 seed variations", "error");
-        return;
-      }
       btn.disabled = true;
       try {
-        const res = await api("/api/quick-create/batch", {
-          method: "POST",
-          body: JSON.stringify({
-            prompt,
-            count: 4,
-            task,
-            model_name: document.getElementById(modelId)?.value || "auto",
-            resolution: document.getElementById(resId)?.value || "360p",
-            steps: Number(document.getElementById(stepsId)?.value || 8),
-            duration_sec: task === "t2v" ? Number(document.getElementById("quick-duration")?.value || 2) : 0.5,
-          }),
-        });
-        showToast(`Queued ${res.count} seed variations`, "ok");
+        const res = await api("/api/quick-create/batch", { method: "POST", body: JSON.stringify({ ...payload(), count: 4 }) });
+        activeProjectId = res.project_id;
+        showToast(`Queued ${res.count} versions with different seeds`, "ok");
         await refreshJobs();
       } catch (err) {
         showToast(err.message, "error");
@@ -3021,8 +3138,8 @@ function initBatchSeeds() {
       }
     };
   };
-  wireBatch("video-batch-btn", "t2v", "quick-prompt-input", "video-model", "video-resolution", "video-steps");
-  wireBatch("photo-batch-btn", "t2i", "photo-prompt-input", "photo-model", "photo-resolution", "photo-steps");
+  wireBatch("video-batch-btn", videoPayload);
+  wireBatch("photo-batch-btn", photoPayload);
 }
 
 // --- Opt-In Cloud APIs & LAN GPU Providers ---
@@ -3043,7 +3160,7 @@ async function refreshCloudProviders() {
 
       const head = document.createElement("div");
       head.className = "row-between";
-      head.innerHTML = `<strong>${p.name}</strong><span class="badge-status ${p.configured ? "status-done" : ""}">${p.configured ? "Configured" : "Optional"}</span>`;
+      head.innerHTML = `<strong>${esc(p.name)}</strong><span class="badge-status ${p.configured ? "status-done" : ""}">${p.configured ? "Configured" : "Optional"}</span>`;
       card.appendChild(head);
 
       const desc = document.createElement("div");
@@ -3143,7 +3260,7 @@ async function refreshCloudProviders() {
       for (const m of models) {
         const tr = document.createElement("tr");
         tr.innerHTML =
-          `<td><strong>${m.name}</strong><div class="muted tiny mono">${m.id}</div></td>` +
+          `<td><strong>${esc(m.name)}</strong><div class="muted tiny mono">${m.id}</div></td>` +
           `<td class="tiny">${m.provider_name}</td>` +
           `<td><span class="badge-status">${m.kind}</span></td>` +
           `<td style="text-align:right"><button type="button" class="btn-secondary btn-sm cloud-use-btn">Use in Studio</button></td>`;
@@ -3206,16 +3323,14 @@ const fillWireParts = (stack) => {
     if (el) el.value = [...el.options].some((o) => o.value === val) ? val : "";
   };
   const encoders = Object.values(stack.text_encoders || {});
-  const [loraPath, loraStrength] = splitLora((stack.lora_paths || [])[0]);
   setOpt("wire-vae-select", stack.vae_path);
   setOpt("wire-enc1-select", encoders[0]);
   setOpt("wire-enc2-select", encoders[1]);
-  setOpt("wire-lora-select", loraPath);
-  document.getElementById("wire-lora-strength").value = loraStrength;
   setOpt("wire-audio-select", stack.audio_vae_path || stack.audio_encoder_path || stack.vocoder_path);
   setOpt("wire-vision-select", stack.vision_encoder_path);
 };
 
+let wireLoras = null;
 let pipelineStacks = [];
 let pipelineRefreshSeq = 0;
 async function refreshPipeline() {
@@ -3268,13 +3383,12 @@ async function refreshPipeline() {
       if (!el) return;
       el.innerHTML =
         `<option value="">${emptyLabel}</option>` +
-        items.map((x) => `<option value="${valFn(x)}">${lblFn(x)}</option>`).join("");
+        items.map((x) => `<option value="${esc(valFn(x))}">${esc(lblFn(x))}</option>`).join("");
     };
     fillOpt("wire-diffusion-select", stacks.length ? "Select diffusion model…" : "Scan models folder…", stacks, (s) => s.model_id, (s) => `${s.name} (${s.architecture})`);
     fillOpt("wire-vae-select", vaes.length ? "Auto-detect VAE" : "No VAE scanned yet", vaes, (v) => v.path, (v) => `${v.name} (${v.component_type || "vae"})`);
     fillOpt("wire-enc1-select", encoders.length ? "Auto-detect Encoder 1" : "No encoder scanned yet", encoders, (e) => e.path, (e) => `${e.name} (${e.component_type || "enc"})`);
     fillOpt("wire-enc2-select", encoders.length ? "None / Optional" : "No encoder scanned yet", encoders, (e) => e.path, (e) => `${e.name} (${e.component_type || "enc"})`);
-    fillOpt("wire-lora-select", loras.length ? "None" : "No LoRA scanned yet", loras, (l) => l.path, (l) => l.name);
     fillOpt("wire-audio-select", audioItems.length ? "None / Auto" : "No Audio module scanned yet", audioItems, (a) => a.path, (a) => `${a.name} (${a.component_type || a.role || "audio"})`);
     fillOpt("wire-vision-select", visionEncs.length ? "None / Auto" : "No Vision/Video encoder scanned yet", visionEncs, (v) => v.path, (v) => `${v.name} (${v.component_type || "vision"})`);
 
@@ -3365,13 +3479,26 @@ async function refreshPipeline() {
       }
     }
 
+    loraPickers.forEach((p) => p.render());
+    updateAdvSummaries();
+
     if (!stacks.length) {
       list.innerHTML = `<div class="muted tiny">No diffusion stacks detected yet. Use the selectors above after scanning a local models folder to pair Model + VAE + Text Encoders + LoRA.</div>`;
       return;
     }
 
     list.innerHTML = "";
-    for (const st of stacks) {
+    const blocked = new Map(modelChoices.filter((c) => c.blocker).map((c) => [c.model_id, c.blocker]));
+    if (blocked.size) {
+      const more = document.createElement("details");
+      more.className = "adv-drawer blocked-models";
+      more.innerHTML =
+        `<summary class="adv-summary"><span>Cannot run yet</span><span class="muted tiny">${blocked.size} files</span></summary><div class="adv-body">` +
+        stacks.filter((s) => blocked.has(s.model_id)).map((s) => `<div class="tiny"><strong>${esc(s.name)}</strong><div class="muted">${esc(blocked.get(s.model_id))}</div></div>`).join("") +
+        `</div>`;
+      list.appendChild(more);
+    }
+    for (const st of stacks.filter((s) => !blocked.has(s.model_id))) {
       const isActive = mgr.active_model_id === st.model_id;
       const row = document.createElement("div");
       row.className = `stack-row ${isActive ? "active-stack" : ""}`;
@@ -3382,7 +3509,7 @@ async function refreshPipeline() {
       const encEntries = Object.entries(encMap);
       const curEnc1 = encEntries[0] ? encEntries[0][1] : "";
       const curEnc2 = encEntries[1] ? encEntries[1][1] : "";
-      const [curLora, curStrength] = splitLora(st.lora_paths && st.lora_paths[0]);
+      const [curLora] = splitLora(st.lora_paths && st.lora_paths[0]);
 
       const compat = st.compatibility || {};
       const compatPill =
@@ -3391,7 +3518,7 @@ async function refreshPipeline() {
           : `<span class="badge-status status-done">Native Match</span>`;
       row.innerHTML =
         `<div class="row-between">` +
-        `<div class="stack-meta"><strong>${st.name}</strong><span class="badge-status">${st.architecture}</span>${compatPill}<span class="badge-status ${badgeClass}">${badgeText}</span></div>` +
+        `<div class="stack-meta"><strong>${esc(st.name)}</strong><span class="badge-status">${st.architecture}</span>${compatPill}<span class="badge-status ${badgeClass}">${badgeText}</span></div>` +
         `</div>` +
         `<div class="stack-controls-full">` +
         `<div class="dock-group"><label class="dock-label">VAE</label><select class="stack-vae-select"></select></div>` +
@@ -3408,22 +3535,24 @@ async function refreshPipeline() {
 
       vaeSel.innerHTML =
         `<option value="">${st.self_contained ? "Bundled VAE" : "Auto"}</option>` +
-        vaes.map((v) => `<option value="${v.path}" ${st.vae_path === v.path ? "selected" : ""}>${v.name} (${v.component_type || "vae"})</option>`).join("");
+        vaes.map((v) => `<option value="${v.path}" ${st.vae_path === v.path ? "selected" : ""}>${esc(v.name)} (${v.component_type || "vae"})</option>`).join("");
       enc1Sel.innerHTML =
         `<option value="">Auto</option>` +
-        encoders.map((e) => `<option value="${e.path}" ${curEnc1 === e.path ? "selected" : ""}>${e.name} (${e.component_type || "enc"})</option>`).join("");
+        encoders.map((e) => `<option value="${e.path}" ${curEnc1 === e.path ? "selected" : ""}>${esc(e.name)} (${e.component_type || "enc"})</option>`).join("");
       enc2Sel.innerHTML =
         `<option value="">None</option>` +
-        encoders.map((e) => `<option value="${e.path}" ${curEnc2 === e.path ? "selected" : ""}>${e.name} (${e.component_type || "enc"})</option>`).join("");
+        encoders.map((e) => `<option value="${e.path}" ${curEnc2 === e.path ? "selected" : ""}>${esc(e.name)} (${e.component_type || "enc"})</option>`).join("");
       loraSel.innerHTML =
         `<option value="">None</option>` +
-        loras.map((l) => `<option value="${l.path}" ${curLora === l.path ? "selected" : ""}>${l.name}</option>`).join("");
+        loras
+          .filter((l) => l.path === curLora || (loraChoices[st.model_id] || []).some((x) => x.path === l.path))
+          .map((l) => `<option value="${l.path}" ${curLora === l.path ? "selected" : ""}>${esc(l.name)}</option>`).join("");
 
       const saveOverride = async () => {
         const te = {};
         if (enc1Sel.value) te.primary = enc1Sel.value;
         if (enc2Sel.value) te.secondary = enc2Sel.value;
-        const lps = joinLora(loraSel.value, loraSel.value === curLora ? curStrength : "1");
+        const lps = loraSel.value === curLora ? st.lora_paths || [] : joinLora(loraSel.value, "1");
         try {
           await api("/api/pipeline/override", {
             method: "POST",
@@ -3464,7 +3593,7 @@ async function refreshPipeline() {
         }
       };
 
-      list.appendChild(row);
+      list.insertBefore(row, list.querySelector(".blocked-models"));
     }
   } catch {
     // ignore transient load failures
@@ -3472,24 +3601,27 @@ async function refreshPipeline() {
 }
 
 function initPipelineUI() {
+  videoLoras = createLoraPicker("video-loras", "video-model", "video", updateAdvSummaries);
+  photoLoras = createLoraPicker("photo-loras", "photo-model", "photo", updateAdvSummaries);
+  wireLoras = createLoraPicker("wire-loras", "wire-diffusion-select", "video");
   const benchBtn = document.getElementById("run-benchmark-btn");
   const benchBar = document.getElementById("benchmark-result-bar");
   if (benchBtn && benchBar) {
     benchBtn.onclick = async () => {
       benchBtn.disabled = true;
-      benchBtn.textContent = "Benchmarking…";
+      benchBtn.textContent = "Testing…";
       try {
         const b = await api("/api/benchmark/run", { method: "POST", body: "{}" });
         benchBar.classList.remove("hidden");
         benchBar.innerHTML =
-          `<span class="tiny"><strong>Benchmark:</strong> Video 360p <code>${b.video_ms}ms</code> · Photo 512px <code>${b.photo_ms}ms</code></span>` +
+          `<span class="tiny"><strong>FFmpeg only, not the GPU:</strong> Video 360p <code>${b.video_ms}ms</code> · Photo 512px <code>${b.photo_ms}ms</code></span>` +
           `<span class="tiny mono muted">profile: ${b.gpu_profile} · rec: ${b.recommended_steps} steps @ ${b.recommended_resolution} (${b.backend})</span>`;
-        showToast(`Benchmark complete (${b.video_ms}ms / ${b.photo_ms}ms)`, "ok");
+        showToast("FFmpeg speed test done", "ok");
       } catch (err) {
         showToast(err.message, "error");
       } finally {
         benchBtn.disabled = false;
-        benchBtn.textContent = "Benchmark GPU";
+        benchBtn.textContent = "Test FFmpeg Speed";
       }
     };
   }
@@ -3518,14 +3650,13 @@ function initPipelineUI() {
     const e2 = document.getElementById("wire-enc2-select")?.value;
     if (e1) te.primary = e1;
     if (e2) te.secondary = e2;
-    const lr = document.getElementById("wire-lora-select")?.value;
     const aud = document.getElementById("wire-audio-select")?.value || null;
     const vis = document.getElementById("wire-vision-select")?.value || null;
     return {
       model_id: document.getElementById("wire-diffusion-select")?.value || "",
       vae_path: document.getElementById("wire-vae-select")?.value || null,
       text_encoders: te,
-      lora_paths: joinLora(lr, document.getElementById("wire-lora-strength").value),
+      lora_paths: wireLoras.refs(),
       audio_vae_path: aud,
       vision_encoder_path: vis,
     };
@@ -3564,7 +3695,6 @@ function initPipelineUI() {
     "wire-vae-select",
     "wire-enc1-select",
     "wire-enc2-select",
-    "wire-lora-select",
     "wire-audio-select",
     "wire-vision-select",
   ]) {
@@ -3685,7 +3815,7 @@ async function refreshDramaSeries() {
   const { series } = await api("/api/drama/series");
   sel.innerHTML =
     `<option value="">Select series…</option>` +
-    (series || []).map((s) => `<option value="${s.id}">${s.title} (${s.episode_count || 0} ep)</option>`).join("");
+    (series || []).map((s) => `<option value="${s.id}">${esc(s.title)} (${s.episode_count || 0} ep)</option>`).join("");
   if (activeDramaSeriesId && (series || []).some((s) => s.id === activeDramaSeriesId)) {
     sel.value = activeDramaSeriesId;
     await loadDramaSeries(activeDramaSeriesId);
@@ -3703,7 +3833,7 @@ async function loadDramaSeries(seriesId) {
   if (castBox) {
     const cast = ser.cast || [];
     castBox.innerHTML = cast.length
-      ? cast.map((c) => `<span class="cast-pill"><span class="cast-avatar">${String(c.name || "?").slice(0, 1).toUpperCase()}</span><strong>${c.name}</strong> · ${c.voice_profile}</span>`).join("")
+      ? cast.map((c) => `<span class="cast-pill"><span class="cast-avatar">${String(c.name || "?").slice(0, 1).toUpperCase()}</span><strong>${esc(c.name)}</strong> · ${esc(c.voice_profile)}</span>`).join("")
       : `<span class="muted tiny">No cast locked yet. Add characters above so their look &amp; voice carry across episodes.</span>`;
   }
   const epSel = document.getElementById("drama-episode-select");
@@ -3711,7 +3841,7 @@ async function loadDramaSeries(seriesId) {
   if (epSel) {
     epSel.innerHTML =
       `<option value="">Select episode…</option>` +
-      eps.map((e) => `<option value="${e.id}">Ep ${e.episode_number}: ${e.title}</option>`).join("");
+      eps.map((e) => `<option value="${e.id}">Ep ${e.episode_number}: ${esc(e.title)}</option>`).join("");
     if (activeDramaEpisodeId && eps.some((e) => e.id === activeDramaEpisodeId)) {
       epSel.value = activeDramaEpisodeId;
       await loadDramaEpisode(activeDramaEpisodeId);
@@ -3748,7 +3878,7 @@ async function loadDramaEpisode(epId) {
         `<div class="drama-beat-thumb ${thumbCls}">${tagShort}</div>` +
         `<div style="min-width:0">` +
         `<div class="stack-meta"><strong class="tiny">${b.speaker || "Narrator"}</strong><span class="muted tiny">${b.duration_sec}s</span></div>` +
-        `<div class="tiny" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d4d4d8">${b.dialogue || b.camera}</div>` +
+        `<div class="tiny" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d4d4d8">${esc(b.dialogue || b.camera)}</div>` +
         `</div>` +
         `<span class="badge-status ${b.rendered ? "status-done" : "status-pending_review"}">${b.rendered ? "ready" : "pending"}</span>`;
       if (b.media_url) {
@@ -3807,6 +3937,7 @@ async function initShortDrama() {
     b.onclick = () => setDramaSubtab(b.dataset.dtab);
   });
   window._setDramaSubtab = setDramaSubtab;
+  setDramaSubtab("cast"); // step 1 first; loading an episode jumps to its beats
 
   const safeToggle = document.getElementById("drama-safezone-toggle");
   const overlay = document.getElementById("drama-safezone-overlay");
@@ -3820,7 +3951,7 @@ async function initShortDrama() {
     const voiceSel = document.getElementById("drama-cast-voice");
     if (voiceSel) {
       voiceSel.innerHTML = (meta.voice_profiles || [])
-        .map((v) => `<option value="${v.id}">${v.label}</option>`)
+        .map((v) => `<option value="${v.id}">${esc(v.label)}</option>`)
         .join("");
     }
   } catch {
@@ -4486,7 +4617,7 @@ async function refreshCreatorProfiles() {
   const { profiles } = await api("/api/creator/profiles");
   sel.innerHTML =
     `<option value="">Select creator…</option>` +
-    (profiles || []).map((p) => `<option value="${p.id}">${p.name} · ${p.niche}</option>`).join("");
+    (profiles || []).map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.niche)}</option>`).join("");
   if (activeCreatorId && (profiles || []).some((p) => p.id === activeCreatorId)) {
     sel.value = activeCreatorId;
     await loadCreatorProfile(activeCreatorId);
@@ -4645,7 +4776,7 @@ function renderCreatorDossier(prof) {
   const left = document.createElement("div");
   left.className = "row-gap";
   left.style.gap = "12px";
-  left.innerHTML = `<div class="creator-avatar">${initials}</div><div><strong style="font-size:15px">${p.name || "Untitled Creator"}</strong> <span class="muted tiny">· ${p.age || 25} · ${p.city || "Any city"}</span><div class="tiny muted">${p.niche || ""}${p.personality ? ` — ${p.personality}` : ""}</div></div>`;
+  left.innerHTML = `<div class="creator-avatar">${initials}</div><div><strong style="font-size:15px">${esc(p.name || "Untitled Creator")}</strong> <span class="muted tiny">· ${p.age || 25} · ${esc(p.city || "Any city")}</span><div class="tiny muted">${esc(p.niche || "")}${p.personality ? ` — ${p.personality}` : ""}</div></div>`;
   const goBtn = document.createElement("button");
   goBtn.type = "button";
   goBtn.className = "btn-secondary btn-sm";
@@ -4709,9 +4840,9 @@ function renderCreatorGalleryAndCalendar(prof) {
         const card = document.createElement("div");
         card.className = `ds-card ${it.kept ? "" : "dropped"}`;
         const media = it.media_url
-          ? `<img src="${it.media_url}" alt="${it.hook}" loading="lazy" decoding="async" />`
+          ? `<img src="${it.media_url}" alt="${esc(it.hook)}" loading="lazy" decoding="async" />`
           : `<div class="step-thumb"><span class="spinner"></span></div>`;
-        card.innerHTML = `${media}<div class="ds-body"><div class="row-between"><strong class="tiny">${it.hook || it.format}</strong><span class="badge-status ${it.kept ? "status-done" : "status-failed"}">${it.kept ? "keep" : "drop"}</span></div><div class="ds-caption">${it.caption}</div></div>`;
+        card.innerHTML = `${media}<div class="ds-body"><div class="row-between"><strong class="tiny">${esc(it.hook || it.format)}</strong><span class="badge-status ${it.kept ? "status-done" : "status-failed"}">${it.kept ? "keep" : "drop"}</span></div><div class="ds-caption">${esc(it.caption)}</div></div>`;
         const img = card.querySelector("img");
         if (img) img.onclick = () => openLightbox(it.media_url);
         const actions = document.createElement("div");
@@ -4771,7 +4902,7 @@ function renderCreatorGalleryAndCalendar(prof) {
           `<div class="cal-thumb-scrim"><strong class="tiny" style="text-shadow:0 1px 4px rgba(0,0,0,0.8)">Day ${it.day_num}</strong><span class="badge-status ${_fmtBadgeClass(it.format)}">${it.format}</span></div>` +
           `</div>` +
           `<div class="cal-tile-body">` +
-          `<div class="cal-tile-hook">${it.hook}</div>` +
+          `<div class="cal-tile-hook">${esc(it.hook)}</div>` +
           (it.published_at ? `<span class="badge-status status-done" style="width:fit-content;font-size:10px">Published ✓</span>` : "") +
           `</div>`;
         card.onclick = () => {
@@ -4868,7 +4999,7 @@ async function initCreatorStudio() {
     const fill = (id, items, valFn, lblFn) => {
       const el = document.getElementById(id);
       if (!el) return;
-      el.innerHTML = items.map((x) => `<option value="${valFn(x)}">${lblFn(x)}</option>`).join("");
+      el.innerHTML = items.map((x) => `<option value="${esc(valFn(x))}">${esc(lblFn(x))}</option>`).join("");
     };
     fill("creator-niche", meta.niches, (x) => x, (x) => x);
     fill("creator-format", meta.formats, (x) => x.id, (x) => x.label);

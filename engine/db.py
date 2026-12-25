@@ -507,7 +507,7 @@ class StudioDB:
         model_name: str | None = None,
         options: dict | None = None,
     ) -> dict:
-        """options: render settings that are not prompt text (negative_prompt, accel_profile, start_image, hires_fix)."""
+        """options: render settings that are not prompt text (negative_prompt, accel_profile, start_image, hires_fix, lora_paths)."""
         sid = _new_id("shot")
         ts = _now()
         with self._lock, self._conn:
@@ -766,7 +766,7 @@ class StudioDB:
             row = self._conn.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if not row:
                 return None
-            if row["state"] == "queued":
+            if row["state"] in ("queued", "assigned", "running"):  # a running render stops at its next progress report
                 self._conn.execute(
                     "UPDATE jobs SET state = 'cancelled', updated_at = ? WHERE id = ?",
                     (_now(), job_id),

@@ -15,7 +15,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.8.0</span>
+        <span class="version-tag" id="app-version-tag">v2.8.1</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -173,6 +173,7 @@
                 <div class="rendering-pill">
                   <span class="spinner"></span>
                   <span id="quick-status">Rendering…</span>
+                  <button id="quick-stop-btn" type="button" class="btn-secondary btn-sm">Stop</button>
                 </div>
               </div>
             </div>
@@ -350,6 +351,7 @@
               <div class="dock-group">
                 <div class="dock-label">Duration</div>
                 <div class="segmented" id="duration-pills">
+                  <button type="button" class="seg" data-duration="1">1s</button>
                   <button type="button" class="seg active" data-duration="2">2s</button>
                   <button type="button" class="seg" data-duration="4">4s</button>
                   <button type="button" class="seg" data-duration="5">5s</button>
@@ -368,6 +370,11 @@
                   <label for="video-model" class="dock-label">Video Model</label>
                   <select id="video-model"><option value="auto">Auto (Best Installed)</option>
                   </select>
+                </div>
+
+                <div class="dock-group">
+                  <div class="dock-label">LoRAs</div>
+                  <div id="video-loras" class="lora-picker"></div>
                 </div>
 
                 <div class="dock-row-2">
@@ -488,6 +495,7 @@
                 <div class="rendering-pill">
                   <span class="spinner"></span>
                   <span id="photo-status">Rendering photo…</span>
+                  <button id="photo-stop-btn" type="button" class="btn-secondary btn-sm">Stop</button>
                 </div>
               </div>
             </div>
@@ -565,6 +573,11 @@
                   <label for="photo-model" class="dock-label">Photo Model</label>
                   <select id="photo-model"><option value="auto">Auto (Best Installed)</option>
                   </select>
+                </div>
+
+                <div class="dock-group">
+                  <div class="dock-label">LoRAs</div>
+                  <div id="photo-loras" class="lora-picker"></div>
                 </div>
 
                 <div class="dock-row-2">
@@ -946,9 +959,9 @@
           <!-- Right: Tabbed Cast / Script / Storyboard Beats -->
           <div class="drama-work-col">
             <div class="segmented" id="drama-subtab-pills" style="margin-bottom:10px;width:fit-content;max-width:100%;flex-wrap:wrap">
-              <button type="button" class="seg" data-dtab="cast" style="white-space:nowrap">1. Cast &amp; Series</button>
+              <button type="button" class="seg active" data-dtab="cast" style="white-space:nowrap">1. Cast &amp; Series</button>
               <button type="button" class="seg" data-dtab="script" style="white-space:nowrap">2. Episode Script</button>
-              <button type="button" class="seg active" data-dtab="beats" style="white-space:nowrap">3. Storyboard Beats</button>
+              <button type="button" class="seg" data-dtab="beats" style="white-space:nowrap">3. Storyboard Beats</button>
             </div>
 
             <div class="card hidden" id="drama-pane-cast">
@@ -1351,7 +1364,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
               <h3 style="margin:0 0 6px">1. Source Clip</h3>
               <select id="edit-recent-select"><option value="">Select recent rendered clip…</option></select>
               <div class="row-gap" style="margin-top:8px">
-                <input id="edit-upload-input" type="file" accept="video/mp4,video/*" />
+                <input id="edit-upload-input" type="file" aria-label="Upload a video clip" accept="video/mp4,video/*" />
               </div>
               <div id="edit-source-label" class="muted tiny mono" style="margin-top:6px">No clip selected</div>
             </div>
@@ -1408,7 +1421,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
           </div>
           <div class="row-gap">
             <span class="badge-status" id="pipeline-state-pill">Idle · VRAM Free</span>
-            <button id="run-benchmark-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Benchmark GPU</button>
+            <button id="run-benchmark-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap" title="Times FFmpeg encoding only; it does not use the GPU">Test FFmpeg Speed</button>
             <button id="pipeline-unload-btn" type="button" class="btn-secondary btn-sm">Unload VRAM</button>
           </div>
         </div>
@@ -1502,7 +1515,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
                 </tr>
                 <tr>
                   <td><span class="slot-num mono">05</span>LoRA</td>
-                  <td><div style="display:flex;gap:8px"><select id="wire-lora-select" style="flex:1;min-width:0"><option value="">None</option></select><input id="wire-lora-strength" type="number" min="0" max="2" step="0.05" value="1" aria-label="LoRA strength" title="LoRA strength" style="width:72px" /></div></td>
+                  <td><div id="wire-loras" class="lora-picker"></div></td>
                 </tr>
                 <tr>
                   <td><span class="slot-num mono">06</span>Audio VAE / Enc</td>
@@ -1566,8 +1579,11 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
           </div>
 
           <div class="card">
-            <h3>Registered Local Models</h3>
-            <div class="model-grid" id="models-list"></div>
+            <div class="row-between" style="margin-bottom:8px">
+              <h3 style="margin:0">Registered Local Models <span class="muted tiny" id="models-count"></span></h3>
+              <input id="models-filter" type="search" placeholder="Filter by name or type…" aria-label="Filter models" style="max-width:220px" />
+            </div>
+            <div class="model-grid model-scroll" id="models-list"></div>
           </div>
         </div>
       </section>

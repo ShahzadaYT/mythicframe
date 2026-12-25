@@ -1,11 +1,13 @@
 """Real FFmpeg mastering tests: crossfade + color look + -14 LUFS loudness + FCPXML 1.9."""
 
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
 from engine.backends.base import GenerationRequest
 from engine.backends.ffmpeg_local import FfmpegLocalBackend
+from engine.chainer import probe_video
 from engine.timeline import render_project_cut
 
 
@@ -65,6 +67,24 @@ class TestTimelineMastering(unittest.TestCase):
             )
             self.assertTrue(mixed_mp4.is_file())
             self.assertTrue(res_bgm["settings"]["music_mixed"])
+
+    def test_silent_clips_photos_and_mixed_sizes_cut_together(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            loud = FfmpegLocalBackend().generate(
+                GenerationRequest(job_id="s1", task="t2v", prompt="one", width=320, height=180, duration_sec=1.0, seed=1), out
+            ).media_path
+            silent, photo = out / "silent.mp4", out / "photo.png"
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(loud), "-an", "-vf", "scale=180:320", str(silent)], check=True)
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(loud), "-frames:v", "1", str(photo)], check=True)
+            takes = [{"shot_title": p.stem, "media_path": str(p), "duration_sec": 5.0} for p in (silent, loud, photo)]
+            for transition in ("cut", "crossfade"):
+                res = render_project_cut("Mixed", takes, out / f"{transition}.mp4", transition=transition, normalize_lufs=True)
+                info = probe_video(Path(res["cut_path"]))
+                self.assertTrue(info["has_audio"])
+                self.assertAlmostEqual(info["duration_sec"], res["total_duration_sec"], delta=0.15)
+                self.assertEqual((info["width"], info["height"]) in ((320, 180), (180, 320)), True)
+
 
 
 if __name__ == "__main__":

@@ -5,11 +5,13 @@ from __future__ import annotations
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
+import gc
 import gzip
 import json
 import mimetypes
 from pathlib import Path
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -42,6 +44,11 @@ from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher, build_openapi_schema
 from engine.models import inspect_model_file, scan_models_folder
 from engine.pipeline import (
+    _classify_record,
+    distilled_steps,
+    lora_blocker,
+    lora_note,
+    with_loras,
     PipelineManager,
     resolve_model_stacks,
     resolve_stack_for_request,
@@ -130,6 +137,17 @@ def _resolve_dimensions(
     else:  # 16:9
         w, h = round(short * 16 / 9), short
     return (max(256, w) // 2) * 2, (max(256, h) // 2) * 2
+
+
+class JobCancelled(Exception):
+    """Raised inside a render at its next progress report after the user cancelled it."""
+
+
+def _release_vram() -> None:
+    torch = sys.modules.get("torch")
+    if torch is not None and torch.cuda.is_available():
+        gc.collect()
+        torch.cuda.empty_cache()
 
 
 class MythicStudio:
@@ -797,6 +815,41 @@ class MythicStudio:
         ]
         return sorted(out, key=lambda c: (c["blocker"] is not None, c["name"].lower()))
 
+    def lora_choices(self) -> dict[str, list[dict[str, Any]]]:
+        """Per runnable single-file model: the installed LoRAs that fit it, plain matches first."""
+        records = self.db.list_models()
+        loras = [m for m in records if _classify_record(m)[0] == "lora"]
+        out: dict[str, list[dict[str, Any]]] = {}
+        for s in resolve_model_stacks(records, self.db.list_model_overrides())["stacks"]:
+            path = s["diffusion_path"]
+            if run_blocker(s["architecture"], path, s.get("vae_path"), s.get("text_encoders")) is None:
+                fits = [
+                    {"path": x["path"], "name": x["name"], "note": lora_note(x["path"], path), "steps": distilled_steps([x["path"]])}
+                    for x in loras if lora_blocker(x["path"], path) is None
+                ]
+                out[s["model_id"]] = sorted(fits, key=lambda x: (x["note"] is not None, x["name"].lower()))
+        return out
+
+    def _check_loras(self, refs: list[str], model_name: str | None, task: str) -> tuple[str | None, list[str]]:
+        """Pin the model the LoRAs are for and refuse files that are not registered or do not fit it."""
+        if not isinstance(refs, list):
+            raise ValueError("lora_paths must be a list")
+        refs = [r for r in (self._clean_path_str(x) for x in refs) if r]
+        if not refs or (model_name or "").startswith("api:"):
+            return model_name, []
+        records = self.db.list_models()
+        model_name = model_name or self._auto_model(task)
+        stack = resolve_stack_for_request(model_name, records, self.db.list_model_overrides())
+        if stack is None:
+            raise ValueError("Choose an installed model before adding a LoRA")
+        known = {m["path"] for m in records if _classify_record(m)[0] == "lora"}
+        for ref in refs:
+            path = re.sub(r"@\d*\.?\d+$", "", ref)
+            reason = lora_blocker(path, stack.diffusion_path) if path in known else "scan the folder that holds it first"
+            if reason:
+                raise ValueError(f"LoRA {Path(path).name} cannot be used with {stack.name}: {reason}")
+        return stack.model_id, refs
+
     def _auto_model(self, task: str) -> str | None:
         """Best installed model for Auto: the default, then the last one that worked, then any that can run."""
         kind = "photo" if task == "t2i" else "video"
@@ -922,6 +975,8 @@ class MythicStudio:
         }
 
     def validate_model_override(self, model_id: str, override: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(override.get("text_encoders") or {}, dict) or not isinstance(override.get("lora_paths") or [], list):
+            raise ValueError("text_encoders must be an object and lora_paths a list")
         cleaned = {
             "vae_path": self._clean_path_str(override.get("vae_path")) or None,
             "text_encoders": {
@@ -957,7 +1012,11 @@ class MythicStudio:
         dest.write_bytes(data)
         out: dict[str, Any] = {"path": str(dest), "url": self._media_url(str(dest)), "kind": kind}
         if kind == "video":
-            info = probe_video(dest)
+            try:
+                info = probe_video(dest)
+            except RuntimeError as exc:
+                dest.unlink(missing_ok=True)
+                raise ValueError(f"{Path(filename).name or 'This file'} is not a video FFmpeg can read") from exc
             out["probe"] = info
             out["plan"] = plan_chunks(info["total_frames"], fps=DEFAULT_FPS)
         return out
@@ -1390,6 +1449,7 @@ class MythicStudio:
             start_image=opts.get("start_image") or None,
             accel_profile="fast",
             hires_fix=True,
+            lora_paths=opts.get("lora_paths"),
             project_name=(proj or {}).get("name") or None,
         )
         return {**res, "promoted_from_take_id": take_id, "resolution": resolution, "locked_seed": int(take.get("seed") or 42)}
@@ -1429,7 +1489,9 @@ class MythicStudio:
         start_image: str | None = None,
         project_name: str | None = None,
         hires_fix: bool = False,
+        lora_paths: list[str] | None = None,
     ) -> dict:
+        """lora_paths: "path" or "path@strength"; None keeps the LoRAs paired with the model, [] uses none."""
         clean_prompt = prompt.strip()
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty")
@@ -1447,6 +1509,8 @@ class MythicStudio:
                     chosen_model = rdata.get("model")
                 if resolution == "360p" and not (width and height) and aspect == "16:9" and rdata.get("width") and rdata.get("height"):
                     dims = (int(rdata["width"]), int(rdata["height"]))
+        if lora_paths is not None:
+            chosen_model, lora_paths = self._check_loras(lora_paths, chosen_model, task)
         clamped_steps = max(4, min(50, int(steps)))
         default_proj = "Photo Studio" if task == "t2i" else "Video Studio"
         pname = project_name.strip() if project_name and project_name.strip() else default_proj
@@ -1462,6 +1526,8 @@ class MythicStudio:
             "start_image": self._resolve_start_image(start_image) if start_image else None,
             "hires_fix": bool(hires_fix),
         }
+        if lora_paths is not None:
+            options["lora_paths"] = lora_paths
         title = clean_prompt[:32].strip() or ("Photo" if task == "t2i" else "Video Clip")
         chosen_seed = int(seed) if seed is not None else int(time.time() * 1000) % 100000
         shot = self.db.add_shot(
@@ -1652,20 +1718,30 @@ class MythicStudio:
         saved = self.db.save_cut(project_id, res, res["settings"])
         return self._decorate_cut(saved)
 
+    def _is_cancelled(self, job_id: str) -> bool:
+        return (self.db.get_job(job_id) or {}).get("state") == "cancelled"
+
     def _run_worker(self) -> None:
         while True:
             job_id = self._jobs.get()
             if job_id is None:
                 return
+            stopped_early = True
             try:
                 self._execute_job(job_id)
+                stopped_early = False
+            except JobCancelled:
+                pass
             except Exception as exc:
                 import sqlite3
 
                 try:
-                    self.db.update_job(job_id, state="failed", error=str(exc))
+                    if not self._is_cancelled(job_id):
+                        self.db.update_job(job_id, state="failed", error=str(exc))
                 except sqlite3.ProgrammingError:
                     return
+            if stopped_early:
+                _release_vram()  # the error kept half-built models alive until here
 
     def _execute_job(self, job_id: str) -> None:
         job = self.db.get_job(job_id)
@@ -1692,6 +1768,9 @@ class MythicStudio:
                 self.db.list_models(),
                 self.db.list_model_overrides(),
             )
+            picked_loras = json.loads(shot.get("options_json") or "{}").get("lora_paths")
+            if resolved_stack is not None and picked_loras is not None:
+                resolved_stack = with_loras(resolved_stack, picked_loras)
             effective_model_path = resolved_stack.diffusion_path if resolved_stack else model_ref_raw
             if effective_model_path.lower() == "auto":
                 effective_model_path = None
@@ -1749,6 +1828,8 @@ class MythicStudio:
             compiled_prompt = compile_shot_prompt(shot["prompt"], bible_entries)
             opts = json.loads(shot.get("options_json") or "{}")
             transition = self.pipeline.prepare_transition(resolved_stack) if resolved_stack else None
+            if self._is_cancelled(job_id):
+                return
             self.db.update_job(job_id, state="running", progress=0.05, backend=backend.name, admission=adm_dict)
             req = GenerationRequest(
                 job_id=job_id,
@@ -1777,11 +1858,14 @@ class MythicStudio:
                 title=shot["title"],
             )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
-            res = backend.generate(
-                req,
-                out_dir,
-                progress_cb=lambda p: self.db.update_job(job_id, progress=p),
-            )
+            def report(progress: float) -> None:
+                if self._is_cancelled(job_id):
+                    raise JobCancelled
+                self.db.update_job(job_id, progress=progress)
+
+            res = backend.generate(req, out_dir, progress_cb=report)
+            if self._is_cancelled(job_id):
+                raise JobCancelled
             provenance = dict(res.provenance)
             provenance["prompt_hash"] = compiled_prompt["prompt_hash"]
             provenance["bible_entries"] = compiled_prompt["entries_used"]
@@ -2402,8 +2486,9 @@ def create_http_server(
                 length = int(raw_len)
             except ValueError as exc:
                 raise ValueError("Invalid Content-Length header") from exc
-            if length > 10 * 1024 * 1024:
-                raise ValueError("Request body too large (max 10 MB)")
+            limit_mb = 400 if self.path.split("?")[0] == "/api/swaps/upload" else 10  # clips arrive as base64
+            if length > limit_mb * 1024 * 1024:
+                raise ValueError(f"Request body too large (max {limit_mb} MB)")
             if length <= 0:
                 return {}
             raw = self.rfile.read(length)
@@ -2557,7 +2642,10 @@ def create_http_server(
                 self._send_json(200, studio._decorate_persona(per))
                 return
             if p == "/api/models":
-                self._send_json(200, {"models": studio.db.list_models(), "choices": studio.model_choices()})
+                auto = {"photo": studio._auto_model("t2i"), "video": studio._auto_model("t2v")}
+                self._send_json(
+                    200, {"models": studio.db.list_models(), "choices": studio.model_choices(), "loras": studio.lora_choices(), "auto": auto}
+                )
                 return
             if p == "/api/models/starter-catalog":
                 self._send_json(200, studio.downloader.list_catalog())
@@ -2784,6 +2872,11 @@ def create_http_server(
             except Exception as exc:
                 self._send_json(400, {"error": f"Invalid JSON: {exc}"})
                 return
+            if p != "/mcp":
+                if not isinstance(body, dict):
+                    self._send_json(400, {"error": "Request body must be a JSON object"})
+                    return
+                body = {k: v for k, v in body.items() if v is not None}  # null means "not given"
 
             try:
                 if p == "/mcp":
@@ -2833,6 +2926,7 @@ def create_http_server(
                         start_image=body.get("start_image") or None,
                         project_name=body.get("project_name") or None,
                         hires_fix=bool(body.get("hires_fix", False)),
+                        lora_paths=body.get("lora_paths"),
                     )
                     self._send_json(202, res)
                     return
@@ -2927,6 +3021,9 @@ def create_http_server(
                         accel_profile=str(body.get("accel_profile", "balanced")),
                         negative_prompt=str(body.get("negative_prompt", "")),
                         seed=int(raw_seed) if raw_seed not in (None, "") else None,
+                        recipe_id=body.get("recipe_id") or None,
+                        start_image=body.get("start_image") or None,
+                        lora_paths=body.get("lora_paths"),
                     )
                     self._send_json(202, res)
                     return

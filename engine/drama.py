@@ -175,6 +175,7 @@ def export_drama_episode(
         music_volume=music_volume,
     )
 
+    beat_clips = [{**b, "duration_sec": d} for b, d in zip(beat_clips, cut_res["clip_durations"])]
     srt_path = out_dir / f"{slug}.srt"
     write_srt(beat_clips, srt_path)
     has_srt_text = srt_path.is_file() and bool(srt_path.read_text(encoding="utf-8").strip())

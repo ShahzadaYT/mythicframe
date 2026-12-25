@@ -17,6 +17,20 @@ from engine.backends.ffmpeg_local import build_contact_sheet
 from engine.pipeline import compute_turbo_hd_plan, distilled_steps, run_blocker
 from engine.timeline import hires_upscale_media
 
+MIN_FREE_MIB = 5000  # below this even streaming spills into shared memory, which slows every program on the card
+
+
+def _check_free_vram() -> None:
+    from engine.config import _probe_nvidia_smi
+
+    free = (_probe_nvidia_smi() or {}).get("vram_free_mib")
+    if free is not None and free < MIN_FREE_MIB:
+        raise RuntimeError(
+            f"Only {free / 1024:.1f} GB of GPU memory is free and a render needs at least {MIN_FREE_MIB / 1024:.0f} GB. "
+            "Close other programs that use the GPU (video editors, games, other AI apps), then press Retry."
+        )
+
+
 VRAM_PROFILES: dict[str, dict] = {
     "4gb-ultra-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 3600, "native_video_cap": 480, "native_photo_cap": 768},
     "8gb-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 7200, "native_video_cap": 576, "native_photo_cap": 1024},
@@ -399,6 +413,8 @@ class TorchCudaBackend(EngineBackend):
             native = arch in ("z-image", "wan")
             if native and use_directml:
                 raise RuntimeError(f"{model_p.name} needs an NVIDIA GPU as a single file.")
+            if pipe is None:
+                _check_free_vram()
         if native:
             from engine.backends import native_loader
 

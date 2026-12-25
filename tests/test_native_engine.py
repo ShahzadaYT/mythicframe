@@ -109,6 +109,65 @@ class TestNativeEngine(unittest.TestCase):
         self.assertEqual(distilled_steps(stack["lora_paths"]), 4)
         self.assertIsNone(distilled_steps(["C:/film_look.safetensors@0.8"]))
 
+    def test_loras_are_matched_to_models_and_picked_per_clip(self) -> None:
+        self._scan()
+        loras, z = self.root / "models" / "loras", "diffusion_model.layers.0.q"
+        _fake(self.root / "models" / "diffusion_models" / "z-image-turbo_fp8.safetensors",
+              {"cap_embedder.0.weight": ("F32", [2560]), "layers.0.q.weight": ("F8_E4M3", [64, 32])})
+        good = _fake(loras / "style.safetensors", {f"{z}.lora_A.weight": ("F32", [4, 32]), f"{z}.lora_B.weight": ("F32", [64, 4])})
+        wrong = _fake(loras / "wrong_size.safetensors", {f"{z}.lora_A.weight": ("F32", [4, 99]), f"{z}.lora_B.weight": ("F32", [64, 4])})
+        packed = _fake(loras / "int8.safetensors", {f"{z}.lora_A.weight": ("I8", [4, 32]), f"{z}.lora_B.weight": ("I8", [64, 4])})
+        self.studio.scan_models_folder(str(self.root / "models"))
+        photo = self.studio._auto_model("t2i")
+        self.assertEqual([x["name"] for x in self.studio.lora_choices()[photo]], ["style"])
+        for bad in (wrong, packed, self.root / "unknown.safetensors"):
+            with self.assertRaisesRegex(ValueError, "cannot be used"):
+                self.studio.quick_create("a car", task="t2i", lora_paths=[str(bad)])
+        cuda, seen = self.studio.registry._by_name["torch_cuda"], []
+
+        def fake_generate(req, out_dir, progress_cb=None):
+            seen.append((req.lora_paths, self.studio.pipeline.active_stack.stack_key))
+            return GenerationResult("torch_cuda", good, None, 1.0, 1, {})
+
+        with patch.object(cuda, "probe", return_value={"available": True, "reason": "mock"}), patch.object(cuda, "generate", fake_generate):
+            self.studio.quick_create("a car", task="t2i", lora_paths=[f"{good}@0.6"])
+            self.studio.quick_create("a car", task="t2i", lora_paths=[])
+            self.studio._jobs.put(None)
+            self.studio._worker.join(timeout=15)
+        self.assertEqual([x[0] for x in seen], [[f"{good}@0.6"], []])
+        self.assertNotEqual(seen[0][1], seen[1][1])  # another LoRA must not reuse the loaded pipeline
+        self.assertEqual([distilled_steps([n]) for n in ("h3_hyperflow_8step_v1", "draft_2step", "GOLD_V3-step00004500", "style_v4_step600")], [8, 2, None, None])
+
+    def test_running_render_stops_when_cancelled(self) -> None:
+        self._scan()
+        cuda, reached = self.studio.registry._by_name["torch_cuda"], []
+
+        def fake_generate(req, out_dir, progress_cb=None):
+            progress_cb(0.3)
+            self.studio.db.cancel_job(req.job_id)
+            progress_cb(0.4)
+            reached.append(True)
+
+        with patch.object(cuda, "probe", return_value={"available": True, "reason": "mock"}), patch.object(cuda, "generate", fake_generate):
+            res = self.studio.quick_create("a car", task="t2v")
+            self.studio._jobs.put(None)
+            self.studio._worker.join(timeout=15)
+        self.assertEqual((self.studio.db.get_job(res["job"]["id"])["state"], reached), ("cancelled", []))
+        self.assertEqual(self.studio.retry_job(res["job"]["id"])["state"], "queued")
+
+    @unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("diffusers"), "needs the GPU packages")
+    def test_render_is_refused_while_another_program_fills_the_gpu(self) -> None:
+        self._scan()
+        cuda = self.studio.registry._by_name["torch_cuda"]
+        ready = {"available": True, "reason": "mock", "recommended_profile": "16gb-rtx4080", "vendor": "nvidia", "gpu_name": "mock"}
+        with patch.object(cuda, "probe", return_value=ready), patch("engine.config._probe_nvidia_smi", return_value={"vram_free_mib": 3370, "vram_total_mib": 16376}):
+            res = self.studio.quick_create("a car", task="t2v")
+            self.studio._jobs.put(None)
+            self.studio._worker.join(timeout=30)
+        job = self.studio.db.get_job(res["job"]["id"])
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("Only 3.3 GB of GPU memory is free", job["error"])
+
     def test_ltx25_pairs_its_own_parts_and_older_ltx_files_stay_blocked(self) -> None:
         m, pre = self.root / "ltx", "model.diffusion_model."
         ltx25 = {pre + "keyframes_abs_pos_embedding": ("F32", [1]), pre + "transformer_blocks.0.attn1.to_q.weight": ("I8", [1, 1])}

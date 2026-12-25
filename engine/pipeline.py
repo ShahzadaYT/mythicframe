@@ -5,7 +5,7 @@ Pure stdlib Python (Apache-2.0). Zero third-party deps required on iGPU/CPU host
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import gc
 import hashlib
 import json
@@ -276,13 +276,92 @@ def _ltx_blocker(path: Path, header: dict[str, Any], vae_path: str | None, encod
     return None
 
 
+_LORA_KEY = re.compile(r"(.+?)\.(lora_A|lora_B|lora_down|lora_up)(?:\.weight)?|(.+?)\.(alpha|diff|diff_b)")
+_LORA_PREFIXES = ("base_model.model.", "model.diffusion_model.", "diffusion_model.", "transformer.", "lora_unet_", "lora_transformer_")
+_LORA_KINDS = {"lora_A": "down", "lora_down": "down", "lora_B": "up", "lora_up": "up"}
+
+
+def lora_layer(key: str) -> tuple[str, str] | None:
+    """LoRA tensor name -> (layer name with underscores, down/up/alpha/diff/diff_b); None for other tensors."""
+    m = _LORA_KEY.fullmatch(key.replace(".default.", "."))
+    if m is None:
+        return None
+    base, kind = (m[1], m[2]) if m[1] else (m[3], m[4])
+    for prefix in _LORA_PREFIXES:
+        base = base.removeprefix(prefix)
+    return base.replace(".", "_"), _LORA_KINDS.get(kind, kind)
+
+
+@lru_cache(maxsize=256)
+def _layer_widths(path: str, mtime: float) -> dict[str, int]:
+    """Model layer -> input width."""
+    out = {}
+    for key, info in _header(path, mtime).items():
+        if key.endswith(".weight") and len(info["shape"]) >= 2:
+            base = key.removesuffix(".weight").removeprefix("model.diffusion_model.").removeprefix("diffusion_model.")
+            out[base.replace(".", "_")] = info["shape"][1]
+    return out
+
+
+@lru_cache(maxsize=512)
+def _lora_widths(path: str, mtime: float) -> dict[str, int | None]:
+    """LoRA layer -> input width it was trained for (None for full deltas)."""
+    out: dict[str, int | None] = {}
+    for key, info in _header(path, mtime).items():
+        layer = lora_layer(key)
+        if layer and layer[1] == "down":
+            out[layer[0]] = info["shape"][-1]
+        elif layer:
+            out.setdefault(layer[0], None)
+    return out
+
+
+def lora_blocker(lora_ref: str, model_path: str) -> str | None:
+    """Why this LoRA cannot be used with this model file, or None. Compares layer names and sizes; reads headers only."""
+    lora, model = Path(re.sub(r"@\d*\.?\d+$", "", lora_ref)), Path(model_path)
+    if not model.is_file():
+        return None  # Diffusers folders check their own LoRAs
+    if not lora.is_file():
+        return "file not found"
+    try:
+        stamp = lora.stat().st_mtime
+        if any(v.get("dtype") in ("I8", "I4", "U8") for v in _header(str(lora), stamp).values()):
+            return "compressed INT8 LoRAs are not supported"
+        wanted, layers = _lora_widths(str(lora), stamp), _layer_widths(str(model), model.stat().st_mtime)
+    except (OSError, ValueError, KeyError):
+        return "unreadable file"
+    fits = sum(1 for name, width in wanted.items() if name in layers and width in (None, layers[name]))
+    return None if fits and fits * 2 >= len(wanted) else "made for a different model"
+
+
+def lora_note(lora_path: str, model_path: str) -> str | None:
+    """Fits by structure, but its name says it was trained for a sibling of this model."""
+    lora, model = Path(lora_path).stem.lower(), Path(model_path).stem.lower()
+    if re.search(r"ref2v", lora) and "ref2v" not in model:
+        return "made for reference mode"
+    if re.search(r"ltx[-_ ]?2\.3", lora) and "2.3" not in model:
+        return "made for LTX 2.3"
+    return None
+
+
+def with_loras(stack: ResolvedStack, lora_paths: list[str]) -> ResolvedStack:
+    """The same stack with other LoRAs, and its own cache key so a loaded pipeline is not reused by mistake."""
+    key = _compute_stack_key(
+        stack.diffusion_path, stack.vae_path, stack.audio_vae_path, stack.text_encoders, lora_paths,
+        audio_encoder_path=stack.audio_encoder_path, vision_encoder_path=stack.vision_encoder_path, vocoder_path=stack.vocoder_path,
+    )
+    return replace(stack, lora_paths=list(lora_paths), stack_key=key)
+
+
 def distilled_steps(lora_paths: list[str] | None) -> int | None:
     """Step count a speed-up LoRA was made for ("...turbo_4step..."), or None for ordinary LoRAs."""
     for ref in lora_paths or []:
         name = Path(ref).stem.lower()
-        found = re.search(r"(\d+)[ _-]?step(?!\d)", name)
+        found = re.search(r"(?<!\d)([1-9])[ _-]?steps?(?![ _-]?\d)", name)
+        if found:
+            return int(found[1])
         if any(tag in name for tag in ("turbo", "lightx2v", "fastwan", "distill")):
-            return int(found[1]) if found else 4
+            return 4
     return None
 
 
@@ -571,6 +650,8 @@ def resolve_model_stacks(
             vaes=vaes,
             text_encoders=text_encoders,
         )
+        if spec["text_encoders"]:  # an encoder saved for a slot this family does not have is never loaded
+            enc_map = {slot: ep for slot, ep in enc_map.items() if slot in spec["text_encoders"]}
 
         audio_vae_path = ov.get("audio_vae_path") or (
             str(_prefer(audio_vaes, arch)[0]["path"]) if ("audio_vae" in spec["optional"] and audio_vaes) else None

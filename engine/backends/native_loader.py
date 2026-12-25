@@ -15,6 +15,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from engine.pipeline import lora_layer
+
 # arch -> (text encoder slot, tokenizer repo, tokenizer subfolder)
 FAMILIES = {
     "z-image": ("qwen", "Tongyi-MAI/Z-Image-Turbo", "tokenizer"),
@@ -125,16 +127,10 @@ def read_lora(path: str, strength: float, bases: list[str], convert, device: str
     by_flat = {b.replace(".", "_"): b for b in bases}
     parts: dict[str, dict[str, torch.Tensor]] = {}
     for key, val in sd.items():
-        name = key.replace(".default.", ".")
-        m = re.fullmatch(r"(.+?)\.(lora_A|lora_B|lora_down|lora_up)(?:\.weight)?|(.+?)\.(alpha|diff|diff_b)", name)
-        if m is None:
-            continue
-        base, kind = (m[1], m[2]) if m[1] else (m[3], m[4])
-        for prefix in ("base_model.model.", "model.diffusion_model.", "diffusion_model.", "transformer.", "lora_unet_", "lora_transformer_"):
-            base = base.removeprefix(prefix)
-        base = by_flat.get(base.replace(".", "_"))
+        layer = lora_layer(key)
+        base = by_flat.get(layer[0]) if layer else None
         if base is not None:
-            kind = {"lora_A": "down", "lora_down": "down", "lora_B": "up", "lora_up": "up"}.get(kind, kind)
+            kind = layer[1]
             parts.setdefault(base, {})[kind] = val
     pairs: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
     deltas: dict[str, torch.Tensor] = {}

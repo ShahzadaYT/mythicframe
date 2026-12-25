@@ -64,7 +64,7 @@ def write_fcpxml(project_name: str, clips: list[dict], out_xml: Path) -> Path:
         media_uri = Path(clip["media_path"]).resolve().as_uri()
         name = escape(str(clip.get("shot_title") or f"Shot {idx}"))
         resources.append(
-            f'    <asset id="{rid}" name="{name}" src="{escape(media_uri)}" duration="{dur:.3f}s" hasVideo="1" hasAudio="1"/>'
+            f'    <asset id="{rid}" name="{name}" src="{escape(media_uri)}" duration="{dur:.3f}s" hasVideo="1" hasAudio="{int(clip.get("has_audio", True))}"/>'
         )
         spine_items.append(
             f'            <asset-clip name="{name}" ref="{rid}" offset="{offset_sec:.3f}s" duration="{dur:.3f}s"/>'
@@ -126,11 +126,22 @@ def render_project_cut(
 
     output_mp4.parent.mkdir(parents=True, exist_ok=True)
 
+    from engine.chainer import probe_video
+
     cmd: list[str] = [ffmpeg, "-y"]
-    durations: list[float] = []
+    clips: list[dict] = []
     for take in approved_takes:
-        cmd.extend(["-i", str(Path(take["media_path"]).resolve())])
-        durations.append(max(0.5, float(take.get("duration_sec") or 2.0)))
+        path = Path(take["media_path"]).resolve()
+        info = probe_video(path)
+        if path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+            info["duration_sec"] = 2.0
+            cmd.extend(["-loop", "1", "-t", "2"])
+        cmd.extend(["-i", str(path)])
+        # Models round clip lengths to their own frame grid, so trust the file, not the planned length.
+        real = info["duration_sec"] or float(take.get("duration_sec") or 2.0)
+        clips.append({**take, "duration_sec": real, "has_audio": info["has_audio"], "size": (info["width"], info["height"])})
+    durations = [c["duration_sec"] for c in clips]
+    width, height = (n // 2 * 2 for n in max((c["size"] for c in clips), key=lambda s: s[0] * s[1]))
 
     music_file: Path | None = None
     if music_path:
@@ -143,8 +154,13 @@ def render_project_cut(
     n = len(approved_takes)
     filters: list[str] = []
     for i in range(n):
-        filters.append(f"[{i}:v]fps=24,format=yuv420p,settb=AVTB,setsar=1[v{i}]")
-        filters.append(f"[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[a{i}]")
+        fit = "" if clips[i]["size"] == (width, height) else (
+            f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"
+        )
+        filters.append(f"[{i}:v]{fit}fps=24,format=yuv420p,settb=AVTB,setsar=1[v{i}]")
+        # Silent clips (Wan, photos) get silence, and every sound track is made exactly as long as its picture.
+        source = f"[{i}:a]" if clips[i]["has_audio"] else "anullsrc=r=48000:cl=stereo,"
+        filters.append(f"{source}aformat=sample_rates=48000:channel_layouts=stereo,apad,atrim=0:{durations[i]:.3f},asetpts=PTS-STARTPTS[a{i}]")
 
     if transition == "crossfade" and n >= 2:
         t_dur = min(float(transition_sec), min(durations) * 0.45)
@@ -221,13 +237,14 @@ def render_project_cut(
         raise RuntimeError(f"Cut render failed: {res.stderr[-500:]}")
 
     fcpxml_path = output_mp4.with_suffix(".fcpxml")
-    write_fcpxml(project_name, approved_takes, fcpxml_path)
+    write_fcpxml(project_name, clips, fcpxml_path)
 
     return {
         "cut_path": str(output_mp4),
         "fcpxml_path": str(fcpxml_path),
         "clip_count": n,
         "total_duration_sec": round(total_dur, 3),
+        "clip_durations": durations,
         "settings": {
             "transition": transition,
             "transition_sec": round(float(transition_sec), 3),
