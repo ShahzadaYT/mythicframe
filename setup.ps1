@@ -72,18 +72,18 @@ if ($resolvedMode -eq "nvidia" -or $resolvedMode -eq "amd") {
     }
 
     if ($resolvedMode -eq "nvidia") {
-        Write-Host "Installing Apache-2.0 NVIDIA CUDA stack (PyTorch cu124 + Diffusers + HF Hub)..." -ForegroundColor Cyan
+        Write-Host "Installing Apache-2.0 NVIDIA CUDA stack (PyTorch cu130 + Diffusers + HF Hub)..." -ForegroundColor Cyan
         if ($hasUv) {
-            & uv pip install --python $venvPy torch==2.6.0+cu124 torchvision==0.21.0+cu124 --index-url https://download.pytorch.org/whl/cu124
-            & uv pip install --python $venvPy diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
+            & uv pip install --python $venvPy torch==2.11.0+cu130 torchvision==0.26.0+cu130 --index-url https://download.pytorch.org/whl/cu130
+            & uv pip install --python $venvPy diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]" comfy-kitchen==0.2.44
         } else {
             & $venvPy -m pip install --upgrade pip
-            & $venvPy -m pip install torch==2.6.0+cu124 torchvision==0.21.0+cu124 --index-url https://download.pytorch.org/whl/cu124
-            & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]"
+            & $venvPy -m pip install torch==2.11.0+cu130 torchvision==0.26.0+cu130 --index-url https://download.pytorch.org/whl/cu130
+            & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]" comfy-kitchen==0.2.44
         }
 
-        # cache-dit is not installed: it needs torch>=2.7.1, and pulling that from PyPI replaces the
-        # CUDA build with a CPU-only one. Remove it from installs made by v2.6.3 and earlier.
+        # cache-dit is not used, and installing it from PyPI can replace the CUDA build of PyTorch with a
+        # CPU-only one. Remove it from installs made by v2.6.3 and earlier.
         if (Test-Path -Path (Join-Path $venvDir "Lib\site-packages\cache_dit-*.dist-info")) {
             if ($hasUv) { & uv pip uninstall --python $venvPy cache-dit } else { & $venvPy -m pip uninstall -y cache-dit }
         }

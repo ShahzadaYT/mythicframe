@@ -17,8 +17,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from engine.backends.native_h3 import WeightFile, _add_shells, _check_filled, _fill, _read_layers, _stream, attach_lora
-from engine.backends.native_loader import UnsupportedModelFile, read_lora, split_strength
+from engine.backends import native_loader
+from engine.backends.native_h3 import _check_filled, _fill, _load_blocks, _read_layers, _stream, attach_lora
+from engine.backends.native_loader import UnsupportedModelFile, quick_math, read_lora, split_strength
+from engine.backends.weight_stream import WeightFile, cached_prompt
 
 FPS = 24
 STEPS = 8  # the distilled model is trained for exactly this schedule
@@ -64,17 +66,18 @@ def encode_prompt(encoder_path: str, transformer_path: str, prompt: str, tokeniz
         return {k.removeprefix("model."): v for k, v in sd.items()}
 
     _fill(model, *_read_layers(f, ("model.embed_tokens.", "model.norm."), rename))
+    buffers: set[str] = set()
     for i, layer in enumerate(model.layers):
         for name, buffer in list(layer.named_buffers()):  # layer_scalar is a buffer, so _fill does not see it
             value = f.read(f"model.layers.{i}.{name}")
             parent, _, leaf = name.rpartition(".")
             layer.get_submodule(parent)._buffers[leaf] = value.reshape(buffer.shape)
-        skip = tuple(f"model.layers.{i}.{n}" for n, _ in layer.named_buffers())
+            buffers.add(f"model.layers.{i}.{name}")
 
-        def load(i=i, skip=skip):
-            _fill(model, *_read_layers(f, f"model.layers.{i}.", lambda sd: rename({k: v for k, v in sd.items() if k not in skip})))
+    def fill(prefix: str) -> None:
+        _fill(model, *_read_layers(f, prefix, lambda sd: rename({k: v for k, v in sd.items() if k not in buffers})))
 
-        _stream(layer, load)
+    _stream(list(model.layers), f, [f"model.layers.{i}." for i in range(len(model.layers))], fill, repeat=False)
     for module in model.modules():  # rotary tables are built on the CPU
         for name, buffer in module._buffers.items():
             if buffer is not None and not buffer.is_meta:
@@ -162,16 +165,10 @@ def load_transformer(path: str, loras: list[str], num_tokens: int, free_mib: int
         raise UnsupportedModelFile(f"{Path(path).name} is not a compressed INT8 LTX 2.5 file.")
     block_bytes = sum(v["data_offsets"][1] - v["data_offsets"][0] for k, v in f.header.items() if k.startswith(first))
     lora_bytes = sum(Path(split_strength(r)[0]).stat().st_size for r in loras)
-    room = free_mib * 2**20 - torch.cuda.memory_allocated() - (1.8 * 2**30 + num_tokens * 150_000 + lora_bytes)
+    room = free_mib * 2**20 - torch.cuda.memory_allocated() - (1.8 * 2**30 + num_tokens * 220_000 + lora_bytes + 2 * block_bytes)
     resident = max(0, min(len(model.transformer_blocks), int(room // block_bytes)))
-    for i, block in enumerate(model.transformer_blocks):
-        prefix = f"{_PREFIX}transformer_blocks.{i}."
-        if i < resident:
-            fill(prefix)
-        else:
-            _add_shells(model, f, prefix, kind, _convert)
-            _stream(block, lambda prefix=prefix: fill(prefix))
-    model._mf_file, model._mf_resident = f, resident
+    prefixes = [f"{_PREFIX}transformer_blocks.{i}." for i in range(len(model.transformer_blocks))]
+    _load_blocks(model, f, prefixes, resident, kind, _convert, fill)
     bases = sorted({k.removeprefix(_PREFIX).rpartition(".")[0] for k in f.header if k.endswith(".weight")})
     for ref in loras:
         attach_lora(model, *read_lora(*split_strength(ref), bases, _convert))
@@ -203,6 +200,9 @@ class _WindowAttention:
     def __call__(self, attn, hidden_states: torch.Tensor, block_mask=None) -> torch.Tensor:
         shape = hidden_states.shape
         query, key, value = attn.project_qkv(hidden_states)
+        if native_loader.kitchen is not None:
+            out = native_loader.kitchen.na3d(query.contiguous(), key.contiguous(), value.contiguous(), list(attn.kernel_size), None, 1.0)
+            return attn.to_out[0](out.flatten(-2))
         out = torch.empty_like(value)
         axes = [self._axis(n, k, t, value.device) for n, k, t in zip(shape[1:4], attn.kernel_size, self.tile)]
         for t0, t1, kt0, kt1, mt in axes[0]:
@@ -239,7 +239,9 @@ def _convert_decoder(sd: dict) -> dict:
 
 def _load_small(model: nn.Module, f: WeightFile, keys: list[str], convert, dtype: torch.dtype) -> nn.Module:
     """For the VAEs and vocoder: small enough to read whole. Buffers included, names must match exactly."""
-    sd = convert({k: f.read(k) for k in keys})
+    f.preload(keys)
+    sd = convert({k: f.read(k).clone() for k in keys})
+    f._loaded = None
     model.load_state_dict({k: v.to(dtype) for k, v in sd.items()}, strict=True, assign=True)
     return model.to("cuda").eval().requires_grad_(False)
 
@@ -320,15 +322,20 @@ def _camera_compress(image):
 @torch.inference_mode()
 def generate(
     *, model_path: str, video_vae: str, audio_vae: str, text_encoder: str, loras: list[str], tokenizer_dir: Path, prompt: str,
-    width: int, height: int, num_frames: int, seed: int, image=None, free_mib: int, progress_cb=None,
+    width: int, height: int, num_frames: int, seed: int, image=None, free_mib: int, progress_cb=None, cache_dir: Path | None = None,
 ) -> dict:
     """Returns the same dictionary as native_h3.generate."""
     import diffusers
+    from diffusers.models.transformers import transformer_ltx2
     from diffusers.pipelines.ltx2.utils import DISTILLED_SIGMA_VALUES
 
     tick = progress_cb or (lambda _p: None)
     num_frames = max(2, round((num_frames - 1) / 8)) * 8 + 1  # the VAE works in groups of 8 frames plus one
-    connected = encode_prompt(text_encoder, model_path, prompt, tokenizer_dir)
+    parts = ["ltx", *WeightFile.identity(text_encoder), *WeightFile.identity(model_path), prompt.strip()]
+    encoded = cached_prompt(
+        cache_dir, parts, lambda: dict(zip(("video", "audio", "mask"), encode_prompt(text_encoder, model_path, prompt, tokenizer_dir)))
+    )
+    connected = (encoded["video"], encoded["audio"], encoded["mask"])
     tick(0.25)
     vae = load_encoder(video_vae)
     audio, vocoder = load_audio(audio_vae)
@@ -349,12 +356,13 @@ def generate(
     dummy, mask = torch.zeros(1, 1024, 1, device="cuda", dtype=torch.bfloat16), torch.ones(1, 1024, device="cuda", dtype=torch.long)
     extra = {"image": _camera_compress(image), "image_crf": 0} if image is not None else {}
     try:
-        latents, audio_latents = pipe(
-            prompt_embeds=dummy, prompt_attention_mask=mask, width=width, height=height, num_frames=num_frames, frame_rate=float(FPS),
-            num_inference_steps=STEPS, sigmas=DISTILLED_SIGMA_VALUES, guidance_scale=1.0, stg_scale=0.0, modality_scale=1.0, guidance_rescale=0.0,
-            audio_guidance_scale=1.0, audio_stg_scale=0.0, audio_modality_scale=1.0, audio_guidance_rescale=0.0,
-            generator=torch.Generator("cuda").manual_seed(seed), output_type="latent", return_dict=False, callback_on_step_end=step, **extra,
-        )
+        with quick_math(transformer_ltx2):
+            latents, audio_latents = pipe(
+                prompt_embeds=dummy, prompt_attention_mask=mask, width=width, height=height, num_frames=num_frames, frame_rate=float(FPS),
+                num_inference_steps=STEPS, sigmas=DISTILLED_SIGMA_VALUES, guidance_scale=1.0, stg_scale=0.0, modality_scale=1.0, guidance_rescale=0.0,
+                audio_guidance_scale=1.0, audio_stg_scale=0.0, audio_modality_scale=1.0, audio_guidance_rescale=0.0,
+                generator=torch.Generator("cuda").manual_seed(seed), output_type="latent", return_dict=False, callback_on_step_end=step, **extra,
+            )
     finally:
         transformer._mf_file.close()
         resident = transformer._mf_resident
@@ -367,6 +375,11 @@ def generate(
     _free()
     tick(0.9)
     decoder = load_decoder(video_vae)
+    if num_frames * width * height > 25_000_000:  # above 25 frames at 1280x704 one piece gets too tight in 16 GB
+        decoder.enable_tiling(
+            tile_sample_min_height=512, tile_sample_min_width=704, tile_sample_min_num_frames=40,
+            tile_sample_stride_height=448, tile_sample_stride_width=576, tile_sample_stride_num_frames=32,
+        )
     video = decoder.decode(latents.to(torch.bfloat16), generator=torch.Generator("cuda").manual_seed(seed), return_dict=False)[0]
     frames = ((video[0].float() + 1) / 2).clamp(0, 1).permute(1, 2, 3, 0).cpu().numpy()
     del decoder, video

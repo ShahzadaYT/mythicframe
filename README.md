@@ -43,11 +43,12 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.8.1)
+## Highlights (v2.8.2)
 
-- **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed block by block. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
+- **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed: blocks stay in ordinary memory between steps and the next one loads while the card computes. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
 - **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Model & Quality in Video and Photo Studio; only LoRAs that fit the chosen model are offered. Speed-up LoRAs set their own step count, so H3 uses its 4-step LoRA automatically when it is installed.
-- **Shares the GPU politely:** free GPU memory is shown at the top, a render can be stopped at any step, and none starts with less than 5 GB free.
+- **Shares the GPU politely:** free GPU memory is shown at the top, a render can be stopped at any step, none starts with less than 5 GB free, and models are released after 3 idle minutes.
+- **Quality renders 720p for real** on 16 GB and larger NVIDIA cards; the faster profiles render smaller and enlarge.
 - **Not supported yet:** INT8 LoRAs, LTX 2.3 and older single files, the LTX upscalers, H3 reference (ref2va) and image models, NVFP4 H3 text encoder.
 - **Unified 4-Stage Film Studio (`BUILD → Film Studio`):**
   1. **Pre-Prod (Blueprint & Bible):** 6 zero-LLM Cinematic Blueprints (*Noir Thriller*, *Product Commercial*, *Sci-Fi Trailer*, *Mini-Doc*, *Music Video*, *Vertical Short Drama*), editable Beat-Card Sequencer, and Story Bible (0 MB extra LLM VRAM).
@@ -56,4 +57,5 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
   4. **Post & Export (Cut & Master):** Visual timeline, transitions, 5 color looks, BGM mix, **`-14 LUFS`** mastering, MP4, and **FCPXML 1.9**.
 - **Consumer VRAM × System RAM Auto-Tuning (`v2.4.0`):** Automatically probes **4 / 8 / 12 / 16+ GB VRAM** and **8 / 16 / 32+ GB RAM**, enforces strict 8 GB RAM warm-cache guards, applies native resolution caps with automatic **2-stage Turbo-HD** Lanczos+unsharp (or optional `realesrgan-ncnn-vulkan`) upscale, attention slicing on ≤8 GB, optional `torchao` FP8 resident promotion on 16 GB, and tier-aware `sd-cli` offload flags.
 - **Smart Parent-Folder Scan & Batch SQLite Upserts:** Recursively classifies ComfyUI/Forge/A1111 subfolders (`diffusion_models/`, `vae/`, `text_encoders/`, `loras/`, `clip_vision/`, `audio_*`), auto-pairs stacks in one transaction, remembers **`Default`** and **`Last Working`** presets, and provides a smart **`Optimize (H3-IR / Model) ▾`** dropdown.
+- **Find My Models:** one click in Drop & Models finds model files in ComfyUI folders on every drive, Downloads, and folders scanned before, then lists what can render and why the rest cannot. *Gather in one folder* links or copies them into one library (`.mythicframe/models`); originals stay.
 - **Dual-Profile MCP Server & Security:** 8-tool Core Smart Router (`?profile=core` / `--profile core`) for local 7B–32B models, 42 Full tools, Resources, Prompts, live OpenAPI 3.1.0 (`/openapi.json`), CSP/DNS-rebinding/same-origin/SSRF guards, secret redaction, optional `--api-token` Bearer auth, `uv` wheel cache in `setup.ps1`, and GitHub Actions CI smoke gate.

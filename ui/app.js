@@ -417,6 +417,9 @@ async function copyText(text, label) {
 }
 document.getElementById("copy-http-btn").onclick = () =>
   copyText(document.getElementById("mcp-http-box").textContent.trim(), "HTTP MCP URL");
+api("/api/mcp-config").then((cfg) => {
+  document.getElementById("mcp-stdio-box").textContent = JSON.stringify(cfg, null, 2);
+}).catch(() => {});
 document.getElementById("copy-stdio-btn").onclick = () =>
   copyText(document.getElementById("mcp-stdio-box").textContent.trim(), "stdio config");
 const copyOpenApiBtn = document.getElementById("copy-openapi-btn");
@@ -596,6 +599,7 @@ async function refreshModels() {
   syncModelDropdown("asset-model", "photo", choices);
   syncModelDropdown("dir-model-select", "video", choices);
   if (typeof refreshPipeline === "function") refreshPipeline().catch(() => {});
+  renderUsableModels();
   const el = document.getElementById("models-list");
   document.getElementById("models-count").textContent = models.length ? `${models.length} files` : "";
   if (!models.length) {
@@ -616,6 +620,95 @@ async function refreshModels() {
     .join("");
   filterModels();
 }
+
+const FAMILY_LABELS = { "minimax-h3": "MiniMax H3", ltx: "LTX", wan: "Wan", "z-image": "Z-Image", sdxl: "SDXL", flux: "FLUX", hunyuan: "Hunyuan" };
+
+function renderUsableModels() {
+  const row = (name, meta) => {
+    const div = document.createElement("div");
+    div.className = "item-row";
+    const info = document.createElement("div");
+    info.style.cssText = "min-width:0;overflow-wrap:anywhere";
+    const title = document.createElement("strong");
+    title.className = "tiny";
+    title.textContent = name;
+    const sub = document.createElement("div");
+    sub.className = "muted tiny";
+    sub.textContent = meta;
+    info.append(title, sub);
+    div.appendChild(info);
+    return div;
+  };
+  const ready = modelChoices.filter((c) => !c.blocker);
+  const blocked = modelChoices.filter((c) => c.blocker);
+  document.getElementById("usable-count").textContent = ready.length ? `${ready.length} model${ready.length > 1 ? "s" : ""}` : "";
+  const list = document.getElementById("usable-list");
+  list.replaceChildren(
+    ...ready.map((c) => {
+      const fits = (loraChoices[c.model_id] || []).length;
+      const family = FAMILY_LABELS[c.architecture] || c.architecture;
+      const div = row(c.name, `${family} · ${c.kind} · ${fits ? `${fits} LoRA${fits > 1 ? "s" : ""} fit` : "no LoRAs for it yet"}`);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn-primary btn-sm";
+      btn.style.whiteSpace = "nowrap";
+      btn.textContent = c.kind === "photo" ? "Use for photos" : "Use for videos";
+      btn.setAttribute("aria-label", `${btn.textContent}: ${c.name}`);
+      btn.onclick = () => {
+        const sel = document.getElementById(`${c.kind}-model`);
+        sel.value = c.model_id;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        switchView(c.kind === "photo" ? "photo" : "quick");
+      };
+      div.appendChild(btn);
+      return div;
+    })
+  );
+  if (!ready.length) {
+    list.textContent = "Nothing can render yet. Press Find my models above.";
+    list.classList.add("muted", "tiny");
+  } else list.classList.remove("muted", "tiny");
+  document.getElementById("blocked-details").classList.toggle("hidden", !blocked.length);
+  document.getElementById("blocked-summary").textContent = `${blocked.length} found but not usable yet, and why`;
+  document.getElementById("blocked-list").replaceChildren(...blocked.map((c) => row(c.name, c.blocker)));
+}
+
+async function busyButton(id, label, work) {
+  const btn = document.getElementById(id);
+  const text = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = label;
+  try {
+    await work();
+    await refreshModels();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = text;
+  }
+}
+
+document.getElementById("scan-all-btn").onclick = () =>
+  busyButton("scan-all-btn", "Searching drives…", async () => {
+    const r = await api("/api/models/scan-all", { method: "POST", body: "{}" });
+    const el = document.getElementById("scan-folder-status");
+    el.className = "tiny status-done";
+    el.textContent =
+      `${r.total} files in ${r.folders.length} folders, ${r.new} new, ${r.ready.length} models ready.` +
+      (r.removed.length ? ` ${r.removed.length} no longer on disk, removed from the list.` : "");
+    el.title = r.folders.map((f) => `${f.path}: ${f.found} files, ${f.duplicates} duplicates`).join("\n");
+  });
+
+document.getElementById("gather-btn").onclick = () =>
+  busyButton("gather-btn", "Gathering… other drives take minutes", async () => {
+    const r = await api("/api/models/gather", { method: "POST", body: "{}" });
+    const el = document.getElementById("gather-status");
+    el.classList.remove("hidden");
+    el.textContent =
+      `Library: ${r.path}. ${r.linked} linked, ${r.copied} copied; originals kept.` +
+      (r.skipped.length ? ` Skipped: ${r.skipped.map((s) => `${s.name} (${s.reason})`).join("; ")}` : "");
+  });
 
 function filterModels() {
   const q = document.getElementById("models-filter").value.trim().toLowerCase();
@@ -4392,7 +4485,7 @@ function initDirectorStudio() {
   }
 }
 
-// --- Model-Aware Prompt Optimizer (OpenH3 Context-IR / LTX / Wan / FLUX) ---
+// --- Model-Aware Prompt Optimizer (official H3 layout / LTX / Wan / FLUX) ---
 function initPromptOptimizer() {
   const btn = document.getElementById("video-compile-prompt-btn");
   const menu = document.getElementById("video-optimize-menu");
@@ -4410,11 +4503,14 @@ function initPromptOptimizer() {
       return;
     }
     btn.disabled = true;
+    const btnLabel = btn.textContent;
+    btn.textContent = "Writing prompt… (about 20 s)";
     try {
       const res = await api("/api/prompts/compile", {
         method: "POST",
         body: JSON.stringify({
           story,
+          use_local_llm: true,
           model: chosenModel,
           task: document.getElementById("video-mode").value === "i2v" ? "i2v" : "t2v",
           duration_sec: Number(document.getElementById("quick-duration").value || 5),
@@ -4435,11 +4531,13 @@ function initPromptOptimizer() {
         updateAdvSummaries();
         stepNote = ` (${clamped} steps)`;
       }
-      showToast(`Compiled for ${res.family}${stepNote}`, "ok");
+      if (res.enhanced) showToast(`Compiled for ${res.family}${stepNote}`, "ok");
+      else showToast(`Prompt model unavailable or unreliable: used your own text for ${res.family}${stepNote}`, "info");
     } catch (err) {
       showToast(err.message, "error");
     } finally {
       btn.disabled = false;
+      btn.textContent = btnLabel;
     }
   };
 
@@ -4481,7 +4579,7 @@ function initPromptOptimizer() {
       }
     }
     const extras = [
-      { value: "minimax-h3", label: "MiniMax H3 (OpenH3-IR)" },
+      { value: "minimax-h3", label: "MiniMax H3 (official layout)" },
       { value: "ltx-2.5", label: "LTX 2.5 (Cinematic)" },
       { value: "wan-2.2", label: "Wan 2.2 (Motion-First)" },
       { value: "flux-1-dev", label: "FLUX / Z-Image (Keyframe)" },

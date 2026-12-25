@@ -9,6 +9,7 @@ import gc
 import gzip
 import json
 import mimetypes
+import os
 from pathlib import Path
 import queue
 import re
@@ -42,6 +43,7 @@ from engine.compiler import compile_comfy_workflow
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher, build_openapi_schema
+from engine.library import find_model_folders, is_inside, library_target, place_in_library, same_file_keys
 from engine.models import inspect_model_file, scan_models_folder
 from engine.pipeline import (
     _classify_record,
@@ -56,6 +58,7 @@ from engine.pipeline import (
     validate_override_pairing,
 )
 from engine.safety import (
+    hold_instance_lock,
     AdmissionPolicy,
     LicenseGuard,
     MemoryReading,
@@ -90,7 +93,7 @@ from engine.creator import (
     get_creator_meta,
     randomize_creator_story,
 )
-from engine.prompt_compiler import compile_model_prompt, refine_with_local_llm
+from engine.prompt_compiler import _infer_family, compile_model_prompt, expand_idea
 from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import (
@@ -150,6 +153,9 @@ def _release_vram() -> None:
         torch.cuda.empty_cache()
 
 
+IDLE_RELEASE_SECONDS = 180
+
+
 class MythicStudio:
     """Core application service shared by REST API, MCP (HTTP/stdio), and background worker."""
 
@@ -170,8 +176,13 @@ class MythicStudio:
         self._jobs: queue.Queue[str | None] = queue.Queue()
         self._hw_cache: tuple[float, dict[str, Any]] | None = None
         self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
-        self._stale_lock_cleaned = self.vram.cleanup_stale_lock()
-        self._startup_recovery = self.db.recover_interrupted_jobs()
+        # Only the first process on a data folder may recover jobs: a second one would fail the first one's render.
+        self._instance_lock = hold_instance_lock(self.config.data_dir / "studio.lock")
+        self._stale_lock_cleaned = False
+        self._startup_recovery: dict[str, Any] = {"failed_running": 0, "requeued_ids": []}
+        if self._instance_lock is not None:
+            self._stale_lock_cleaned = self.vram.cleanup_stale_lock()
+            self._startup_recovery = self.db.recover_interrupted_jobs()
         for jid in self._startup_recovery["requeued_ids"]:
             self._jobs.put(jid)
         self._worker = threading.Thread(target=self._run_worker, daemon=True, name="mf-worker")
@@ -183,6 +194,8 @@ class MythicStudio:
         self._jobs.put(None)
         self._worker.join(timeout=2)
         self.db.close()
+        if self._instance_lock is not None:
+            self._instance_lock.close()
 
     def health(self) -> dict[str, Any]:
         now = time.time()
@@ -195,6 +208,7 @@ class MythicStudio:
         return {
             "app": "MythicFrame",
             "version": __version__,
+            "pid": os.getpid(),
             "gpu_class": hw["gpu_class"],
             "journal_mode": self.db.journal_mode,
             "backends": backends,
@@ -290,8 +304,16 @@ class MythicStudio:
         # Pickers send a model id (or auto); the prompt style depends on its family.
         wanted = self._auto_model(task) if model.strip().lower() in ("", "auto") else model
         model = next((c["architecture"] for c in self.model_choices() if c["model_id"] == wanted), model)
+        expanded = None
+        if use_local_llm and story.strip():
+            kwargs: dict[str, Any] = {"family": _infer_family(model, task)}
+            if llm_endpoint:
+                kwargs["endpoint"] = llm_endpoint
+            if llm_model:
+                kwargs["model_name"] = llm_model
+            expanded = expand_idea(story.strip(), **kwargs)
         compiled = compile_model_prompt(
-            story,
+            expanded or story,
             model=model,
             task=task,
             duration_sec=duration_sec,
@@ -303,12 +325,7 @@ class MythicStudio:
             style=style,
         )
         if use_local_llm:
-            kwargs: dict[str, Any] = {}
-            if llm_endpoint:
-                kwargs["endpoint"] = llm_endpoint
-            if llm_model:
-                kwargs["model_name"] = llm_model
-            compiled = refine_with_local_llm(compiled, story, **kwargs)
+            compiled["enhanced"] = expanded is not None
         return compiled
 
     def generate_creator_pack(
@@ -934,6 +951,9 @@ class MythicStudio:
 
     def unload_pipeline(self) -> dict[str, Any]:
         res = self.pipeline.unload_all()
+        stream = sys.modules.get("engine.backends.weight_stream")
+        if stream is not None:
+            res["ram_freed_mib"] = stream.RAM.release() >> 20
         return {**res, "manager": self.pipeline.status()}
 
     def set_model_override(
@@ -1162,7 +1182,25 @@ class MythicStudio:
 
     def scan_models_folder(self, raw_path: str, *, recursive: bool = True, auto_pair: bool = True) -> dict:
         infos = scan_models_folder(raw_path, recursive=recursive)
+        # The same file in two places (a copy, a hard link) is listed once.
+        seen: dict[tuple, str] = {}
+        for m in self.db.list_models():
+            if Path(m["path"]).exists():
+                for key in same_file_keys(m["path"], m["sha256_fingerprint"], m["size_bytes"]):
+                    seen.setdefault(key, m["path"])
+        unique = []
+        for i in infos:
+            keys = same_file_keys(i.path, i.sha256_fingerprint, i.size_bytes)
+            if all(seen.get(key, i.path) == i.path for key in keys):
+                unique.append(i)
+                seen.update(dict.fromkeys(keys, i.path))
+        duplicate_count, infos = len(infos) - len(unique), unique
         batch_rows = self.db.upsert_models_batch([i.to_dict() for i in infos])
+        folder = Path(self._clean_path_str(raw_path)).expanduser()
+        if (infos or duplicate_count) and folder.is_dir() and not is_inside(folder, self.config.models_dir):
+            known = self.db.get_setting("model_folders") or []
+            if str(folder.resolve()) not in known:
+                self.db.set_setting("model_folders", [*known, str(folder.resolve())])
         registered = []
         counts: dict[str, int] = {
             "diffusion": 0,
@@ -1193,56 +1231,117 @@ class MythicStudio:
             else:
                 counts["other"] += 1
 
-        auto_paired_count = 0
-        if auto_pair and registered:
-            existing_ov = self.db.list_model_overrides()
-            resolved = resolve_model_stacks(self.db.list_models(), existing_ov)
-            for st in resolved["stacks"]:
-                mid = st.get("model_id")
-                if not mid:
-                    continue
-                if mid in existing_ov:
-                    # Keep a saved pairing unless it cannot run and the newly scanned files fix that.
-                    if run_blocker(st["architecture"], st["diffusion_path"], st["vae_path"], st["text_encoders"]) is None:
-                        continue
-                    others = {k: v for k, v in existing_ov.items() if k != mid}
-                    st = next(s for s in resolve_model_stacks(self.db.list_models(), others)["stacks"] if s["model_id"] == mid)
-                    if run_blocker(st["architecture"], st["diffusion_path"], st["vae_path"], st["text_encoders"]) is not None:
-                        continue
-                has_aux = bool(
-                    st.get("vae_path")
-                    or st.get("text_encoders")
-                    or st.get("lora_paths")
-                    or st.get("audio_vae_path")
-                    or st.get("vision_encoder_path")
-                )
-                if has_aux:
-                    self.db.set_model_override(
-                        mid,
-                        vae_path=st.get("vae_path"),
-                        text_encoders=dict(st.get("text_encoders") or {}),
-                        lora_paths=list(st.get("lora_paths") or []),
-                        audio_vae_path=st.get("audio_vae_path"),
-                        audio_encoder_path=st.get("audio_encoder_path"),
-                        vision_encoder_path=st.get("vision_encoder_path"),
-                        vocoder_path=st.get("vocoder_path"),
-                    )
-                    auto_paired_count += 1
-            preferred_id = next((c["model_id"] for c in self.model_choices() if c["blocker"] is None), None) or next(
-                (s["model_id"] for s in resolved["stacks"] if s.get("ready") and s["architecture"] != "unknown"), None
-            )
-            if not self.db.get_setting("default_pairing") and preferred_id:
-                preferred = next(s for s in resolved["stacks"] if s["model_id"] == preferred_id)
-                self.db.set_setting("default_pairing", self._build_pairing_snapshot(preferred))
-
+        auto_paired_count = self._auto_pair() if auto_pair and registered else 0
         return {
             "scanned_count": len(registered),
             "counts_by_role": counts,
             "auto_paired_count": auto_paired_count,
             "default_pairing": self.db.get_setting("default_pairing"),
             "models": registered,
+            "duplicate_count": duplicate_count,
             "path": str(raw_path).strip(),
         }
+
+    def _auto_pair(self) -> int:
+        """Pair every model with the VAE, encoders and LoRAs it needs; keeps saved pairings that work."""
+        auto_paired_count = 0
+        existing_ov = self.db.list_model_overrides()
+        resolved = resolve_model_stacks(self.db.list_models(), existing_ov)
+        for st in resolved["stacks"]:
+            mid = st.get("model_id")
+            if not mid:
+                continue
+            if mid in existing_ov:
+                # Keep a saved pairing unless it cannot run and the newly scanned files fix that.
+                if run_blocker(st["architecture"], st["diffusion_path"], st["vae_path"], st["text_encoders"]) is None:
+                    continue
+                others = {k: v for k, v in existing_ov.items() if k != mid}
+                st = next(s for s in resolve_model_stacks(self.db.list_models(), others)["stacks"] if s["model_id"] == mid)
+                if run_blocker(st["architecture"], st["diffusion_path"], st["vae_path"], st["text_encoders"]) is not None:
+                    continue
+            has_aux = bool(
+                st.get("vae_path")
+                or st.get("text_encoders")
+                or st.get("lora_paths")
+                or st.get("audio_vae_path")
+                or st.get("vision_encoder_path")
+            )
+            if has_aux:
+                self.db.set_model_override(
+                    mid,
+                    vae_path=st.get("vae_path"),
+                    text_encoders=dict(st.get("text_encoders") or {}),
+                    lora_paths=list(st.get("lora_paths") or []),
+                    audio_vae_path=st.get("audio_vae_path"),
+                    audio_encoder_path=st.get("audio_encoder_path"),
+                    vision_encoder_path=st.get("vision_encoder_path"),
+                    vocoder_path=st.get("vocoder_path"),
+                )
+                auto_paired_count += 1
+        preferred_id = next((c["model_id"] for c in self.model_choices() if c["blocker"] is None), None) or next(
+            (s["model_id"] for s in resolved["stacks"] if s.get("ready") and s["architecture"] != "unknown"), None
+        )
+        if not self.db.get_setting("default_pairing") and preferred_id:
+            preferred = next(s for s in resolved["stacks"] if s["model_id"] == preferred_id)
+            self.db.set_setting("default_pairing", self._build_pairing_snapshot(preferred))
+        return auto_paired_count
+
+    def scan_all_models(self) -> dict[str, Any]:
+        """Scan the library, folders scanned before, Downloads and every ComfyUI models folder on this PC."""
+        remembered = [Path(p) for p in self.db.get_setting("model_folders") or []]
+        folders: list[Path] = []
+        for f in [self.config.models_dir, *remembered, *find_model_folders(), Path.home() / "Downloads"]:
+            f = f.resolve()
+            if f.is_dir() and not any(f == g or f.is_relative_to(g) for g in folders):
+                folders.append(f)
+        before = {m["id"] for m in self.db.list_models()}
+        removed = []
+        for m in self.db.list_models():
+            # A file on an unplugged drive is not gone, so its drive must be there.
+            if not Path(m["path"]).exists() and Path(Path(m["path"]).anchor).exists():
+                self.db.delete_model(m["id"])
+                removed.append(m["name"])
+        if (self.db.get_setting("default_pairing") or {}).get("model_id") not in {m["id"] for m in self.db.list_models()}:
+            self.db.set_setting("default_pairing", None)
+        results = []
+        for f in folders:
+            res = self.scan_models_folder(str(f), auto_pair=False)
+            results.append({"path": str(f), "found": res["scanned_count"], "duplicates": res["duplicate_count"]})
+        self._auto_pair()
+        models = self.db.list_models()
+        return {
+            "folders": results,
+            "total": len(models),
+            "new": len({m["id"] for m in models} - before),
+            "removed": removed,
+            "library": str(self.config.models_dir.resolve()),
+            "outside_library": sum(not is_inside(m["path"], self.config.models_dir) for m in models),
+            "ready": [c for c in self.model_choices() if c["blocker"] is None],
+        }
+
+    def gather_models(self) -> dict[str, Any]:
+        """Put every registered model file into the library folder. Originals are never moved or deleted."""
+        library = self.config.models_dir.resolve()
+        blocked = {c["model_id"]: c["blocker"] for c in self.model_choices() if c["blocker"]}
+        done = {"linked": 0, "copied": 0}
+        skipped = []
+        # Links take no time, so they go before copies from other drives.
+        for m in sorted(self.db.list_models(), key=lambda m: Path(m["path"]).anchor.lower() != library.anchor.lower()):
+            src = Path(m["path"])
+            if is_inside(src, library):
+                continue
+            try:
+                if src.is_dir():
+                    raise OSError("model folder, used from where it is")
+                if m["id"] in blocked and src.anchor.lower() != library.anchor.lower():
+                    raise OSError(f"not copied from {src.anchor} because it cannot run: {blocked[m['id']]}")
+                target, how = place_in_library(src, library_target(src, _classify_record(m)[0], library))
+            except OSError as exc:
+                skipped.append({"name": m["name"], "reason": str(exc)})
+                continue
+            self.db.relocate_model(m["id"], m["path"], str(target))
+            done[how] += 1
+        return {"path": str(library), **done, "skipped": skipped}
 
     def pick_folder_dialog(self) -> dict:
         code = (
@@ -1722,8 +1821,15 @@ class MythicStudio:
         return (self.db.get_job(job_id) or {}).get("state") == "cancelled"
 
     def _run_worker(self) -> None:
+        holding = False
         while True:
-            job_id = self._jobs.get()
+            try:
+                job_id = self._jobs.get(timeout=IDLE_RELEASE_SECONDS if holding else None)
+            except queue.Empty:
+                holding = False
+                self.unload_pipeline()  # a finished model must not keep the card from other apps
+                continue
+            holding = True
             if job_id is None:
                 return
             stopped_early = True
@@ -1990,7 +2096,39 @@ class MythicStudio:
             }
         raise ValueError(f"Unknown MCP prompt: {name}")
 
+    def mcp_stdio_config(self) -> dict[str, Any]:
+        """Ready-to-paste client config: the Python that runs this app, from any working folder."""
+        root = Path(__file__).resolve().parent.parent
+        return {
+            "mcpServers": {
+                "mythicframe": {
+                    "command": sys.executable,
+                    "args": ["-m", "engine", "mcp", "--profile", "full", "--data-dir", str(self.config.data_dir.resolve())],
+                    "env": {"PYTHONPATH": str(root)},
+                }
+            }
+        }
+
+    @staticmethod
+    def _create_options(args: dict[str, Any]) -> dict[str, Any]:
+        """quick_create settings shared by the mf_create and quick_create tools."""
+        return {
+            "style": str(args.get("style", "Cinematic")),
+            "aspect": str(args.get("aspect", "16:9")),
+            "steps": int(args.get("steps", 12)),
+            "model_name": args.get("model_name") or None,
+            "duration_sec": float(args.get("duration_sec", 2.0)),
+            "hires_fix": bool(args.get("hires_fix", False)),
+            "negative_prompt": str(args.get("negative_prompt", "")),
+            "seed": args.get("seed"),
+            "start_image": args.get("start_image") or None,
+            "lora_paths": args.get("lora_paths"),
+        }
+
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
+        args = {k: v for k, v in args.items() if v is not None}  # null means "not given"
+        if name in ("mf_create", "quick_create") and args.get("task") == "i2v" and not args.get("start_image"):
+            raise ValueError("i2v needs start_image (path of the photo to animate)")
         # --- Core 8 Smart-Router MCP Tools (Local 7B-32B & Frontier Token-Lean) ---
         if name == "mf_status":
             h = self.health()
@@ -2019,24 +2157,16 @@ class MythicStudio:
                     prompt_text,
                     task="t2i",
                     count=4,
-                    style=str(args.get("style", "Cinematic")),
-                    aspect=str(args.get("aspect", "16:9")),
                     resolution=str(args.get("resolution", "480p")),
-                    steps=int(args.get("steps", 12)),
-                    model_name=args.get("model_name") or None,
                     accel_profile=str(args.get("accel_profile", "fast")),
+                    **self._create_options(args),
                 )
             return self.quick_create(
                 prompt_text,
                 task=task,
-                style=str(args.get("style", "Cinematic")),
-                aspect=str(args.get("aspect", "16:9")),
                 resolution=str(args.get("resolution", "480p")),
-                steps=int(args.get("steps", 12)),
-                model_name=args.get("model_name") or None,
                 accel_profile=str(args.get("accel_profile", "balanced")),
-                duration_sec=float(args.get("duration_sec", 2.0)),
-                hires_fix=bool(args.get("hires_fix", False)),
+                **self._create_options(args),
             )
         if name == "mf_job":
             action = str(args["action"])
@@ -2084,6 +2214,10 @@ class MythicStudio:
                 }
             if action == "add_shot":
                 return self.dispatch_tool("add_shot", args)
+            if action == "generate_shot":
+                return self.dispatch_tool("generate_take", args)
+            if action == "review_take":
+                return self.dispatch_tool("review_take", args)
             if action == "render_cut":
                 return self.render_cut(
                     str(args["project_id"]),
@@ -2115,23 +2249,28 @@ class MythicStudio:
             if action == "export_drama":
                 return self.dispatch_tool("export_drama_episode", args)
             if action == "edit_clip":
-                return self.run_edit_room(str(args["input_path"]), str(args.get("operation", "upscale_1080p")))
+                return self.run_edit_room_operation(str(args["input_path"]), str(args.get("operation", "upscale_1080p")))
             if action == "edit_chain":
-                ops = args.get("operations") or []
-                return self.run_edit_room_chain(str(args["input_path"]), [str(x) for x in ops])
+                if not args.get("operations"):
+                    raise ValueError("edit_chain needs operations")
+                return self.run_edit_room_operation(str(args["input_path"]), operations=args["operations"])
             raise ValueError(f"Unknown mf_drama_edit action: {action}")
         if name == "mf_models":
             action = str(args["action"])
+            if action == "ready":
+                return {"choices": self.model_choices(), "loras": self.lora_choices()}
             if action == "list":
                 return self.db.list_models()
             if action == "scan":
-                return self.scan_models_folder(str(args["path"]))
+                return self.scan_models_folder(str(args["path"])) if args.get("path") else self.scan_all_models()
+            if action == "gather":
+                return self.gather_models()
             if action == "validate_stack":
                 return self.validate_model_override(str(args["model_id"]), dict(args.get("override") or {}))
             if action == "cloud_providers":
                 return self.dispatch_tool("list_cloud_providers", {})
             if action == "benchmark":
-                return self.run_benchmark()
+                return self.run_local_benchmark()
             raise ValueError(f"Unknown mf_models action: {action}")
 
         if name == "studio_health":
@@ -2198,12 +2337,14 @@ class MythicStudio:
             job = self.db.get_job(str(args["job_id"]))
             if not job:
                 raise KeyError(f"Job not found: {args['job_id']}")
+            take = (self.db.get_take(job["take_id"]) if job["take_id"] else None) or {}
             return {
                 "id": job["id"],
                 "state": job["state"],
                 "progress": job["progress"],
                 "backend": job["backend"],
                 "take_id": job["take_id"],
+                "media_path": str(Path(take["media_path"]).resolve()) if take.get("media_path") else None,
                 "error": job["error"],
             }
         if name == "cancel_job":
@@ -2242,9 +2383,11 @@ class MythicStudio:
             res = self.quick_create(
                 str(args["prompt"]),
                 task=str(args.get("task", "t2v")),
-                style=str(args.get("style", "Cinematic")),
-                aspect=str(args.get("aspect", "16:9")),
-                duration_sec=float(args.get("duration_sec", 2.0)),
+                resolution=str(args.get("resolution", "360p")),
+                width=args.get("width"),
+                height=args.get("height"),
+                accel_profile=str(args.get("accel_profile", "balanced")),
+                **self._create_options(args),
             )
             return {"project_id": res["project_id"], "shot_id": res["shot"]["id"], "job_id": res["job"]["id"], "task": res["task"]}
         if name == "delete_shot":
@@ -2340,7 +2483,7 @@ class MythicStudio:
                 "error": dec["error"],
             }
         if name == "pipeline_status":
-            return self.get_pipeline_overview()
+            return {**self.get_pipeline_overview(), "choices": self.model_choices(), "loras": self.lora_choices()}
         if name == "switch_model_stack":
             return self.switch_model_stack(str(args["model_ref"]))
         if name == "create_drama_episode":
@@ -2607,6 +2750,9 @@ def create_http_server(
             if p == "/openapi.json":
                 base = f"http://{self.headers.get('Host') or f'{bound_host}:{port}'}"
                 self._send_json(200, build_openapi_schema(base))
+                return
+            if p == "/api/mcp-config":
+                self._send_json(200, studio.mcp_stdio_config())
                 return
             if p == "/api/health":
                 self._send_json(200, studio.health())
@@ -2931,6 +3077,12 @@ def create_http_server(
                     self._send_json(202, res)
                     return
 
+                if p == "/api/models/scan-all":
+                    self._send_json(200, studio.scan_all_models())
+                    return
+                if p == "/api/models/gather":
+                    self._send_json(200, studio.gather_models())
+                    return
                 if p == "/api/models/scan-folder":
                     res = studio.scan_models_folder(
                         str(body.get("path", "")),

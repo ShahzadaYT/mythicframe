@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 
 from engine.config import EngineConfig
-from engine.mcp_server import McpDispatcher, run_stdio
+from engine.mcp_server import StdioBridge, run_stdio
 from engine.server import MythicStudio, create_http_server
 
 
@@ -39,29 +40,34 @@ def main() -> None:
 
         cfg.data_dir = Path(args.data_dir)
 
+    server_file = cfg.data_dir / "server.json"  # how the stdio MCP finds the open app
+
+    if args.cmd == "mcp":
+
+        def make_studio() -> MythicStudio:
+            studio = MythicStudio(cfg)
+            studio.autopilot.stop()  # publishing on a schedule is the app's job, not an agent session's
+            return studio
+
+        bridge = StdioBridge(server_file, make_studio, args.profile)
+        try:
+            run_stdio(bridge)
+        finally:
+            bridge.close()
+        return
+
     studio = MythicStudio(cfg)
     try:
         if args.cmd == "health":
             print(json.dumps(studio.health(), indent=2))
             return
 
-        if args.cmd == "mcp":
-            run_stdio(
-                McpDispatcher(
-                    studio.dispatch_tool,
-                    resource_handler=studio.read_mcp_resource,
-                    prompt_handler=studio.get_mcp_prompt,
-                    default_profile=args.profile,
-                )
-            )
-            return
-
         if args.cmd == "serve":
-            import os
-
             token = args.api_token or os.environ.get("MF_API_TOKEN") or None
             httpd = create_http_server(studio, host=args.host, port=args.port, api_token=token)
             actual_port = httpd.server_address[1]
+            local_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "localhost") else args.host
+            server_file.write_text(json.dumps({"url": f"http://{local_host}:{actual_port}", "pid": os.getpid()}), encoding="utf-8")
             print(
                 f"MythicFrame running at http://{args.host}:{actual_port}  "
                 f"(MCP: http://{args.host}:{actual_port}/mcp?profile=core | OpenAPI: /openapi.json)"
@@ -72,6 +78,7 @@ def main() -> None:
                 pass
             finally:
                 httpd.server_close()
+                server_file.unlink(missing_ok=True)
     finally:
         studio.close()
 

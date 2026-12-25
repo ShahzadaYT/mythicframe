@@ -1,17 +1,19 @@
-"""Tests for Model-Aware Prompt Compiler (OpenH3 Context-IR + LTX / Wan / FLUX)."""
+"""Tests for Model-Aware Prompt Compiler (official H3 layout, LTX / Wan / FLUX)."""
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from urllib import request as urlreq
 
 from engine.config import EngineConfig
 from engine.mcp_server import TOOLS
-from engine.prompt_compiler import compile_model_prompt, extract_at_tags, refine_with_local_llm
+from engine.prompt_compiler import compile_model_prompt, expand_idea, extract_at_tags, format_h3_prompt
 from engine.server import MythicStudio, create_http_server
 
 
@@ -20,24 +22,29 @@ class TestPromptCompiler(unittest.TestCase):
         tags = extract_at_tags("@maya walks into @cafe with @maya and @speaks(x)")
         self.assertEqual(tags, ["maya", "cafe"])
 
-    def test_minimax_h3_context_ir(self) -> None:
+    def test_minimax_h3_official_layout(self) -> None:
         res = compile_model_prompt(
-            "@maya walks into @cafe and smiles. She picks up her espresso.",
-            model="minimax-h3-turbo",
-            duration_sec=5.0,
-            fps=24,
-            dialogue="Morning! Ready to shoot?",
-            audio_cue="soft espresso machine hiss",
+            "@maya walks into @cafe and smiles.", model="minimax-h3-turbo", duration_sec=5.0, references={"maya": "red coat"},
+            dialogue="Morning! Ready to shoot?", audio_cue="soft espresso machine hiss",
         )
         self.assertEqual(res["family"], "minimax-h3")
-        txt = res["compiled_prompt"]
-        self.assertIn("[Subject & References]", txt)
-        self.assertIn("<Picture 1>", txt)
-        self.assertIn("<Picture 2>", txt)
-        self.assertIn("[Timeline]", txt)
-        self.assertIn("[0.0s-", txt)
-        self.assertIn('@speaks(<Picture 1>): "Morning! Ready to shoot?"', txt)
-        self.assertIn("soft espresso machine hiss", txt)
+        self.assertEqual(
+            res["compiled_prompt"],
+            "integrated_multimodal_description: [Shot 1] Live-action, cinematic. maya (red coat) walks into cafe and smiles. "
+            "maya (S1) says: <d>[English] Morning! Ready to shoot?</d>\n\n"
+            "overall_soundscape: soft espresso machine hiss\n\nnon_diegetic_music: N/A",
+        )
+
+    def test_h3_layout_sorts_sound_music_signs_and_speakers(self) -> None:
+        story = 'A man says "Hi. You!" and a girl asks "Me?" A sign reads "OPEN 24.5". We hear rain. Background music is a soft piano.'
+        text = format_h3_prompt(story, first_frame=True)
+        self.assertTrue(text.startswith("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1])"))
+        self.assertIn("man (S1) says: <d>[English] Hi. You!</d>", text)
+        self.assertIn("girl (S2) asks: <d>[English] Me?</d>", text)
+        self.assertIn('A sign reads "OPEN 24.5".', text)
+        self.assertIn("overall_soundscape: We hear rain.", text)
+        self.assertIn("non_diegetic_music: Background music is a soft piano.", text)
+        self.assertEqual(format_h3_prompt(text), text)
 
     def test_ltx_wan_and_flux_formats(self) -> None:
         ltx = compile_model_prompt("@maya turns toward the window", model="ltx-2.5", dialogue="Watch this.")
@@ -53,11 +60,28 @@ class TestPromptCompiler(unittest.TestCase):
         self.assertEqual(flux["family"], "flux")
         self.assertIn("no logos and no lettering", flux["compiled_prompt"])
 
-    def test_local_llm_fallback_never_raises(self) -> None:
-        base = compile_model_prompt("@maya smiles", model="minimax-h3")
-        out = refine_with_local_llm(base, "@maya smiles", endpoint="http://127.0.0.1:1/v1/chat/completions", timeout=0.5)
-        self.assertFalse(out["enhanced"])
-        self.assertEqual(out["compiled_prompt"], base["compiled_prompt"])
+    def test_expand_idea_keeps_the_users_sentence_first(self) -> None:
+        idea = '@Maya says "so tiny"'
+
+        def run(reply: str) -> str | None:
+            body = io.BytesIO(json.dumps({"response": reply}).encode())
+            with mock.patch("engine.prompt_compiler.urlrequest.urlopen", return_value=body) as call:
+                out = expand_idea(idea)
+            sent = json.loads(call.call_args.args[0].data)
+            self.assertEqual((sent["keep_alive"], sent["options"]["num_gpu"]), (0, 0))
+            return out
+
+        self.assertEqual(
+            run('Soft light falls on Maya. She says "wow". We hear rain.'),
+            idea + ". Soft light falls on @Maya. We hear rain.",
+        )
+        self.assertIsNone(run('She says "wow".'))
+        self.assertIsNone(expand_idea("x", endpoint="http://127.0.0.1:1", timeout=0.5))
+
+    def test_h3_timeline_keeps_every_sentence(self) -> None:
+        txt = compile_model_prompt("One. Two. Three. Four five.", model="minimax-h3", duration_sec=5)["compiled_prompt"]
+        for part in ("One.", "Two.", "Three.", "Four five."):
+            self.assertIn(part, txt)
 
     def test_rest_and_mcp_prompt_compile(self) -> None:
         self.assertEqual(len(TOOLS), 42)
@@ -81,7 +105,7 @@ class TestPromptCompiler(unittest.TestCase):
 
                 r = post("/api/prompts/compile", {"story": "@maya at @rooftop", "model": "minimax-h3"})
                 self.assertEqual(r["family"], "minimax-h3")
-                self.assertIn("<Picture 1>", r["compiled_prompt"])
+                self.assertIn("integrated_multimodal_description: [Shot 1]", r["compiled_prompt"])
 
                 mr = post(
                     "/mcp",

@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 import sys
 from typing import Any, Callable
+from urllib import error as urlerror
+from urllib import request as urlrequest
 
 from engine import __version__
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
+MCP_PROTOCOL_VERSIONS = (MCP_PROTOCOL_VERSION, "2025-06-18")
 
 CORE_TOOLS: list[dict[str, Any]] = [
     {
@@ -28,18 +33,22 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1", "4:3"]},
                 "steps": {"type": "integer"},
                 "model_name": {"type": "string"},
-                "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"]},
+                "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"], "description": "Videos: quality renders up to 1280 px for real, the others render smaller and enlarge"},
                 "hires_fix": {"type": "boolean"},
                 "auto_compile": {"type": "boolean"},
                 "duration_sec": {"type": "number"},
                 "style": {"type": "string"},
+                "start_image": {"type": "string", "description": "Image file path; required for i2v"},
+                "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
+                "negative_prompt": {"type": "string"},
+                "seed": {"type": "integer"},
             },
             "required": ["prompt"],
         },
     },
     {
         "name": "mf_job",
-        "description": "Inspect, list, cancel, or retry generation jobs.",
+        "description": "Inspect, list, cancel (also a running render), or retry jobs. get returns state and, when done, media_path.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -51,7 +60,7 @@ CORE_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mf_prompt",
-        "description": "Compile plain story prose with @tags into model-optimal format (OpenH3, LTX, Wan, FLUX, Z-Image).",
+        "description": "Compile plain story prose with @tags into the format each model was trained on (H3, LTX, Wan, FLUX, Z-Image).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -67,15 +76,18 @@ CORE_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mf_project",
-        "description": "Manage projects, Story Bible entries, script planning, shots, and final cut export.",
+        "description": "Manage projects, Story Bible entries, script planning, shots, take review, and final cut export (uses approved takes).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "create", "add_bible", "plan_script", "direct_blueprint", "add_shot", "render_cut"],
+                    "enum": ["list", "create", "add_bible", "plan_script", "direct_blueprint", "add_shot", "generate_shot", "review_take", "render_cut"],
                 },
                 "project_id": {"type": "string"},
+                "shot_id": {"type": "string"},
+                "take_id": {"type": "string"},
+                "status": {"type": "string", "enum": ["approved", "rejected", "pending_review"]},
                 "name": {"type": "string"},
                 "description": {"type": "string"},
                 "kind": {"type": "string", "enum": ["character", "location", "prop", "style"]},
@@ -135,13 +147,13 @@ CORE_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mf_models",
-        "description": "List/scan local models, validate mix-and-match stacks, list cloud APIs, or benchmark.",
+        "description": "ready = models that can render now plus the LoRAs that fit each. scan without a path finds every model folder on this PC; gather puts the files in one library folder (originals stay). Also list files, validate mix-and-match stacks, list cloud APIs, or benchmark.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "scan", "validate_stack", "cloud_providers", "benchmark"],
+                    "enum": ["ready", "list", "scan", "gather", "validate_stack", "cloud_providers", "benchmark"],
                 },
                 "path": {"type": "string"},
                 "model_id": {"type": "string"},
@@ -368,7 +380,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_job",
-        "description": "Poll a generation job status and resulting take id.",
+        "description": "Poll a generation job; when done it returns take_id and media_path.",
         "inputSchema": {
             "type": "object",
             "properties": {"job_id": {"type": "string"}},
@@ -377,7 +389,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "cancel_job",
-        "description": "Cancel a queued generation job.",
+        "description": "Cancel a queued job or stop a running render.",
         "inputSchema": {
             "type": "object",
             "properties": {"job_id": {"type": "string"}},
@@ -445,6 +457,12 @@ TOOLS: list[dict[str, Any]] = [
                 "steps": {"type": "integer"},
                 "model_name": {"type": "string"},
                 "duration_sec": {"type": "number"},
+                "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"], "description": "Videos: quality renders up to 1280 px for real, the others render smaller and enlarge"},
+                "hires_fix": {"type": "boolean"},
+                "start_image": {"type": "string", "description": "Image file path; required for i2v"},
+                "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
+                "negative_prompt": {"type": "string"},
+                "seed": {"type": "integer"},
             },
             "required": ["prompt"],
         },
@@ -572,7 +590,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "pipeline_status",
-        "description": "Show auto-paired Diffusion+VAE+Text Encoder stacks and active warm cache status.",
+        "description": "Show model stacks, which models can render now (choices), the LoRAs that fit each, and warm cache status.",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
@@ -642,7 +660,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "compile_model_prompt",
-        "description": "Compile plain story prose with @tags into OpenH3 Context-IR, LTX, Wan, or FLUX format.",
+        "description": "Compile plain story prose with @tags into the official MiniMax H3 layout, LTX, Wan, or FLUX format.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -697,19 +715,25 @@ class McpDispatcher:
         return TOOLS
 
     def handle(self, message: dict[str, Any], *, profile: str | None = None) -> dict[str, Any] | None:
+        if not isinstance(message, dict):
+            return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Expected one JSON-RPC object"}}
         msg_id = message.get("id")
-        method = message.get("method", "")
+        method = str(message.get("method", ""))
         params = message.get("params") or {}
 
         if msg_id is None and method.startswith("notifications/"):
             return None
 
+        if method == "ping":
+            return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
         if method == "initialize":
+            wanted = params.get("protocolVersion")
             return {
                 "jsonrpc": "2.0",
                 "id": msg_id,
                 "result": {
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "protocolVersion": wanted if wanted in MCP_PROTOCOL_VERSIONS else MCP_PROTOCOL_VERSION,
                     "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
                     "serverInfo": {"name": "mythicframe", "version": __version__},
                 },
@@ -794,7 +818,8 @@ class McpDispatcher:
                     "id": msg_id,
                     "result": {
                         "content": [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}],
-                        "structuredContent": result,
+                        # The spec only allows an object here; strict clients reject a bare list.
+                        "structuredContent": result if isinstance(result, dict) else {"items": result},
                         "isError": False,
                     },
                 }
@@ -860,6 +885,11 @@ def build_openapi_schema(base_url: str = "http://127.0.0.1:4200") -> dict[str, A
                                         "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"]},
                                         "hires_fix": {"type": "boolean"},
                                         "model_name": {"type": "string"},
+                                        "duration_sec": {"type": "number"},
+                                        "start_image": {"type": "string"},
+                                        "lora_paths": {"type": "array", "items": {"type": "string"}},
+                                        "negative_prompt": {"type": "string"},
+                                        "seed": {"type": "integer"},
                                     },
                                 }
                             }
@@ -964,20 +994,83 @@ def build_openapi_schema(base_url: str = "http://127.0.0.1:4200") -> dict[str, A
     }
 
 
-def run_stdio(dispatcher: McpDispatcher) -> None:
+class StdioBridge:
+    """Answers MCP over stdio through the open app when there is one, so both share one queue and one loaded model.
+
+    Without an open app it starts its own studio on the first call that needs one.
+    """
+
+    def __init__(self, server_file: Path, make_studio: Callable[[], Any], profile: str) -> None:
+        self._server_file = server_file
+        self._make_studio = make_studio
+        self._profile = profile
+        self._studio: Any = None
+        self._dispatcher = McpDispatcher(self._no_studio, default_profile=profile)
+
+    @staticmethod
+    def _no_studio(name: str, args: dict[str, Any]) -> Any:
+        raise RuntimeError("Studio is not running")
+
+    def _app_url(self) -> str | None:
+        """URL of the app that serves this same data folder, or None."""
+        try:
+            info = json.loads(self._server_file.read_text(encoding="utf-8"))
+            with urlrequest.urlopen(f"{info['url']}/api/health", timeout=10) as resp:
+                return info["url"] if json.load(resp).get("pid") == info["pid"] else None
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            if isinstance(getattr(exc, "reason", None), ConnectionRefusedError):
+                self._server_file.unlink(missing_ok=True)  # left by a crash; retrying it costs 2 s per call
+            return None
+
+    def _forward(self, url: str, message: dict[str, Any]) -> dict[str, Any]:
+        headers = {"Content-Type": "application/json"}
+        if os.environ.get("MF_API_TOKEN"):
+            headers["Authorization"] = f"Bearer {os.environ['MF_API_TOKEN']}"
+        req = urlrequest.Request(f"{url}/mcp?profile={self._profile}", json.dumps(message).encode("utf-8"), headers)
+        try:
+            with urlrequest.urlopen(req, timeout=3600) as resp:  # a final cut can take minutes
+                return json.load(resp)
+        except urlerror.HTTPError as exc:
+            reason = f"MythicFrame app refused the call: HTTP {exc.code}"
+            if exc.code == 401:
+                reason += ". Set MF_API_TOKEN for this MCP server"
+            exc.close()
+        except (OSError, ValueError) as exc:
+            reason = f"Lost the connection to the MythicFrame app: {exc}"
+        return {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32000, "message": reason}}
+
+    def handle(self, message: Any) -> dict[str, Any] | None:
+        if isinstance(message, dict) and message.get("method") in ("tools/call", "resources/read", "prompts/get"):
+            url = self._app_url()
+            if url:
+                return self._forward(url, message)
+            if self._studio is None:
+                self._studio = self._make_studio()
+                self._dispatcher = McpDispatcher(
+                    self._studio.dispatch_tool,
+                    resource_handler=self._studio.read_mcp_resource,
+                    prompt_handler=self._studio.get_mcp_prompt,
+                    default_profile=self._profile,
+                )
+        return self._dispatcher.handle(message)
+
+    def close(self) -> None:
+        if self._studio is not None:
+            self._studio.close()
+
+
+def run_stdio(dispatcher: McpDispatcher | StdioBridge) -> None:
     """Serve MCP over stdin/stdout (newline-delimited JSON-RPC 2.0)."""
+    sys.stdin.reconfigure(encoding="utf-8")  # Windows would decode prompts as cp1252
+    out, sys.stdout = sys.stdout, sys.stderr  # a stray print() must not corrupt the protocol
     for line in sys.stdin:
         text = line.strip()
         if not text:
             continue
         try:
-            payload = json.loads(text)
+            reply = dispatcher.handle(json.loads(text))
         except json.JSONDecodeError as exc:
-            err = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
-            sys.stdout.write(json.dumps(err) + "\n")
-            sys.stdout.flush()
-            continue
-        reply = dispatcher.handle(payload)
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
         if reply is not None:
-            sys.stdout.write(json.dumps(reply) + "\n")
-            sys.stdout.flush()
+            out.write(json.dumps(reply) + "\n")
+            out.flush()

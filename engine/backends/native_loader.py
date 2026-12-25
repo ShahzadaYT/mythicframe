@@ -6,8 +6,10 @@ expanded per layer while computing, so Z-Image Turbo and Wan 2.2 5B fit a 16 GB 
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import gc
 import json
+from functools import lru_cache
 from pathlib import Path
 import re
 
@@ -16,6 +18,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from engine.pipeline import lora_layer
+
+try:  # optional maths library: the same INT8 layers and attention about 3x faster on NVIDIA cards
+    import comfy_kitchen as kitchen
+except Exception:  # not installed, or this PyTorch is too old for it
+    kitchen = None
+_quick = False  # set by quick_math while a video model runs its steps; reading the prompt stays exact
 
 # arch -> (text encoder slot, tokenizer repo, tokenizer subfolder)
 FAMILIES = {
@@ -55,18 +63,24 @@ class UnsupportedModelFile(RuntimeError):
     """The file is readable but MythicFrame cannot run it; the message says why."""
 
 
+@lru_cache(maxsize=8)
+def _rotation(device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    with torch.inference_mode(False):
+        block = torch.tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]], dtype=torch.float32) / 2
+        full = block
+        for _ in range(3):
+            full = torch.kron(full, block)
+        return full.to(device, dtype)
+
+
 def rotate256(x: torch.Tensor) -> torch.Tensor:
     """Apply the "convrot" rotation to the last dimension in groups of 256. It is its own inverse.
 
     The matrix is the 4-fold Kronecker power of a symmetric 4x4 Hadamard block divided by 16, recovered by comparing
-    an INT8 checkpoint with its uncompressed twin.
+    an INT8 checkpoint with its uncompressed twin. One multiplication is about 30x faster than four small ones and
+    rounds less.
     """
-    shape = x.shape
-    x = x.reshape(*shape[:-1], -1, 4, 4, 4, 4)
-    h = x.new_tensor([[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]]) / 2
-    for dim in (-1, -2, -3, -4):
-        x = (x.transpose(dim, -1) @ h).transpose(dim, -1)
-    return x.reshape(shape)
+    return (x.reshape(-1, 256) @ _rotation(x.device, x.dtype)).reshape(x.shape)
 
 
 class PackedLinear(nn.Module):
@@ -99,13 +113,43 @@ class PackedLinear(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # The scale is per row (or one for all), so it can multiply the output instead of the whole weight.
-        rotated = rotate256(x) if self.kind == "int8rot" else x
-        out = F.linear(rotated, self.raw.view(self._DTYPES[self.kind]).to(x.dtype)) * self.scale.reshape(-1).to(x.dtype)
+        # In place: on long clips one extra copy of the output is close to 2 GB.
+        if _quick and x.is_cuda and self.kind in ("int8", "int8rot"):
+            out = kitchen.int8_linear(x, self.raw.view(torch.int8), self.scale, out_dtype=x.dtype, convrot=self.kind == "int8rot")
+        else:
+            rotated = rotate256(x) if self.kind == "int8rot" else x
+            out = F.linear(rotated, self.raw.view(self._DTYPES[self.kind]).to(x.dtype))
+            del rotated
+            out.mul_(self.scale.reshape(-1).to(x.dtype))
         if self.bias is not None:
-            out = out + self.bias.to(x.dtype)
+            out.add_(self.bias.to(x.dtype))
         for down, up in self.loras:
-            out = out + F.linear(F.linear(x, down.to(x.dtype)), up.to(x.dtype))
+            out.add_(F.linear(F.linear(x, down.to(x.dtype)), up.to(x.dtype)))
         return out
+
+
+@contextmanager
+def quick_math(module):
+    """INT8 layers and, for long sequences, INT8 attention in a Diffusers transformer module. Without the library: no change."""
+    # Sparse attention (kitchen.sol_attn, 20 %) was tried: 142 ms against 118 ms for this at 33,000 rows (5 s at 1280x704).
+    global _quick
+    if kitchen is None or not torch.cuda.is_available() or not kitchen.int8_attention_is_available(torch.device("cuda")):
+        yield
+        return
+    exact = module.dispatch_attention_fn
+
+    def dispatch(query, key, value, attn_mask=None, **kwargs):
+        if attn_mask is not None or min(query.shape[1], key.shape[1]) < 2048:
+            return exact(query, key, value, attn_mask=attn_mask, **kwargs)
+        q, k, v = (t.transpose(1, 2).contiguous() for t in (query, key, value))
+        return kitchen.int8_attention(q, k, v).transpose(1, 2)
+
+    module.dispatch_attention_fn, _quick = dispatch, True
+    try:
+        yield
+    finally:
+        _quick = False
+        module.dispatch_attention_fn = exact
 
 
 def split_strength(ref: str) -> tuple[str, float]:

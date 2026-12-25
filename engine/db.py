@@ -710,6 +710,29 @@ class StudioDB:
             rows = self._conn.execute("SELECT * FROM models ORDER BY created_at DESC").fetchall()
         return [dict(r) for r in rows]
 
+    def delete_model(self, model_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM models WHERE id = ?", (model_id,))
+            self._conn.execute("DELETE FROM model_overrides WHERE model_id = ?", (model_id,))
+
+    def relocate_model(self, model_id: str, old: str, new: str) -> None:
+        """Point a model, and every saved pairing that uses it, at the file's new path."""
+        swaps = [(json.dumps(old), json.dumps(new)), (json.dumps(old)[:-1] + "@", json.dumps(new)[:-1] + "@")]  # "path@strength"
+        with self._lock, self._conn:
+            if self._conn.execute("SELECT 1 FROM models WHERE path = ? AND id != ?", (new, model_id)).fetchone():
+                self._conn.execute("DELETE FROM models WHERE id = ?", (model_id,))  # that file is already listed
+            else:
+                self._conn.execute("UPDATE models SET path = ? WHERE id = ?", (new, model_id))
+            self._conn.execute("UPDATE model_overrides SET vae_path = ? WHERE vae_path = ?", (new, old))
+            for a, b in swaps:
+                for table, col in (
+                    ("model_overrides", "text_encoders_json"),
+                    ("model_overrides", "lora_paths_json"),
+                    ("model_overrides", "extra_json"),
+                    ("app_settings", "value_json"),
+                ):
+                    self._conn.execute(f"UPDATE {table} SET {col} = replace({col}, ?, ?)", (a, b))
+
     # --- Jobs ---
 
     def create_job(self, project_id: str, shot_id: str, backend: str = "auto") -> dict:

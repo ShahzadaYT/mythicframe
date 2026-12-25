@@ -397,6 +397,10 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
         return "not supported as a single file yet"
     if not vae_path:
         return "no VAE paired"
+    if arch == "z-image" and Path(vae_path).is_file():
+        conv = _header(vae_path, Path(vae_path).stat().st_mtime).get("decoder.conv_in.weight")
+        if conv and conv.get("shape", [0, 16])[1] != 16:
+            return "needs the FLUX.1 VAE (ae.safetensors), this one is for another model"
     slot = MODEL_FAMILIES[arch]["text_encoders"][0]
     return None if (text_encoders or {}).get(slot) else f"no {slot} text encoder paired"
 
@@ -584,7 +588,7 @@ def resolve_model_stacks(
     vocoders: list[dict[str, Any]] = []
     loras: list[dict[str, Any]] = []
 
-    for m in models:
+    for m in sorted(models, key=lambda m: str(m.get("path") or "").startswith("\\\\")):  # local files before network shares
         role, comp_type = _classify_record(m)
         rec = {
             **m,

@@ -15,7 +15,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.8.1</span>
+        <span class="version-tag" id="app-version-tag">v2.8.2</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -286,7 +286,7 @@
                 <label for="quick-prompt-input" class="dock-label">Prompt</label>
                 <div class="row-gap">
                   <div class="opt-smart-wrap">
-                    <button type="button" class="btn-link" id="video-compile-prompt-btn" title="Click to optimize or switch target model (H3 Context-IR, LTX, Wan, Hunyuan, FLUX)">Optimize (H3-IR / Model) ▾</button>
+                    <button type="button" class="btn-link" id="video-compile-prompt-btn" title="Click to optimize or switch target model (H3 official layout, LTX, Wan, Hunyuan, FLUX)">Optimize (H3-IR / Model) ▾</button>
                     <div class="opt-smart-menu hidden" id="video-optimize-menu" role="menu"></div>
                   </div>
                   <span class="muted tiny" id="prompt-char-count">0 chars</span>
@@ -421,6 +421,7 @@
                     <button type="button" class="seg active" data-accel="balanced">Balanced</button>
                     <button type="button" class="seg" data-accel="quality">Quality</button>
                   </div>
+                  <div class="tiny muted" style="margin-top:4px">Quality renders 720p at full size and takes longer. The others render smaller and enlarge.</div>
                   <input type="hidden" id="quick-accel" value="balanced" />
                 </div>
 
@@ -1457,10 +1458,12 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
 
           <div class="card" style="display:flex;flex-direction:column;gap:8px">
             <h3 style="margin:0">Scan Existing Models</h3>
+            <button id="scan-all-btn" type="button" class="btn-primary">Find my models</button>
+            <div class="muted tiny">Checks ComfyUI folders on every drive, Downloads, and folders you scanned before.</div>
             <div class="scanner-row">
               <input id="model-folder-input" type="text" placeholder="Folder (e.g. D:\Models)" />
               <button id="browse-folder-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Browse…</button>
-              <button id="scan-folder-btn" type="button" class="btn-primary btn-sm" style="white-space:nowrap">Scan</button>
+              <button id="scan-folder-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Scan</button>
             </div>
             <div id="scan-folder-status" class="muted tiny hidden"></div>
             <div class="scanner-row" style="margin-top:auto">
@@ -1468,6 +1471,19 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
               <button id="import-model-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Add File</button>
             </div>
           </div>
+        </div>
+
+        <div class="card" id="usable-card" style="margin-bottom:14px">
+          <div class="row-between" style="margin-bottom:8px">
+            <h3 style="margin:0">Ready to Use <span class="muted tiny" id="usable-count"></span></h3>
+            <button id="gather-btn" type="button" class="btn-secondary btn-sm" title="Same drive: linked, takes no extra space. Other drives: copied. Originals stay where they are.">Gather in one folder</button>
+          </div>
+          <div id="gather-status" class="tiny muted hidden" style="margin-bottom:8px;overflow-wrap:anywhere"></div>
+          <div class="list-compact" id="usable-list"></div>
+          <details id="blocked-details" class="hidden" style="margin-top:10px">
+            <summary class="tiny" id="blocked-summary" style="cursor:pointer"></summary>
+            <div class="list-compact" id="blocked-list" style="margin-top:8px"></div>
+          </details>
         </div>
 
         <div id="compiled-card" class="card hidden">
@@ -1561,9 +1577,9 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
         <div class="two-col">
           <div class="card" id="models-prompt-compiler-card">
             <div class="row-between" style="margin-bottom:8px">
-              <h3 style="margin:0">Smart Prompt Compiler (OpenH3-IR)</h3>
+              <h3 style="margin:0">Smart Prompt Compiler</h3>
               <select id="models-compile-target" style="width:190px">
-                <option value="minimax-h3">MiniMax H3 (OpenH3-IR)</option>
+                <option value="minimax-h3">MiniMax H3 (official layout)</option>
                 <option value="ltx-2.5">LTX 2.5 (Cinematic)</option>
                 <option value="wan-2.2">Wan 2.2 (Motion-First)</option>
                 <option value="flux-1-dev">FLUX / Z-Image (Photo)</option>

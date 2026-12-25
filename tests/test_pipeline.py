@@ -37,6 +37,15 @@ def _write_fake_safetensors(path: Path, keys: list[str], metadata: dict | None =
 class TestUnifiedModelPipeline(unittest.TestCase):
     def test_component_role_classification(self) -> None:
         self.assertEqual(classify_component_role("vae", "flux_ae"), ("vae", "vae-flux"))
+        self.assertEqual(classify_component_role("vae", "flux2-vae"), ("vae", "vae-flux2"))
+        share = "\\\\nas\\vae\\"
+        recs = [
+            {"id": "z", "name": "z-image-turbo", "path": "D:/m/diffusion_models/z-image-turbo.safetensors", "architecture": "z-image"},
+            {"id": "a", "name": "flux2-vae", "path": share + "flux2-vae.safetensors", "architecture": "vae"},
+            {"id": "b", "name": "ae", "path": share + "ae.safetensors", "architecture": "vae"},
+            {"id": "c", "name": "ae", "path": "D:/m/vae/ae.safetensors", "architecture": "vae"},
+        ]
+        self.assertEqual(resolve_model_stacks(recs)["stacks"][0]["vae_path"], "D:/m/vae/ae.safetensors")
         self.assertEqual(classify_component_role("vae", "ltx_video_vae"), ("vae", "vae-ltx"))
         self.assertEqual(classify_component_role("vae", "wan_2.1_vae"), ("vae", "vae-wan"))
         self.assertEqual(classify_component_role("vae", "minimax_h3_video_vae_fp16"), ("vae", "vae-h3"))

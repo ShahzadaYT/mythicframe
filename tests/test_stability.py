@@ -200,5 +200,25 @@ class TestStabilityAndResilience(unittest.TestCase):
                 studio.close()
 
 
+class TestIdleRelease(unittest.TestCase):
+    def test_model_is_released_once_after_the_last_job(self) -> None:
+        import time
+        from unittest import mock
+
+        from engine import server
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(server, "IDLE_RELEASE_SECONDS", 0.1):
+            with mock.patch.object(server.MythicStudio, "unload_pipeline") as unload:
+                studio = server.MythicStudio(server.EngineConfig(data_dir=Path(tmp)))
+                try:
+                    time.sleep(0.3)
+                    self.assertEqual(unload.call_count, 0)  # nothing was loaded yet
+                    studio._jobs.put("missing-job")
+                    time.sleep(0.6)
+                    self.assertEqual(unload.call_count, 1)
+                finally:
+                    studio.close()
+
+
 if __name__ == "__main__":
     unittest.main()

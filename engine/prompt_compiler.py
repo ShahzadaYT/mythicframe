@@ -1,4 +1,4 @@
-"""Model-Aware Prompt Compiler (clean-room OpenH3 Context-IR + LTX / Wan / FLUX / Z-Image / SDXL).
+"""Model-Aware Prompt Compiler (official MiniMax H3 layout, LTX / Wan / FLUX / Z-Image / SDXL).
 
 Pure stdlib Python (Apache-2.0). Turns plain story prose with `@tags` into the exact
 structured brief each local model expects — zero ComfyUI required, optional local LLM refine.
@@ -79,9 +79,8 @@ def _frame_grid_timecodes(duration_sec: float, fps: int, story: str) -> list[dic
         end_f = total_frames if i == seg_count - 1 else start_f + base_step
         start_s = round(start_f / fps_val, 2)
         end_s = round(end_f / fps_val, 2)
-        chunk_text = sentences[i] if i < len(sentences) else sentences[-1]
-        if seg_count == 1 and len(sentences) > 1:
-            chunk_text = " ".join(sentences)
+        # The last segment takes every remaining sentence so none is dropped.
+        chunk_text = " ".join(sentences[i:]) if i == seg_count - 1 else sentences[i]
         blocks.append(
             {
                 "label": f"[{start_s:.1f}s-{end_s:.1f}s]",
@@ -92,6 +91,56 @@ def _frame_grid_timecodes(duration_sec: float, fps: int, story: str) -> list[dic
         )
         start_f = end_f
     return blocks
+
+
+_SPEECH = re.compile(r'(?P<who>@?[\w\'-]+(?: \([^)]*\))?) (?P<how>says?|asks?|shouts?|whispers?|replies|sings?|yells?|calls out)[,:]? "(?P<line>[^"]+)"', re.I)
+_SOUND_LINE = re.compile(r"\b(hear|sounds?|audio|ambien\w+)\b", re.I)
+_MUSIC_LINE = re.compile(r"\b(background music|soundtrack|musical score|film score)\b", re.I)
+_SCRIPTS = (("Japanese", r"[\u3040-\u30ff]"), ("Korean", r"[\uac00-\ud7af]"), ("Chinese", r"[\u4e00-\u9fff]"), ("Russian", r"[\u0400-\u04ff]"), ("Arabic", r"[\u0600-\u06ff]"))
+
+
+def is_h3_prompt(text: str) -> bool:
+    return "integrated_multimodal_description:" in text
+
+
+def format_h3_prompt(
+    text: str, *, style: str = "", camera: str = "", lighting: str = "", sound: str = "", music: str = "", first_frame: bool = False
+) -> str:
+    """Arrange plain text the way MiniMax H3 was trained to read it. The user's words are kept, only sorted.
+
+    Layout: huggingface.co/MiniMaxAI/MiniMax-H3, docs/VIDEO_PROMPT_WRITING_GUIDE_base_en.md
+    """
+    if is_h3_prompt(text):
+        return text
+    speakers: dict[str, str] = {}
+
+    def speech(m: re.Match[str]) -> str:
+        who = speakers.setdefault(m["who"].lower(), f"S{len(speakers) + 1}")
+        language = next((name for name, chars in _SCRIPTS if re.search(chars, m["line"])), "English")
+        return f"{m['who']} ({who}) {m['how']}: <d>[{language}] {m['line']}</d>"
+
+    story, heard, scored = [], [sound.strip()] if sound.strip() else [], [music.strip()] if music.strip() else []
+    # A quoted line can hold full stops, so sentences are only split outside quotes.
+    for part in re.findall(r'(?:"[^"]*"|[^".!?\n]|\.(?=\d))+[.!?]*', text.strip()):
+        part = part.strip()
+        if not re.search(r"\w", part):
+            continue
+        spoken = _SPEECH.sub(speech, part)
+        target = scored if _MUSIC_LINE.search(part) else heard if _SOUND_LINE.search(part) and '"' not in part else story
+        target.append(spoken if spoken.endswith((".", "!", "?", "</d>")) else spoken + ".")
+    look = style.strip().rstrip(".") or "Live-action, cinematic"
+    if camera.strip():
+        story.append(camera.strip().rstrip(".") + ".")
+    if lighting.strip():
+        story.append(f"Lighting: {lighting.strip().rstrip('.')}.")
+    fields = [
+        f"integrated_multimodal_description: [Shot 1] {look}. {' '.join(story)}",
+        f"overall_soundscape: {' '.join(heard) or 'Natural sound of the scene and of the visible actions.'}",
+        f"non_diegetic_music: {' '.join(scored) or 'N/A'}",
+    ]
+    if first_frame:
+        fields.insert(0, "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.")
+    return "\n\n".join(fields)
 
 
 def compile_model_prompt(
@@ -145,41 +194,16 @@ def compile_model_prompt(
     negative = ""
 
     if family == "minimax-h3":
-        # OpenH3 Context-IR style fixed sections + <Picture N> bindings + legal frame-grid timecodes
-        bound_story = clean_story
-        for at_tag, pic_ref in bindings.items():
-            bound_story = re.sub(rf"(?<!\w){re.escape(at_tag)}(?!\w)", f"{at_tag} ({pic_ref})", bound_story)
-
-        timecodes = _frame_grid_timecodes(duration_sec, fps, bound_story)
-        sec_refs = (
-            [f"- {pic_ref}: {at_tag}" + (f" ({refs_in[at_tag[1:]]})" if refs_in.get(at_tag[1:]) else "") for at_tag, pic_ref in bindings.items()]
-            if bindings
-            else ["- No external picture references bound."]
-        )
-        sec_timeline = [f"{tc['label']} {tc['text']}" for tc in timecodes]
-        sec_audio = []
+        timecodes = _frame_grid_timecodes(duration_sec, fps, clean_story)
+        body = _expand_tags_inline(clean_story)
         if clean_dlg:
-            speaker_ref = next(iter(bindings.values()), "Subject")
-            sec_audio.append(f'@speaks({speaker_ref}): "{clean_dlg}"')
-        sec_audio.append(f"Ambience: {clean_audio}")
-
-        lines = [
-            "[Subject & References]",
-            *sec_refs,
-            "",
-            "[Timeline]",
-            *sec_timeline,
-            "",
-            "[Dialogue & Audio]",
-            *sec_audio,
-            "",
-            "[Camera & Continuity]",
-            f"Camera: {clean_cam}. Lighting: {clean_light}." + (f" Style: {clean_style}." if clean_style else ""),
-            "Keep identity, wardrobe, and environment consistent across the entire duration.",
-        ]
-        compiled = "\n".join(lines)
-        negative = "warped face, extra limbs, flickering identity, logos, watermarks, text overlays"
-        notes = "Compiled to H3 Context-IR (fixed sections, <Picture N> bindings, frame-grid timecodes)."
+            who = tags[0] if tags else "The main subject"
+            body = f'{body.rstrip(". ")}. {who} says "{clean_dlg}"'
+        compiled = format_h3_prompt(
+            body, style=clean_style, camera=camera.strip(), lighting=lighting.strip(), sound=audio_cue.strip(), first_frame=task == "i2v"
+        )
+        negative = ""  # H3 runs without a negative prompt
+        notes = "Arranged in MiniMax's official H3 layout: one timeline, the soundscape, and the background music."
 
     elif family == "ltx":
         # Flowing present-tense cinematic paragraph (camera -> motion -> light/texture -> audio)
@@ -235,44 +259,73 @@ def compile_model_prompt(
     }
 
 
-def refine_with_local_llm(
-    compiled: dict[str, Any],
+_EXPAND_RULES = """- The user's sentence is already in the prompt, word for word. Do not repeat it or reword it.
+- Never change what anyone does, holds or looks at.
+- Do not add people, objects, clothing, colours or speech. Write no quotation marks.
+- Only things a camera can see or a microphone can hear. No feelings, no poetry.
+- Output only the new sentences."""
+
+_EXPAND_SYSTEM = f"""You add detail after a video idea.
+Rules:
+- Write 2 to 4 sentences, present tense: the place, the light, the camera move, the background sounds.
+{_EXPAND_RULES}
+
+Example idea: a dog runs on a beach
+Example output: Small waves roll in along the wet sand. Low evening sun lights the scene from the side. The camera tracks alongside at knee height. We hear waves and wind."""
+
+# H3 follows a timeline, so it gets fewer, shorter sentences.
+_EXPAND_SYSTEM_H3 = f"""You add detail after the first beat of a video shot.
+Rules:
+- Write 2 short sentences, present tense: one for the camera and light, one for the background sounds.
+- The shot lasts about 5 seconds, so add no new action.
+{_EXPAND_RULES}
+
+Example idea: a dog runs on a beach
+Example output: The camera tracks alongside at knee height in low evening sun. We hear waves and wind."""
+
+
+def expand_idea(
     story: str,
     *,
-    endpoint: str = "http://127.0.0.1:11434/v1/chat/completions",
-    model_name: str = "qwen2.5:7b",
-    timeout: float = 8.0,
-) -> dict[str, Any]:
-    """Optional best-effort refinement via a local OpenAI-compatible LLM (Ollama / LM Studio)."""
-    sys_msg = (
-        f"You are a prompt compiler for the {compiled.get('family', 'video')} generative model. "
-        "Preserve every section header, <Picture N> reference tag, and [start-end] timecode exactly. "
-        "Tighten visual specificity without adding commentary or markdown fences."
-    )
+    family: str = "",
+    endpoint: str = "http://127.0.0.1:11434",
+    model_name: str = "hermes3:8b",
+    timeout: float = 120.0,
+) -> str | None:
+    """The user's own text, unchanged, followed by detail from a local Ollama model.
+
+    The model runs on CPU and unloads right after. Returns None (caller keeps the
+    user's text alone) if it is unreachable or adds nothing usable.
+    """
     payload = {
         "model": model_name,
-        "messages": [
-            {"role": "system", "content": sys_msg},
-            {"role": "user", "content": f"Original story:\n{story}\n\nDraft compiled brief:\n{compiled['compiled_prompt']}"},
-        ],
-        "temperature": 0.35,
+        "system": _EXPAND_SYSTEM_H3 if family == "minimax-h3" else _EXPAND_SYSTEM,
+        "prompt": f"Idea: {story}",
+        "stream": False,
+        "keep_alive": 0,
+        "options": {"num_gpu": 0, "num_ctx": 2048, "num_predict": 200, "temperature": 0.3},
     }
     try:
         req = urlrequest.Request(
-            endpoint,
+            endpoint.rstrip("/") + "/api/generate",
             data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
         with urlrequest.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        text = str(data["choices"][0]["message"]["content"]).strip()
-        if not text:
-            raise ValueError("Empty LLM response")
-        return {**compiled, "compiled_prompt": text, "enhanced": True, "llm_model": model_name}
+            reply = str(json.loads(resp.read().decode("utf-8"))["response"]).strip()
     except Exception:
-        return {
-            **compiled,
-            "enhanced": False,
-            "reason": "Local LLM not reachable — using instant deterministic compiler",
-        }
+        return None
+    story = story.strip()
+    detail = []
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", reply):
+        # Quoted text would be spoken a second time; a copy of the idea would repeat the action.
+        if sentence and '"' not in sentence and story.lower() not in sentence.lower():
+            detail.append(sentence)
+    added = " ".join(detail)
+    if not added:
+        return None
+    for tag in extract_at_tags(story):
+        added = re.sub(rf"(?i)(?<![\w-])@?{re.escape(tag)}(?![\w-])", f"@{tag}", added)
+    stop = "" if story.endswith((".", "!", "?")) else "."
+    return f"{story}{stop} {added}"

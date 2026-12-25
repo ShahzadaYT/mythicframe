@@ -13,61 +13,30 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
-from engine.backends.native_loader import PackedLinear, UnsupportedModelFile, apply_lora, read_lora, split_strength
+from engine.backends.native_loader import PackedLinear, UnsupportedModelFile, apply_lora, quick_math, read_lora, split_strength
+from engine.backends.weight_stream import BlockStream, WeightFile, cached_prompt
 
 FPS = 24
-_DTYPES = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16, "I8": torch.int8, "U8": torch.uint8}
-
-
-class WeightFile:
-    """Plain safetensors reader. Memory-mapping these files counts against Windows' commit limit and can crash."""
-
-    def __init__(self, path: str | Path):
-        self._f = open(path, "rb")
-        size = int.from_bytes(self._f.read(8), "little")
-        self.header = json.loads(self._f.read(size))
-        self.metadata = self.header.pop("__metadata__", None) or {}
-        self._base = 8 + size
-        self._buffer = torch.empty(0, dtype=torch.uint8)
-
-    def read(self, key: str, device: str = "cuda") -> torch.Tensor:
-        info = self.header[key]
-        start, end = info["data_offsets"]
-        if self._buffer.numel() < end - start:
-            self._buffer = torch.empty(end - start, dtype=torch.uint8, pin_memory=device == "cuda")
-        view = self._buffer[: end - start]
-        self._f.seek(self._base + start)
-        if self._f.readinto(memoryview(view.numpy())) != end - start:
-            raise UnsupportedModelFile(f"{Path(self._f.name).name} is incomplete; copy or download it again.")
-        return view.to(device, copy=True).view(_DTYPES[info["dtype"]]).reshape(info["shape"])
-
-    def kind(self, base: str) -> str | None:
-        """Packed kind of a layer, or None when its weight is stored uncompressed."""
-        if f"{base}.comfy_quant" not in self.header:
-            return None
-        conf = json.loads(bytes(self.read(f"{base}.comfy_quant", "cpu").tolist()))
-        if conf.get("format") != "int8_tensorwise" or conf.get("convrot_groupsize", 256) != 256:
-            raise UnsupportedModelFile(f"{Path(self._f.name).name} uses {conf.get('format')} weights, which cannot be decoded yet.")
-        return "int8rot" if conf.get("convrot") else "int8"
-
-    def close(self) -> None:
-        self._f.close()
-
 
 def _read_layers(f: WeightFile, prefix: str | tuple[str, ...], convert) -> tuple[dict, dict]:
     """Read every tensor below prefix: (plain tensors, {weight key: (raw, kind, scale)}), renamed by convert."""
     plain, raws, scales, kind = {}, {}, {}, None
-    for key in f.header:
-        if not key.startswith(prefix) or key.endswith((".comfy_quant", ".weight_scale")):
+    single = f._loaded is None
+    if single:
+        f.preload(f.keys(prefix))
+    for key in f.keys(prefix):
+        if key.endswith((".comfy_quant", ".weight_scale")):
             continue
         base, _, leaf = key.rpartition(".")
         layer_kind = f.kind(base) if leaf == "weight" else None
         if layer_kind is None:
-            plain[key] = f.read(key)
+            plain[key] = f.read(key).clone()  # aligned memory: the card rounds differently on odd addresses
         else:
             kind = layer_kind
             raws[key] = f.read(key).view(torch.uint8)
-            scales[key] = f.read(f"{base}.weight_scale").float().reshape(-1, 1).expand(raws[key].shape[0], 1)
+            scales[key] = f.read(f"{base}.weight_scale").clone().float().reshape(-1, 1).expand(raws[key].shape[0], 1)
+    if single:
+        f._loaded = None
     raws, scales = convert(raws), convert(scales)
     return convert(plain), {k: (v, kind, scales[k]) for k, v in raws.items()}
 
@@ -105,8 +74,9 @@ def _add_shells(model: nn.Module, f: WeightFile, prefix: str, kind: str, convert
         setattr(model.get_submodule(parent), leaf, PackedLinear(None, kind, None))
 
 
-def _stream(module: nn.Module, load) -> None:
-    """Load a block just before it runs and drop it right after."""
+def _stream(modules: list[nn.Module], f: WeightFile, prefixes: list[str], fill, *, repeat: bool) -> None:
+    """Load each block just before it runs and drop it right after; the following ones are fetched meanwhile."""
+    feed = BlockStream(f, prefixes, repeat=repeat)
 
     def drop(mod, _args, output):
         for sub in mod.modules():
@@ -115,10 +85,36 @@ def _stream(module: nn.Module, load) -> None:
             for name, p in sub._parameters.items():
                 if p is not None:
                     sub._parameters[name] = nn.Parameter(torch.empty_like(p, device="meta"), requires_grad=False)
+        feed.done()
         return output
 
-    module.register_forward_pre_hook(lambda *_: load())
-    module.register_forward_hook(drop)
+    for i, (module, prefix) in enumerate(zip(modules, prefixes)):
+
+        def load(*_, i=i, prefix=prefix) -> None:
+            feed.load(i)
+            fill(prefix)
+
+        module.register_forward_pre_hook(load)
+        module.register_forward_hook(drop)
+
+
+def _load_blocks(model: nn.Module, f: WeightFile, prefixes: list[str], resident: int, kind: str, convert, fill) -> None:
+    """The first blocks stay on the card, the rest are streamed."""
+    if resident:
+        feed = BlockStream(f, prefixes[:resident])
+        for i, prefix in enumerate(prefixes[:resident]):
+            feed.load(i)
+            fill(prefix)
+            f._loaded = None
+            for sub in model.transformer_blocks[i].modules():
+                if isinstance(sub, PackedLinear):
+                    sub.raw = sub.raw.clone()  # a view would keep the whole chunk, including parts that were split into copies
+        feed.close()  # its buffers would count as used memory when the streamed blocks are shared out
+    for prefix in prefixes[resident:]:
+        _add_shells(model, f, prefix, kind, convert)
+    if resident < len(prefixes):
+        _stream(list(model.transformer_blocks)[resident:], f, prefixes[resident:], fill, repeat=True)
+    model._mf_file, model._mf_resident = f, resident
 
 
 def _check_filled(model: nn.Module, streamed: str) -> None:
@@ -158,8 +154,8 @@ def encode_prompt(path: str, tokenizer, prompt: str, image=None) -> dict:
         _fill(model, *_read_layers(f, "visual.", rename))
     model.language_model.rotary_emb.to("cuda")
     model.visual.rotary_pos_emb.to("cuda") if hasattr(model.visual, "rotary_pos_emb") else None
-    for i, layer in enumerate(model.language_model.layers):
-        _stream(layer, lambda i=i: _fill(model, *_read_layers(f, f"model.layers.{i}.", rename)))
+    layers = list(model.language_model.layers)
+    _stream(layers, f, [f"model.layers.{i}." for i in range(len(layers))], lambda p: _fill(model, *_read_layers(f, p, rename)), repeat=False)
 
     ids: list[int] = []
     tags: list[int] = []
@@ -220,6 +216,17 @@ def _block_modulation(self, temb):
     return self.linear(temb.to(self.linear.weight.dtype)).view(-1, 6 * self.hidden_size).chunk(6, dim=-1)
 
 
+def _sliced(forward, size: int = 8192):
+    """Feed-forward layers treat every position on its own, so long clips can pass in slices and need far less memory."""
+
+    def run(x: torch.Tensor, *args, **kwargs) -> torch.Tensor:
+        if x.shape[1] <= size:
+            return forward(x, *args, **kwargs)
+        return torch.cat([forward(part, *args, **kwargs) for part in x.split(size, dim=1)], dim=1)
+
+    return run
+
+
 def _final_modulation(self, hidden_states, temb, timestep_indices):
     shift, scale = self.linear(temb.to(self.linear.weight.dtype)).chunk(2, dim=-1)
     return self.norm(hidden_states) * (1.0 + scale.index_select(0, timestep_indices)) + shift.index_select(0, timestep_indices)
@@ -243,6 +250,7 @@ def load_transformer(path: str, loras: list[str], num_tokens: int, free_mib: int
         model = diffusers.MiniMaxH3Transformer3DModel(time_embed_dim=f.header["adaln_t_table"]["shape"][1]).eval()
     for block in model.transformer_blocks:
         block.adaln_proj.forward = _block_modulation.__get__(block.adaln_proj)
+        block.ff.forward = _sliced(block.ff.forward)
     model.norm_out.forward = _final_modulation.__get__(model.norm_out)
     model.time_proj = _TimestepTable(f.read("adaln_t_table"))
     model.time_embedder = _PassThrough()
@@ -254,21 +262,15 @@ def load_transformer(path: str, loras: list[str], num_tokens: int, free_mib: int
 
     block_bytes = sum(v["data_offsets"][1] - v["data_offsets"][0] for k, v in f.header.items() if k.startswith("blocks.0."))
     lora_bytes = sum(Path(split_strength(r)[0]).stat().st_size for r in loras)
-    working = 2.2 * 2**30 + num_tokens * 150_000 + lora_bytes
+    working = 2.2 * 2**30 + num_tokens * 230_000 + lora_bytes + 3 * block_bytes  # more blocks are on their way
     # free_mib was measured before the shared parts above were loaded.
     room = free_mib * 2**20 - torch.cuda.memory_allocated() - working
     resident = max(0, min(len(model.transformer_blocks), int(room // block_bytes)))
     kind = f.kind("blocks.0.attn.out_proj")
     if kind is None:
         raise UnsupportedModelFile(f"{Path(path).name} is not a compressed INT8 MiniMax H3 file.")
-    for i, block in enumerate(model.transformer_blocks):
-        load = lambda i=i: _fill(model, *_read_layers(f, f"blocks.{i}.", _convert))  # noqa: E731
-        if i < resident:
-            load()
-        else:
-            _add_shells(model, f, f"blocks.{i}.", kind, _convert)
-            _stream(block, load)
-    model._mf_file, model._mf_resident = f, resident
+    prefixes = [f"blocks.{i}." for i in range(len(model.transformer_blocks))]
+    _load_blocks(model, f, prefixes, resident, kind, _convert, lambda p: _fill(model, *_read_layers(f, p, _convert)))
 
     bases = sorted({k.rpartition(".")[0] for k in f.header if k.endswith(".weight")})
     for ref in loras:
@@ -363,15 +365,19 @@ def _run(blocks, components: dict, **inputs):
 @torch.inference_mode()
 def generate(
     *, model_path: str, video_vae: str, audio_vae: str, text_encoder: str, loras: list[str], tokenizer, prompt: str,
-    width: int, height: int, num_frames: int, steps: int, seed: int, image=None, free_mib: int, progress_cb=None,
+    width: int, height: int, num_frames: int, steps: int, seed: int, image=None, free_mib: int, progress_cb=None, cache_dir: Path | None = None,
+    video_shift: float = 12.0,
 ) -> dict:
     """Returns {"frames": (N, H, W, 3) floats, "audio": (2, samples) tensor, "sampling_rate": int, "resident_blocks": int}."""
     from diffusers import MiniMaxH3Scheduler
+    from diffusers.models.transformers import transformer_minimax_h3
     from diffusers.modular_pipelines.minimax_h3 import modular_blocks_minimax_h3 as h3
 
     tick = progress_cb or (lambda _p: None)
     num_frames = max(1, round((num_frames - 5) / 17)) * 17 + 5  # the VAE decodes 17n + 5 frames
-    cond = encode_prompt(text_encoder, tokenizer, prompt, image)
+    parts = ["h3", *WeightFile.identity(text_encoder), prompt, image.tobytes() if image is not None else None, image.size if image is not None else None]
+    cond = cached_prompt(cache_dir, parts, lambda: encode_prompt(text_encoder, tokenizer, prompt, image))
+    cond["text_token_tags"] = cond["text_token_tags"].cpu()
     tick(0.25)
     if image is not None:
         vae = load_video_vae(video_vae, "encoder")
@@ -381,7 +387,8 @@ def generate(
         gc.collect()
         torch.cuda.empty_cache()
 
-    tokens = (width // 32) * (height // 32) * ((num_frames - 5) // 17 * 5 + 3) + len(cond["text_token_tags"])
+    video_tokens = (width // 32) * (height // 32) * ((num_frames - 5) // 17 * 5 + 2)
+    tokens = video_tokens + len(cond["text_token_tags"])
     transformer = load_transformer(model_path, loras, tokens, free_mib)
     tick(0.35)
     done = 0
@@ -394,16 +401,17 @@ def generate(
     transformer.register_forward_hook(count)
     blocks = h3.MiniMaxH3FL2VACoreDenoiseStep() if image is not None else h3.MiniMaxH3CoreDenoiseStep()
     try:
-        state = _run(
-            blocks,
-            {
-                "transformer": transformer,
-                "scheduler": MiniMaxH3Scheduler(shift=12.0),
-                "audio_scheduler": MiniMaxH3Scheduler(shift=3.0),
-            },
-            **cond, width=width, height=height, num_frames=num_frames, num_inference_steps=steps + 1,  # it counts grid points, not steps
-            generator=torch.Generator("cpu").manual_seed(seed),
-        )
+        with quick_math(transformer_minimax_h3):
+            state = _run(
+                blocks,
+                {
+                    "transformer": transformer,
+                    "scheduler": MiniMaxH3Scheduler(shift=video_shift),
+                    "audio_scheduler": MiniMaxH3Scheduler(shift=3.0),
+                },
+                **cond, width=width, height=height, num_frames=num_frames, num_inference_steps=steps + 1,  # it counts grid points, not steps
+                generator=torch.Generator("cpu").manual_seed(seed),
+            )
     finally:
         transformer._mf_file.close()
         resident = transformer._mf_resident

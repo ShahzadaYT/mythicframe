@@ -88,7 +88,7 @@ All tools return **compact, token-lean JSON** suitable for smaller local LLMs:
 - `generate_take` / `get_job` / `review_take`
 - `render_cut` — outputs combined MP4 + FCPXML 1.9 path
 
-Both `stdio` (`python -m engine mcp`) and HTTP (`POST http://127.0.0.1:4200/mcp`) call the exact same dispatcher in `engine/mcp_server.py`.
+Both `stdio` (`python -m engine mcp`) and HTTP (`POST http://127.0.0.1:4200/mcp`) call the exact same dispatcher in `engine/mcp_server.py`. When the app is open on the same data folder, `stdio` forwards calls to it, so both share one queue and one loaded model. Only the first process on a data folder recovers interrupted jobs.
 
 ---
 

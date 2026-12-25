@@ -43,6 +43,11 @@ $Browser = if (Test-Path $Edge) { $Edge } elseif (Test-Path $Chrome) { $Chrome }
 if ($Browser) {
     $win = Start-Process -FilePath $Browser -ArgumentList "--app=$Url", "--window-size=1360,860", "--user-data-dir=$ProfileDir", "--no-first-run" -PassThru
     $win.WaitForExit()
+    # With a MythicFrame window already open, the new process hands over to it and exits at once.
+    $exeName = Split-Path -Leaf $Browser
+    while (Get-CimInstance Win32_Process -Filter "Name='$exeName'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($ProfileDir) }) {
+        Start-Sleep -Seconds 1
+    }
 } else {
     Start-Process $Url
     return

@@ -35,8 +35,8 @@ VRAM_PROFILES: dict[str, dict] = {
     "4gb-ultra-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 3600, "native_video_cap": 480, "native_photo_cap": 768},
     "8gb-low": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 7200, "native_video_cap": 576, "native_photo_cap": 1024},
     "12gb-balanced": {"offload": "sequential", "vae_tiling": True, "vae_slicing": True, "attention_slicing": False, "max_vram_mib": 10800, "native_video_cap": 720, "native_photo_cap": 1024},
-    "16gb-rtx4080": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "attention_slicing": False, "max_vram_mib": 15200, "native_video_cap": 720, "native_photo_cap": 1280},
-    "24gb-fast": {"offload": "none", "vae_tiling": False, "vae_slicing": False, "attention_slicing": False, "max_vram_mib": 22500, "native_video_cap": 1080, "native_photo_cap": 1536},
+    "16gb-rtx4080": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "attention_slicing": False, "max_vram_mib": 15200, "native_video_cap": 720, "native_photo_cap": 1280, "quality_video_cap": 1280},
+    "24gb-fast": {"offload": "none", "vae_tiling": False, "vae_slicing": False, "attention_slicing": False, "max_vram_mib": 22500, "native_video_cap": 1080, "native_photo_cap": 1536, "quality_video_cap": 1280},
     "amd-rocm": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "attention_slicing": False, "max_vram_mib": 15200, "native_video_cap": 720, "native_photo_cap": 1280},
     "amd-vulkan-dml": {"offload": "model", "vae_tiling": True, "vae_slicing": True, "attention_slicing": True, "max_vram_mib": 10800, "native_video_cap": 576, "native_photo_cap": 1024},
 }
@@ -209,6 +209,28 @@ def _try_quantize_fp8(pipe) -> bool:
     return False
 
 
+def video_size_plan(req, arch: str | None, profile: str, vcfg: dict) -> dict:
+    """The size to generate at. Quality makes real pixels up to 1280; the faster profiles go smaller and enlarge."""
+    full = vcfg.get("quality_video_cap") if profile == "quality" else None
+    return compute_turbo_hd_plan(
+        req.width, req.height, req.task, arch, profile,
+        hires_fix=bool(req.hires_fix) and not full, native_cap=full or vcfg.get("native_video_cap"),
+    )
+
+
+def add_sound(video: Path, wav: Path, out: Path, duration: float) -> None:
+    """Join picture and sound, fitting the sound to the picture. (-shortest with a copied picture drops the last frames.)"""
+    import subprocess
+
+    res = subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(wav), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+         "-af", f"apad=whole_dur={duration:.6f},atrim=end={duration:.6f}", str(out)],
+        capture_output=True, text=True, timeout=120,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Could not add the sound track: {res.stderr[-300:]}")
+
+
 class TorchCudaBackend(EngineBackend):
     """Native PyTorch CUDA pipeline adapter (LightX2V / Diffusers + SageAttention + cache-dit + Nunchaku)."""
 
@@ -282,14 +304,14 @@ class TorchCudaBackend(EngineBackend):
 
     def _generate_with_sound(self, req, arch, output_dir, progress_cb, info, vcfg, steps, t0) -> GenerationResult:
         """MiniMax H3 and LTX 2.5 stream their own weights and make sound, so they do not use a cached Diffusers pipeline."""
-        import subprocess
+        import gc
         import wave
 
         from diffusers.utils import export_to_video  # type: ignore[import-not-found]
         from PIL import Image, ImageOps  # type: ignore[import-not-found]
         import torch  # type: ignore[import-not-found]
 
-        from engine.backends import native_h3, native_loader, native_ltx
+        from engine.backends import native_h3, native_loader, native_ltx, weight_stream
         from engine.config import EngineConfig, _probe_nvidia_smi
 
         ltx = arch == "ltx"
@@ -299,25 +321,41 @@ class TorchCudaBackend(EngineBackend):
         if not req.audio_vae_path or not Path(req.audio_vae_path).is_file():
             vae_name = "ltx-2.5-audio-vae" if ltx else "minimax_h3_audio_vae"
             raise RuntimeError(f"{label} needs its audio VAE ({vae_name}). Scan the folder that holds it.")
-        plan = compute_turbo_hd_plan(
-            req.width, req.height, req.task, arch, req.accel_profile, hires_fix=req.hires_fix, native_cap=vcfg.get("native_video_cap")
-        )
+        plan = video_size_plan(req, arch, req.accel_profile, vcfg)
         size = (plan["gen_width"], plan["gen_height"])
         image = ImageOps.fit(Image.open(req.start_image).convert("RGB"), size) if req.task == "i2v" else None
+        gc.collect()
         torch.cuda.empty_cache()
         # Other apps use the same card; running into shared memory is far slower than streaming a few more blocks.
-        free_mib = ((_probe_nvidia_smi() or {}).get("vram_free_mib") or 0) - 2500
+        free_mib = ((_probe_nvidia_smi() or {}).get("vram_free_mib") or 0) - 1500
         data_dir, engine = EngineConfig().data_dir, native_ltx if ltx else native_h3
         if ltx:
             steps = native_ltx.STEPS
             extra = {"text_encoder": req.text_encoders["gemma"], "tokenizer_dir": data_dir / "tokenizers" / "ltx"}
         else:
             extra = {"text_encoder": req.text_encoders["qwen"], "tokenizer": native_loader._tokenizer(arch, data_dir), "steps": steps}
-        out = engine.generate(
+        settings = dict(
             model_path=req.model_path, video_vae=req.vae_path, audio_vae=req.audio_vae_path, loras=req.lora_paths or [], prompt=req.prompt,
             width=size[0], height=size[1], num_frames=round(req.duration_sec * engine.FPS), seed=int(req.seed),
-            image=image, free_mib=free_mib, progress_cb=progress_cb, **extra,
+            image=image, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache", **extra,
         )
+        total_mib = torch.cuda.get_device_properties(0).total_memory >> 20
+        try:
+            # Over this limit Windows would spill into ordinary memory, which is 10x slower and can stall the whole PC.
+            torch.cuda.set_per_process_memory_fraction(min(1.0, max(0.1, (free_mib + 1000) / total_mib)))
+            try:
+                out = engine.generate(free_mib=free_mib, **settings)
+            except torch.OutOfMemoryError:
+                out = None
+            if out is None:  # outside the except block, so the failed attempt's memory can be freed
+                gc.collect()
+                torch.cuda.empty_cache()
+                out = engine.generate(free_mib=free_mib - 3500, **settings)
+        finally:
+            torch.cuda.set_per_process_memory_fraction(1.0)
+        gc.collect()
+        torch.cuda.empty_cache()
+        weight_stream.free_locked_memory()
         silent, wav = output_dir / f"{req.job_id}_silent.mp4", output_dir / f"{req.job_id}.wav"
         media_path = output_dir / f"{req.job_id}.mp4"
         export_to_video(list(out["frames"]), str(silent), fps=engine.FPS)
@@ -326,12 +364,7 @@ class TorchCudaBackend(EngineBackend):
             f.setsampwidth(2)
             f.setframerate(out["sampling_rate"])
             f.writeframes((out["audio"].clamp(-1, 1) * 32767).short().T.contiguous().numpy().tobytes())
-        res = subprocess.run(
-            ["ffmpeg", "-y", "-v", "error", "-i", str(silent), "-i", str(wav), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", str(media_path)],
-            capture_output=True, text=True, timeout=120,
-        )
-        if res.returncode != 0:
-            raise RuntimeError(f"Could not add the sound track: {res.stderr[-300:]}")
+        add_sound(silent, wav, media_path, len(out["frames"]) / engine.FPS)
         silent.unlink(missing_ok=True)
         wav.unlink(missing_ok=True)
         if plan["upscale_needed"]:
@@ -583,14 +616,14 @@ class TorchCudaBackend(EngineBackend):
                             pipe.vae.enable_slicing()
                     return pipe(**call_kwargs), oom_rec
 
-            hd_plan = compute_turbo_hd_plan(
+            hd_plan = video_size_plan(req, req.architecture, accel_profile, vcfg) if req.task != "t2i" else compute_turbo_hd_plan(
                 req.width,
                 req.height,
                 req.task,
                 req.architecture,
                 accel_profile,
                 hires_fix=bool(getattr(req, "hires_fix", False)),
-                native_cap=vcfg.get("native_photo_cap" if req.task == "t2i" else "native_video_cap"),
+                native_cap=vcfg.get("native_photo_cap"),
             )
             gen_w, gen_h = hd_plan["gen_width"], hd_plan["gen_height"]
             if hd_plan["upscale_needed"]:

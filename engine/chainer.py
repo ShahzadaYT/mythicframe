@@ -596,6 +596,7 @@ def _stitch_chunks(
 def _mux_original_audio(joined_video: Path, norm_source: Path, final_out: Path, has_audio: bool) -> None:
     ffmpeg = _require_tool("ffmpeg")
     if has_audio:
+        seconds = probe_video(joined_video)["duration_sec"]
         cmd = [
             ffmpeg,
             "-y",
@@ -613,7 +614,8 @@ def _mux_original_audio(joined_video: Path, norm_source: Path, final_out: Path, 
             "aac",
             "-b:a",
             "128k",
-            "-shortest",
+            "-af",
+            f"apad=whole_dur={seconds},atrim=end={seconds}",  # -shortest would drop the last copied frames
             "-movflags",
             "+faststart",
             str(final_out),

@@ -268,5 +268,23 @@ class TestNativeEngine(unittest.TestCase):
             self.assertTrue(torch.allclose(got[1].float() @ got[0].float(), want, atol=0.05), name)
 
 
+    def test_quality_makes_real_720p_and_faster_profiles_stay_small(self) -> None:
+        from types import SimpleNamespace
+
+        from engine.backends.torch_cuda import VRAM_PROFILES, video_size_plan
+
+        def size(profile, w, h, card="16gb-rtx4080", hires=False):
+            plan = video_size_plan(SimpleNamespace(width=w, height=h, task="t2v", hires_fix=hires), "ltx", profile, VRAM_PROFILES[card])
+            return plan["gen_width"], plan["gen_height"], plan["upscale_needed"]
+
+        self.assertEqual(size("quality", 1280, 720), (1280, 704, False))
+        self.assertEqual(size("quality", 1280, 720, hires=True), (1280, 704, False))
+        self.assertEqual(size("quality", 720, 1280), (704, 1280, False))
+        self.assertEqual(size("quality", 1920, 1080), (1280, 704, True))
+        for profile in ("turbo", "fast", "balanced"):
+            self.assertEqual(size(profile, 1280, 720), (704, 384, True))
+        self.assertEqual(size("quality", 1280, 720, card="8gb-low")[2], True)
+
+
 if __name__ == "__main__":
     unittest.main()

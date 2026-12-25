@@ -157,6 +157,8 @@ def _refine_component_type(role: str, stem: str, fallback: str | None) -> str | 
             return "vae-h3"
         if "sdxl" in lower_stem:
             return "vae-sdxl"
+        if "flux2" in lower_stem or "flux.2" in lower_stem:
+            return "vae-flux2"
         if "flux" in lower_stem or lower_stem == "ae" or lower_stem.endswith(("_ae", "-ae")):
             return "vae-flux"
         return fallback or "vae-generic"
@@ -285,6 +287,8 @@ def classify_component_role(
             return "vae", "vae-h3"
         if "sdxl" in lower_stem:
             return "vae", "vae-sdxl"
+        if "flux2" in lower_stem or "flux.2" in lower_stem:
+            return "vae", "vae-flux2"  # 32 channels; FLUX.1 and Z-Image use 16
         if "flux" in lower_stem or lower_stem == "ae" or lower_stem.endswith(("_ae", "-ae")):
             return "vae", "vae-flux"
         return "vae", "vae-generic"

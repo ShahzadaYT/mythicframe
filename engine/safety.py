@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import threading
 import time
-from typing import Callable
+from typing import IO, Callable
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
@@ -71,6 +71,25 @@ def evaluate_admission(
         return AdmissionDecision(allowed=False, status="blocked", reasons=tuple(issues))
 
     return AdmissionDecision(allowed=True, status="warn", reasons=tuple(issues))
+
+
+def hold_instance_lock(path: Path) -> IO[bytes] | None:
+    """Claim a data folder for this process until the returned file is closed; None if another process has it."""
+    fh = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fh
+    except OSError:
+        fh.close()
+        return None
 
 
 @dataclass

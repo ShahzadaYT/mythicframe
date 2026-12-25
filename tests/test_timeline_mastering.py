@@ -1,6 +1,7 @@
 """Real FFmpeg mastering tests: crossfade + color look + -14 LUFS loudness + FCPXML 1.9."""
 
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -85,6 +86,25 @@ class TestTimelineMastering(unittest.TestCase):
                 self.assertAlmostEqual(info["duration_sec"], res["total_duration_sec"], delta=0.15)
                 self.assertEqual((info["width"], info["height"]) in ((320, 180), (180, 320)), True)
 
+
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    def test_adding_sound_keeps_every_frame(self) -> None:
+        from engine.backends.torch_cuda import add_sound
+
+        with tempfile.TemporaryDirectory() as tmp:
+            v, out = Path(tmp) / "v.mp4", Path(tmp) / "out.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x176:r=24", "-frames:v", "25", "-pix_fmt", "yuv420p", str(v)], check=True)
+            for seconds in (1.01, 1.5):  # sound shorter and longer than the picture
+                wav = Path(tmp) / f"{seconds}.wav"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=d={seconds}", str(wav)], check=True)
+                add_sound(v, wav, out, 25 / 24)
+                probe = subprocess.run(
+                    ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=nb_frames:format=duration", "-of", "csv=p=0", str(out)],
+                    capture_output=True, text=True, check=True,
+                ).stdout.split()
+                self.assertEqual(probe[0], "25")
+                self.assertAlmostEqual(float(probe[1]), 25 / 24, delta=0.03)
 
 
 if __name__ == "__main__":
