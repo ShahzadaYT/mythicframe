@@ -61,6 +61,23 @@ class TestWeightStream(unittest.TestCase):
         x = torch.randn(3, 512)
         self.assertLess(float((rotate256(rotate256(x)) - x).abs().max()), 1e-5)
 
+    def test_kept_blocks_go_back_to_windows(self) -> None:
+        data = torch.arange(5000, dtype=torch.int64).view(torch.uint8)
+        copy = ws._ordinary_copy(data[:39_999])
+        data.zero_()
+        self.assertEqual((copy.numel(), int(copy[8]), int(copy[39_992 - 8 + 1])), (39_999, 1, 4998 >> 8))
+        self.assertEqual(ws._ordinary_copy(data[:0]).numel(), 0)
+
+    @unittest.skipUnless(torch and torch.cuda.is_available(), "needs an NVIDIA card")
+    def test_failed_render_gives_its_memory_back(self) -> None:
+        users = ws.RAM.users
+        f = ws.WeightFile(self.path)
+        ws.BlockStream(f, ["b.0.", "b.1."], repeat=True)
+        ws.BlockStream(f, ["b.2."])
+        self.assertEqual(ws.RAM.users, users + 2)
+        ws.close_streams()  # nobody closed the file, as after an error
+        self.assertEqual((ws.RAM.users, f._streams, len(ws._OPEN_STREAMS)), (users, [], 0))
+
     @unittest.skipUnless(torch and torch.cuda.is_available(), "needs an NVIDIA card")
     def test_streamed_blocks_and_prompt_cache(self) -> None:
         self.addCleanup(ws.RAM.release)

@@ -104,6 +104,11 @@ class TestMcpCurrent(unittest.TestCase):
             self.assertEqual(self.studio._reference_loras([files[2], "C:/l/style.safetensors@0.8"]), [files[0], "C:/l/style.safetensors@0.8"])
             self.assertEqual(self.studio._reference_loras([files[1]]), [files[1]])
             self.assertEqual(self.studio._reference_loras(["C:/l/style.safetensors"]), ["C:/l/style.safetensors"])
+        big, small = self.data / "a_ref2v_turbo_8step.safetensors", self.data / "b_ref2v_turbo_8step.safetensors"
+        big.write_bytes(b"x" * 20)
+        small.write_bytes(b"x")
+        with mock.patch.object(self.studio.db, "list_models", return_value=[{"path": str(p), "name": p.name, "architecture": "lora"} for p in (big, small)]):
+            self.assertEqual(self.studio._reference_loras([files[2]]), [str(small)])  # photos need the room
 
     def test_protocol(self) -> None:
         d = McpDispatcher(self.studio.dispatch_tool)

@@ -364,10 +364,12 @@ class TorchCudaBackend(EngineBackend):
             except torch.OutOfMemoryError:
                 out = None
             if out is None:  # outside the except block, so the failed attempt's memory can be freed
+                weight_stream.close_streams()
                 gc.collect()
                 torch.cuda.empty_cache()
                 out = engine.generate(free_mib=free_mib - 3500, **settings)
         finally:
+            weight_stream.close_streams()
             torch.cuda.set_per_process_memory_fraction(1.0)
         gc.collect()
         torch.cuda.empty_cache()
@@ -394,7 +396,7 @@ class TorchCudaBackend(EngineBackend):
             render_ms=int((time.perf_counter() - t0) * 1000),
             provenance={
                 "backend": self.name, "gpu_name": info["gpu_name"], "accel_profile": req.accel_profile, "seed": req.seed, "steps": steps,
-                "model_path": req.model_path, "vae_path": req.vae_path, "audio_vae_path": req.audio_vae_path,
+                "model_path": req.reference_model_path or req.model_path, "vae_path": req.vae_path, "audio_vae_path": req.audio_vae_path,
                 "text_encoders": req.text_encoders, "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"],
                 "scheduler": "FlowMatchEulerDiscreteScheduler" if ltx else "MiniMaxH3Scheduler", "sound": True,
             },
@@ -422,6 +424,11 @@ class TorchCudaBackend(EngineBackend):
         import torch  # type: ignore[import-not-found]
         import diffusers  # type: ignore[import-not-found]
         from diffusers.utils import export_to_video  # type: ignore[import-not-found]
+
+        # NVIDIA's maths library keeps 8 MB from its first call on. Claimed here it gets its own corner; claimed
+        # between the model weights it would hold 1.5 GB of the card for good.
+        first = torch.ones(2, 2, device="cuda", dtype=torch.bfloat16)
+        first @ first
 
         prof_name = vram_profile or info["recommended_profile"]
         vcfg = VRAM_PROFILES.get(prof_name, VRAM_PROFILES["16gb-rtx4080"])

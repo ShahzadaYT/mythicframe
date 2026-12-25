@@ -176,9 +176,12 @@ def read_lora(path: str, strength: float, bases: list[str], convert, device: str
         if base is not None:
             kind = layer[1]
             parts.setdefault(base, {})[kind] = val
+    sd.clear()  # each layer is let go once converted, so a large LoRA is never on the card twice
+    val = None
     pairs: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
     deltas: dict[str, torch.Tensor] = {}
-    for base, p in parts.items():
+    for base in list(parts):
+        p = parts.pop(base)
         if "down" in p and "up" in p and p["down"].ndim == 2:
             rank = p["down"].shape[0]
             scale = strength * (float(p["alpha"]) / rank if "alpha" in p else 1.0)

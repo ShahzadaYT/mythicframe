@@ -43,7 +43,7 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.8.5)
+## Highlights (v2.8.6)
 
 - **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed: blocks stay in ordinary memory between steps and the next one loads while the card computes. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
 - **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Model & Quality in Video and Photo Studio; only LoRAs that fit the chosen model are offered. Speed-up LoRAs set their own step count, so H3 uses its 4-step LoRA automatically when it is installed.

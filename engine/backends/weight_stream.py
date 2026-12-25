@@ -11,6 +11,7 @@ import ctypes
 import gc
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import queue
@@ -130,6 +131,12 @@ def _pinned(size: int) -> torch.Tensor:
     raw = torch.empty(size + _PAGE, dtype=torch.uint8, pin_memory=torch.cuda.is_available())
     skip = -raw.data_ptr() % _PAGE
     return raw[skip : skip + size]
+
+
+def _ordinary_copy(data: torch.Tensor) -> torch.Tensor:
+    """A copy in memory taken straight from Windows. PyTorch keeps what a helper thread allocated, even after it is freed."""
+    copy = torch.frombuffer(mmap.mmap(-1, max(1, data.numel())), dtype=torch.uint8)[: data.numel()]
+    return copy.copy_(data)
 
 
 def free_locked_memory() -> None:
@@ -274,6 +281,16 @@ class WeightFile:
         free_locked_memory()
 
 
+_OPEN_STREAMS: set["BlockStream"] = set()
+
+
+def close_streams() -> None:
+    """Close what a failed render left open; until then its memory counts as in use. Only one render runs at a time."""
+    for stream in list(_OPEN_STREAMS):
+        if stream in _OPEN_STREAMS:  # closing a file closes all its streams
+            stream.f.close()
+
+
 class BlockStream:
     """Feeds blocks to the card in order. repeat: the model runs again and again (one pass per step)."""
 
@@ -297,6 +314,7 @@ class BlockStream:
             self._free.put((None, None, big))
         RAM.enter()
         f._streams.append(self)
+        _OPEN_STREAMS.add(self)
 
     def _name(self, i: int) -> tuple:
         return (self.f.id, self.layouts[i].runs[0][1])
@@ -324,7 +342,7 @@ class BlockStream:
             return host
         self.f.fetch(layout, host)
         if i in self._keep:
-            RAM.blocks[name] = host[: layout.size].clone()  # ordinary memory: Windows allows little locked memory per app
+            RAM.blocks[name] = _ordinary_copy(host[: layout.size])  # Windows allows little locked memory per app
         return host
 
     def _ahead(self, i: int) -> list[int]:
@@ -377,6 +395,7 @@ class BlockStream:
         self._card.clear()
         self._free = queue.Queue()
         self.f._streams.remove(self)
+        _OPEN_STREAMS.discard(self)
         free_locked_memory()
         RAM.leave()
 

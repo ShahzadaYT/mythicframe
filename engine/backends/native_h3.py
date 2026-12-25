@@ -129,6 +129,7 @@ def encode_prompt(path: str, tokenizer, prompt: str, images: list) -> dict:
     """Prompt (and optional start and end photos) -> the hidden state after layer 50 of Qwen3-VL 32B, plus row tags."""
     from accelerate import init_empty_weights
     import transformers as tf
+    from transformers.integrations import sdpa_attention
 
     f = WeightFile(path)
     if f.header.get("model.embed_tokens.weight", {}).get("shape") != [151936, 5120]:
@@ -180,10 +181,16 @@ def encode_prompt(path: str, tokenizer, prompt: str, images: list) -> dict:
     input_ids = torch.tensor([ids], device="cuda")
     if images:
         extra["mm_token_type_ids"] = (input_ids == config.image_token_id).long()
+    # PyTorch on Windows has no flash attention, and with shared heads its fallback builds the whole
+    # table: 5.5 GB for four photos. Repeated heads use the memory-saving kernel instead (about 0.1 GB).
+    shared_heads = sdpa_attention.use_gqa_in_sdpa
+    if not torch.backends.cuda.is_flash_attention_available():
+        sdpa_attention.use_gqa_in_sdpa = lambda *_: False
     try:
         out = model(input_ids=input_ids, attention_mask=torch.ones_like(input_ids), use_cache=False, **extra)
         return {"prompt_embeds": out.last_hidden_state.clone(), "text_token_tags": torch.tensor(tags)}
     finally:
+        sdpa_attention.use_gqa_in_sdpa = shared_heads
         f.close()
         del model
         gc.collect()
@@ -316,7 +323,7 @@ def _convert_vae(sd: dict) -> dict:
     return out
 
 
-def load_video_vae(path: str, half: str) -> nn.Module:
+def load_video_vae(path: str, half: str, free_mib: int = 16000) -> nn.Module:
     """half: "encoder" (start frame) or "decoder" (final video). Only that half is read, to leave VRAM for the work."""
     from accelerate import init_empty_weights
     import diffusers
@@ -329,12 +336,14 @@ def load_video_vae(path: str, half: str) -> nn.Module:
         model = diffusers.AutoencoderKLMiniMaxH3().eval()
     setattr(model, "decoder" if half == "encoder" else "encoder", nn.Module())
     plain, packed = _read_layers(f, (half + ".", "quant_conv.", "post_quant_conv."), _convert_vae)
-    # It has the GPU to itself, so expand the weights once instead of on every call.
-    plain |= {k: PackedLinear(*v).weight_float().to(torch.bfloat16) for k, v in packed.items()}
+    # Expanding the weights once is faster than on every call, but takes three times their size while loading.
+    if free_mib * 2**20 > 3 * sum(v[0].numel() for v in packed.values()) + 3 * 2**30:
+        plain |= {k: PackedLinear(*v).weight_float().to(torch.bfloat16) for k, v in packed.items()}
+        packed = {}
     for key, val in plain.items():
         if ".attn.to_" in key or ".ff.net." in key:
             plain[key] = val.to(torch.bfloat16)
-    _fill(model, plain, {}, dtype=torch.float32)
+    _fill(model, plain, packed, dtype=torch.float32)
     f.close()
     _check_filled(model, "-")
     model.register_to_config(**{k: calibration[k] for k in ("latents_mean", "latents_std")})
@@ -431,7 +440,7 @@ def generate(
         torch.cuda.empty_cache()
     latents, audio_latents = state.get("latents"), state.get("audio_latents")
 
-    video = _run(h3.MiniMaxH3VideoDecodeStep(), {"vae": load_video_vae(video_vae, "decoder")}, latents=latents, output_type="np").get("videos")
+    video = _run(h3.MiniMaxH3VideoDecodeStep(), {"vae": load_video_vae(video_vae, "decoder", free_mib)}, latents=latents, output_type="np").get("videos")
     gc.collect()
     torch.cuda.empty_cache()
     tick(0.95)

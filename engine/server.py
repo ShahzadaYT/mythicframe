@@ -923,7 +923,8 @@ class MythicStudio:
         if any(distilled_steps([ref]) for ref in kept) or len(kept) == len(chosen):
             return kept
         speed = [m["path"] for m in self.db.list_models() if "ref2v" in Path(m["path"]).stem.lower() and distilled_steps([m["path"]]) and "int8" not in m["path"].lower() and _classify_record(m)[0] == "lora"]
-        speed.sort(key=lambda p: ("turbo_8step" not in p.lower(), "lite" not in p.lower(), p))
+        size = lambda p: Path(p).stat().st_size if Path(p).is_file() else 1 << 60  # noqa: E731
+        speed.sort(key=lambda p: (distilled_steps([p]) != 8, size(p), p))  # 8 steps looks best; a small file leaves room for photos
         return [*speed[:1], *kept]
 
     def import_workflow(self, workflow: dict) -> dict[str, Any]:
