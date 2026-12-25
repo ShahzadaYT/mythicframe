@@ -890,12 +890,13 @@ class MythicStudio:
     def _auto_model(self, task: str) -> str | None:
         """Best installed model for Auto: the default, then the last one that worked, then any that can run."""
         kind = "photo" if task == "t2i" else "video"
-        ready = [c["model_id"] for c in self.model_choices() if c["kind"] == kind and c["blocker"] is None]
+        ready = [c for c in self.model_choices() if c["kind"] == kind and c["blocker"] is None]
         for setting in ("default_pairing", "last_working_pairing"):
             wanted = (self.db.get_setting(setting) or {}).get("model_id")
-            if wanted in ready:
+            if any(c["model_id"] == wanted for c in ready):
                 return wanted
-        return ready[0] if ready else None
+        # SenseNova is new here: it is picked by hand until the user makes it the default.
+        return next((c["model_id"] for c in sorted(ready, key=lambda c: c["architecture"] == "sensenova")), None)
 
     def _resolve_start_image(self, ref: str) -> str:
         """Accept a /media/... URL from the UI or an absolute image path from an agent."""

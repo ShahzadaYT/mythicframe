@@ -20,6 +20,7 @@ MODEL_SAMPLING_DEFAULTS: dict[str, dict[str, Any]] = {
     "flux-schnell": {"recommended_steps": 4, "recommended_cfg": 1.0, "recommended_fps": 1},
     "flux": {"recommended_steps": 16, "recommended_cfg": 3.5, "recommended_fps": 1},
     "z-image": {"recommended_steps": 6, "recommended_cfg": 1.5, "recommended_fps": 1},
+    "sensenova": {"recommended_steps": 8, "recommended_cfg": 1.0, "recommended_fps": 1},
     "sdxl": {"recommended_steps": 20, "recommended_cfg": 5.5, "recommended_fps": 1},
 }
 
@@ -51,6 +52,8 @@ def _infer_family(model: str, task: str) -> str:
         return "flux"
     if "z-image" in m or "z_image" in m or "zimage" in m:
         return "z-image"
+    if "sensenova" in m:
+        return "sensenova"
     if "sdxl" in m:
         return "sdxl"
     if task == "t2i":
@@ -282,6 +285,13 @@ def compile_model_prompt(
         compiled = " ".join(parts)
         negative = "static frame, warped hands, morphed face, oversaturated, text, logos, watermarks, compression artifacts"
         notes = "Compiled to motion-first Wan 2.2 visual brief."
+
+    elif family == "sensenova":
+        # Follows plain wording closely and writes text well, so only what was asked for is added.
+        parts = [_expand_tags_inline(clean_story).rstrip(".") + "."]
+        parts += [f"{x[0].upper()}{x[1:]}." for x in (camera.strip().rstrip("."), lighting.strip().rstrip("."), clean_style.rstrip(".")) if x]
+        compiled = " ".join(parts)
+        notes = "Plain description for SenseNova. Naming composition, light and texture gives better pictures; put text for signs in quotes."
 
     else:
         # FLUX / Z-Image / SDXL: natural photographic brief, zero tag spam, no logos/lettering

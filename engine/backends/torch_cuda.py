@@ -312,6 +312,49 @@ class TorchCudaBackend(EngineBackend):
             "accelerators": accelerators,
         }
 
+    def _generate_sensenova(self, req, output_dir: Path, progress_cb, info: dict, accel_profile: str, steps: int, guidance: float, t0: float):
+        import gc
+
+        from PIL import Image
+        import torch
+
+        from engine.backends import native_loader, native_sensenova, weight_stream
+        from engine.config import EngineConfig, _probe_nvidia_smi
+
+        if req.task != "t2i":
+            raise RuntimeError("SenseNova makes photos. Pick a video model such as MiniMax H3.")
+        plan = compute_turbo_hd_plan(req.width, req.height, "t2i", "sensenova", accel_profile, native_cap=2048)
+        gc.collect()
+        torch.cuda.empty_cache()
+        # Other apps use the same card; what does not fit is streamed from memory.
+        free_mib = ((_probe_nvidia_smi() or {}).get("vram_free_mib") or 0) - 1500
+        data_dir = EngineConfig().data_dir
+        try:
+            torch.cuda.set_per_process_memory_fraction(min(1.0, max(0.1, (free_mib + 1000) / (torch.cuda.get_device_properties(0).total_memory >> 20))))
+            out = native_sensenova.generate(
+                model_path=req.model_path, loras=req.lora_paths or [], tokenizer=native_loader._tokenizer("sensenova", data_dir), prompt=req.prompt,
+                width=plan["gen_width"], height=plan["gen_height"], steps=steps, seed=int(req.seed), guidance=guidance,
+                free_mib=free_mib, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache",
+            )
+        finally:
+            weight_stream.close_streams()
+            weight_stream.free_locked_memory()
+            torch.cuda.set_per_process_memory_fraction(1.0)
+        media_path = output_dir / f"{req.job_id}.png"
+        Image.fromarray((out["image"].permute(1, 2, 0) * 255).round().byte().numpy()).save(media_path)
+        if plan["upscale_needed"]:
+            media_path = hires_upscale_media(media_path, output_dir / f"{req.job_id}_hd.png", plan["target_width"], plan["target_height"])
+        return GenerationResult(
+            backend=self.name, media_path=media_path, contact_sheet_path=None, duration_sec=0.0,
+            render_ms=int((time.perf_counter() - t0) * 1000),
+            provenance={
+                "backend": self.name, "gpu_name": info["gpu_name"], "accel_profile": accel_profile, "seed": req.seed, "steps": steps,
+                "peak_vram_gib": round(torch.cuda.max_memory_allocated() / 2**30, 3), "model_path": req.model_path,
+                "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"], "guidance_scale": guidance,
+                "gen_size": [plan["gen_width"], plan["gen_height"]],
+            },
+        )
+
     def _generate_with_sound(self, req, arch, output_dir, progress_cb, info, vcfg, steps, t0) -> GenerationResult:
         """MiniMax H3 and LTX 2.5 stream their own weights and make sound, so they do not use a cached Diffusers pipeline."""
         import gc
@@ -485,6 +528,8 @@ class TorchCudaBackend(EngineBackend):
             steps, eff_guidance = min(steps, speed_up), (1.0 if arch == "wan" else eff_guidance)
         if model_p.is_file() and arch in ("minimax-h3", "ltx"):
             return self._generate_with_sound(req, arch, output_dir, progress_cb, info, vcfg, steps, t0)
+        if arch == "sensenova":
+            return self._generate_sensenova(req, output_dir, progress_cb, info, accel_profile, steps, 1.0 if speed_up is not None else eff_guidance or 4.0, t0)
         embeds: dict = {}
         if native:
             from engine.config import EngineConfig

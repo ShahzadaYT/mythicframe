@@ -87,7 +87,7 @@ def _recommended_backends(fmt: str) -> list[str]:
     return ["torch_cuda", "sd_cpp"]
 
 
-_DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan"})
+_DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan", "sensenova"})
 
 _FOLDER_ROLE_MAP: dict[str, tuple[str, str | None]] = {
     "loras": ("lora", None),
@@ -316,6 +316,8 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
 
     if any("lora_up" in k or "lora_down" in k or "lora_a." in k or "lora_b." in k for k in lower_keys):
         return "lora"
+    if any("language_model.model.layers.0.self_attn.q_proj_mot_gen" in k for k in lower_keys):
+        return "sensenova"
     if any(tok in lower_stem for tok in ("vocoder", "hifigan", "bigvgan")):
         return "vocoder"
     if any(tok in lower_stem for tok in ("whisper", "wav2vec", "hubert", "audioclip", "audio_encoder", "audio-encoder", "beatnet")):

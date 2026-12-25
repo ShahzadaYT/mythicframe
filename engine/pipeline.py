@@ -69,6 +69,8 @@ MODEL_FAMILIES: dict[str, dict[str, Any]] = {
         "optional": ["vision_encoder", "lora"],
         "diffusers_class": "StableDiffusionXLPipeline",
     },
+    # One file that reads the prompt and paints pixels itself.
+    "sensenova": {"kind": "photo", "vae": None, "text_encoders": [], "optional": ["lora"], "diffusers_class": "SenseNovaU1"},
 }
 
 FAMILY_COMPAT: dict[str, dict[str, Any]] = {
@@ -131,6 +133,7 @@ INFERENCE_PRESETS: dict[str, dict[str, Any]] = {
     "hunyuan": {"scheduler": "flow_match_euler", "guidance_scale": 6.0, "flow_shift": 7.0},
     "flux": {"scheduler": "flow_match_euler", "guidance_scale": 3.5, "flow_shift": 3.0},
     "z-image": {"scheduler": "flow_match_euler", "guidance_scale": 0.0, "flow_shift": 3.0},
+    "sensenova": {"scheduler": "flow_match_euler", "guidance_scale": 4.0, "flow_shift": 3.0},
     "sdxl": {"scheduler": "dpm_multistep", "guidance_scale": 7.0, "flow_shift": None},
 }
 
@@ -310,6 +313,8 @@ def _layer_widths(path: str, mtime: float) -> dict[str, int]:
     for key, info in _header(path, mtime).items():
         if key.endswith(".weight") and len(info["shape"]) >= 2:
             base = key.removesuffix(".weight").removeprefix("model.diffusion_model.").removeprefix("diffusion_model.")
+            if "_mot_gen" in base:  # SenseNova: LoRAs belong to the painting half and leave this mark out
+                base = base.removeprefix("language_model.model.").replace("_mot_gen", "")
             out[base.replace(".", "_")] = info["shape"][1]
     return out
 
@@ -398,6 +403,9 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
         return _h3_blocker(p, header, vae_path, (text_encoders or {}).get("qwen"))
     if arch == "ltx":
         return _ltx_blocker(p, header, vae_path, (text_encoders or {}).get("gemma"))
+    if arch == "sensenova":
+        ours = header.get("language_model.model.layers.0.self_attn.q_proj_mot_gen.weight", {}).get("dtype") == "I8" and "fm_modules.fm_head.conv2.weight" in header
+        return None if ours else "only the INT8 version of SenseNova-U1 works so far"
     if any(v.get("dtype") in ("I8", "I4") for v in header.values()):
         return "INT8/INT4 weights, needs the FP8, BF16 or FP16 version"
     if arch == "sdxl":
@@ -646,10 +654,10 @@ def resolve_model_stacks(
         ltx25 = arch == "ltx" and is_ltx25(diff_path)
         if ltx25:
             spec = {**spec, "text_encoders": ["gemma"], "diffusers_class": "LTX2Pipeline"}
-        self_contained = bool(diff_path) and Path(diff_path).is_dir() and (Path(diff_path) / "model_index.json").is_file()
+        self_contained = arch == "sensenova" or (bool(diff_path) and Path(diff_path).is_dir() and (Path(diff_path) / "model_index.json").is_file())
 
         ov = ov_map.get(model_id) or {}
-        raw_vae = ov.get("vae_path") or _pick_vae(spec["vae"], _prefer(vaes, arch, diff_path))
+        raw_vae = None if spec["vae"] is None else ov.get("vae_path") or _pick_vae(spec["vae"], _prefer(vaes, arch, diff_path))
         raw_enc_ov = normalize_encoder_overrides(ov.get("text_encoders"), spec["text_encoders"])
 
         enc_map: dict[str, str] = {}
@@ -691,6 +699,9 @@ def resolve_model_stacks(
         if arch == "minimax-h3" and not ov:
             # H3 streams from disk, so every step is slow; start with the 4-step LoRA when it is installed.
             turbo = next((str(l["path"]) for l in loras if "h3_fl2v_turbo_4step" in Path(str(l["path"])).stem.lower()), None)
+            lora_paths = [turbo] if turbo else []
+        if arch == "sensenova" and not ov:
+            turbo = next((str(l["path"]) for l in loras if re.search(r"sensenova.*u1\.6.*8step", Path(str(l["path"])).stem.lower())), None)
             lora_paths = [turbo] if turbo else []
 
         missing: list[str] = []
@@ -813,6 +824,7 @@ _ARCH_STRIDE: dict[str, int] = {
     "hunyuan": 32,
     "flux": 16,
     "z-image": 16,
+    "sensenova": 32,
     "sdxl": 8,
 }
 

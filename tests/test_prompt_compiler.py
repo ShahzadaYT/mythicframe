@@ -78,6 +78,10 @@ class TestPromptCompiler(unittest.TestCase):
         self.assertIsNone(run('She says "wow".'))
         self.assertIsNone(expand_idea("x", endpoint="http://127.0.0.1:1", timeout=0.5))
 
+    def test_sensenova_keeps_plain_words_and_text(self) -> None:
+        out = compile_model_prompt('A shop sign reads "OPEN"', model="sensenova", task="t2i", style="warm film look")
+        self.assertEqual((out["family"], out["compiled_prompt"]), ("sensenova", 'A shop sign reads "OPEN". Warm film look.'))
+
     def test_h3_reference_layout_names_each_photo(self) -> None:
         text = format_h3_reference_prompt('The woman lifts the blue mug and smiles. We hear birds.', ["the woman", "the blue mug", "the woman"])
         self.assertIn("<Subject 1> is the woman in <Picture 1> and <Picture 3>.\n<Subject 2> is the blue mug in <Picture 2>.", text)

@@ -27,6 +27,7 @@ _quick = False  # set by quick_math while a video model runs its steps; reading 
 
 # arch -> (text encoder slot, tokenizer repo, tokenizer subfolder)
 FAMILIES = {
+    "sensenova": (None, "sensenova/SenseNova-U1.6-8B-MoT", "."),
     "z-image": ("qwen", "Tongyi-MAI/Z-Image-Turbo", "tokenizer"),
     "wan": ("umt5", "Wan-AI/Wan2.2-TI2V-5B-Diffusers", "tokenizer"),
     "minimax-h3": ("qwen", "Qwen/Qwen3-VL-32B-Instruct", "."),

@@ -138,6 +138,39 @@ class TestNativeEngine(unittest.TestCase):
         self.assertNotEqual(seen[0][1], seen[1][1])  # another LoRA must not reuse the loaded pipeline
         self.assertEqual([distilled_steps([n]) for n in ("h3_hyperflow_8step_v1", "draft_2step", "GOLD_V3-step00004500", "style_v4_step600")], [8, 2, None, None])
 
+    def test_sensenova_is_one_file_with_its_own_lora(self) -> None:
+        self._scan()
+        m, layer = self.root / "models", "language_model.model.layers.0.self_attn.q_proj"
+        _fake(m / "diffusion_models" / "sensenova_u1.6_8b_mot_int8.safetensors",
+              {f"{layer}.weight": ("I8", [64, 32]), f"{layer}_mot_gen.weight": ("I8", [64, 32]), "fm_modules.fm_head.conv2.weight": ("BF16", [8, 8])})
+        lora = _fake(m / "loras" / "sensenova_u1.6_8b_mot_8step_lora_bf16.safetensors",
+                     {f"diffusion_model.layers.0.self_attn.q_proj.lora_{k}.weight": ("BF16", s) for k, s in (("down", [4, 32]), ("up", [64, 4]))})
+        self.studio.scan_models_folder(str(m))
+        choice = next(c for c in self.studio.model_choices() if c["architecture"] == "sensenova")
+        self.assertEqual((choice["kind"], choice["blocker"]), ("photo", None))
+        stack = next(s for s in self.studio.get_pipeline_overview()["stacks"] if s["architecture"] == "sensenova")
+        self.assertEqual((stack["vae_path"], stack["text_encoders"], stack["lora_paths"], stack["ready"]), (None, {}, [str(lora)], True))
+        self.assertEqual([x["path"] for x in self.studio.lora_choices()[choice["model_id"]]], [str(lora)])
+        self.assertNotEqual(self.studio._auto_model("t2i"), choice["model_id"])
+
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "needs PyTorch")
+    def test_sensenova_maths(self) -> None:
+        import torch
+
+        from engine.backends import native_sensenova as sn
+
+        at = sn.timesteps(8)
+        self.assertEqual((at[0], at[-1], len(at)), (0.0, 1.0, 9))
+        self.assertAlmostEqual(at[4], 0.25)  # shift 3: half of the steps are spent on the first quarter
+        self.assertEqual(sn._convert({"language_model.model.layers.3.mlp_mot_gen.up_proj.weight": 1, "layers.3.self_attn.q_proj.weight": 2}),
+                         {"transformer_blocks.3.up_proj.weight": 1, "transformer_blocks.3.q_proj.weight": 2})
+        x = torch.randn(1, 5, 2, 128)
+        zero, place = torch.zeros(5), torch.arange(5)
+        self.assertTrue(torch.equal(sn._turn(x, sn.ropes(zero, zero, zero)), x))
+        turned = sn._turn(x, sn.ropes(place, zero, zero))
+        self.assertTrue(torch.equal(turned[..., 64:], x[..., 64:]))
+        self.assertTrue(torch.allclose(turned.norm(dim=-1), x.norm(dim=-1), rtol=0.02))
+
     def test_community_reference_model_can_be_chosen(self) -> None:
         dm = self.root / "models" / "diffusion_models"
         names = {"adaln_t_table": ("F32", [4, 8]), "audio_patch_proj.weight": ("F32", [8, 8]), "blocks.0.attn.out_proj.weight": ("I8", [8, 8])}

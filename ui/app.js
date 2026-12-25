@@ -743,7 +743,7 @@ async function refreshModels() {
   filterModels();
 }
 
-const FAMILY_LABELS = { "minimax-h3": "MiniMax H3", ltx: "LTX", wan: "Wan", "z-image": "Z-Image", sdxl: "SDXL", flux: "FLUX", hunyuan: "Hunyuan" };
+const FAMILY_LABELS = { "minimax-h3": "MiniMax H3", ltx: "LTX", wan: "Wan", "z-image": "Z-Image", sensenova: "SenseNova", sdxl: "SDXL", flux: "FLUX", hunyuan: "Hunyuan" };
 
 function renderUsableModels() {
   const row = (name, meta) => {
