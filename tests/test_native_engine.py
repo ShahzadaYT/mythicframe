@@ -7,10 +7,11 @@ import json
 from pathlib import Path
 import struct
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
-from engine.backends.base import GenerationResult
+from engine.backends.base import GenerationResult, GpuBusy
 from engine.config import EngineConfig
 from engine.pipeline import distilled_steps, resolve_model_stacks
 from engine.server import MythicStudio
@@ -250,17 +251,74 @@ class TestNativeEngine(unittest.TestCase):
         self.assertEqual(self.studio.retry_job(res["job"]["id"])["state"], "queued")
 
     @unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("diffusers"), "needs the GPU packages")
-    def test_render_is_refused_while_another_program_fills_the_gpu(self) -> None:
+    def test_render_is_refused_on_a_card_that_is_too_small(self) -> None:
         self._scan()
         cuda = self.studio.registry._by_name["torch_cuda"]
         ready = {"available": True, "reason": "mock", "recommended_profile": "16gb-rtx4080", "vendor": "nvidia", "gpu_name": "mock"}
-        with patch.object(cuda, "probe", return_value=ready), patch("engine.config._probe_nvidia_smi", return_value={"vram_free_mib": 3370, "vram_total_mib": 16376}):
+        with patch.object(cuda, "probe", return_value=ready), patch("engine.config._probe_nvidia_smi", return_value={"vram_free_mib": 3370, "vram_total_mib": 4096}):
             res = self.studio.quick_create("a car", task="t2v")
             self.studio._jobs.put(None)
             self.studio._worker.join(timeout=30)
         job = self.studio.db.get_job(res["job"]["id"])
         self.assertEqual(job["state"], "failed")
-        self.assertIn("Only 3.3 GB of GPU memory is free", job["error"])
+        self.assertIn("too small", job["error"])
+
+    def _busy_card(self, cuda, free: list[int], rendered: list[str]):
+        """A card another program fills: free holds what each look finds, the last value stays."""
+        def fake_generate(req, out_dir, progress_cb=None):
+            if free[0] < 5000:
+                raise GpuBusy(free[0], 5000)
+            rendered.append(req.job_id)
+            return GenerationResult("torch_cuda", self.root / "x.png", None, 1.0, 1, {})
+
+        def look():
+            return {"vram_free_mib": free.pop(0) if len(free) > 1 else free[0], "vram_total_mib": 16376}
+
+        for p in (patch.object(cuda, "probe", return_value={"available": True, "reason": "mock"}), patch.object(cuda, "generate", fake_generate),
+                  patch("engine.config._probe_nvidia_smi", look), patch("engine.server.GPU_WAIT_SECONDS", 0.02)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def _until(self, check) -> None:
+        end = time.time() + 10
+        while not check():
+            self.assertLess(time.time(), end, "timed out")
+            time.sleep(0.01)
+
+    def test_renders_wait_for_a_full_card_and_then_all_run_in_order(self) -> None:
+        self._scan()
+        rendered: list[str] = []
+        free = [3370]
+        self._busy_card(self.studio.registry._by_name["torch_cuda"], free, rendered)
+        jobs = [self.studio.quick_create("a car", task="t2v")["job"]["id"] for _ in range(3)]
+        get = self.studio.db.get_job
+        self._until(lambda: get(jobs[0])["admission"].get("status") == "waiting")
+        self.assertEqual([get(j)["state"] for j in jobs], ["queued"] * 3)
+        self.assertIn("3.3 GB of the graphics card is free", get(jobs[0])["admission"]["reasons"][0])
+        self.assertIn("3.3 GB", self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": jobs[0]})["waiting_for"])
+        self.assertIsNone(self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": jobs[1]})["waiting_for"])
+        self.studio.db.cancel_job(jobs[1])
+        free[:] = [9000]
+        self._until(lambda: get(jobs[2])["state"] == "done")
+        self.assertEqual((rendered, get(jobs[0])["state"], get(jobs[1])["state"]), ([jobs[0], jobs[2]], "done", "cancelled"))
+        self.assertNotEqual(get(jobs[0])["admission"].get("status"), "waiting")
+
+    def test_a_waiting_render_can_be_stopped_and_survives_closing(self) -> None:
+        self._scan()
+        rendered: list[str] = []
+        self._busy_card(self.studio.registry._by_name["torch_cuda"], [3370], rendered)
+        get = self.studio.db.get_job
+        first, second = (self.studio.quick_create("a car", task="t2v")["job"]["id"] for _ in range(2))
+        self._until(lambda: get(first)["admission"].get("status") == "waiting")
+        self.studio.db.cancel_job(first)
+        self._until(lambda: get(second)["admission"].get("status") == "waiting")
+        self.assertEqual(get(first)["state"], "cancelled")
+        self.studio._closing.set()
+        self.studio._jobs.put(None)
+        self.studio._worker.join(timeout=5)
+        self.assertFalse(self.studio._worker.is_alive())
+        self.assertEqual((get(second)["state"], rendered), ("queued", []))
+        self.assertIn(second, self.studio.db.recover_interrupted_jobs()["requeued_ids"])
 
     def test_ltx25_pairs_its_own_parts_and_older_ltx_files_stay_blocked(self) -> None:
         m, pre = self.root / "ltx", "model.diffusion_model."

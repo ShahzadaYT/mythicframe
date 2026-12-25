@@ -27,7 +27,7 @@ from engine.autopilot import (
     build_n8n_workflow_template,
     dispatch_publish,
 )
-from engine.backends.base import GenerationRequest
+from engine.backends.base import GenerationRequest, GpuBusy
 from engine.backends.registry import BackendRegistry
 from engine.chainer import (
     DEFAULT_CHUNK_FRAMES,
@@ -41,6 +41,7 @@ from engine.chainer import (
     run_swap_chain,
 )
 from engine.compiler import compile_comfy_workflow
+from engine import config as engine_config
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher, build_openapi_schema
@@ -158,6 +159,7 @@ def _release_vram() -> None:
 
 
 IDLE_RELEASE_SECONDS = 180
+GPU_WAIT_SECONDS = 4  # how often a waiting render looks at the card
 
 
 class MythicStudio:
@@ -178,6 +180,7 @@ class MythicStudio:
             handoff_url=self.config.llm_handoff_url,
         )
         self._jobs: queue.Queue[str | None] = queue.Queue()
+        self._closing = threading.Event()
         self._hw_cache: tuple[float, dict[str, Any]] | None = None
         self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
         # Only the first process on a data folder may recover jobs: a second one would fail the first one's render.
@@ -195,6 +198,7 @@ class MythicStudio:
 
     def close(self) -> None:
         self.autopilot.stop()
+        self._closing.set()
         self._jobs.put(None)
         self._worker.join(timeout=2)
         self.db.close()
@@ -1963,6 +1967,27 @@ class MythicStudio:
             if stopped_early:
                 _release_vram()  # the error kept half-built models alive until here
 
+    def _wait_for_gpu(self, job_id: str, needed_mib: int, admission: dict[str, Any]) -> None:
+        """Hold this render, and with it the queue, until other programs leave enough of the card.
+
+        The job is "queued" meanwhile: it can be cancelled, and it is picked up again after a restart.
+        ponytail: one queue, so cloud and FFmpeg jobs behind it wait too; give them their own if that ever hurts.
+        """
+        _release_vram()
+        state, good = "running", 0
+        while good < 2:  # two looks in a row, so a short gap between another program's own jobs is left alone
+            free = (engine_config._probe_nvidia_smi() or {}).get("vram_free_mib")
+            if free is None:  # no reading: let the render decide
+                free = needed_mib
+            good = good + 1 if free >= needed_mib else 0
+            if not self.db.move_job(job_id, state, "queued", {"allowed": False, "status": "waiting", "reasons": [GpuBusy.text(free, needed_mib)]}):
+                raise JobCancelled
+            state = "queued"
+            if self._closing.wait(GPU_WAIT_SECONDS):
+                raise JobCancelled  # stays queued for the next start
+        if not self.db.move_job(job_id, "queued", "running", admission):
+            raise JobCancelled
+
     def _execute_job(self, job_id: str) -> None:
         job = self.db.get_job(job_id)
         if not job or job["state"] == "cancelled":
@@ -2090,7 +2115,13 @@ class MythicStudio:
                     raise JobCancelled
                 self.db.update_job(job_id, progress=progress)
 
-            res = backend.generate(req, out_dir, progress_cb=report)
+            while True:
+                try:
+                    res = backend.generate(req, out_dir, progress_cb=report)
+                    break
+                except GpuBusy as busy:
+                    needed = busy.needed_mib
+                self._wait_for_gpu(job_id, needed, adm_dict)
             if self._is_cancelled(job_id):
                 raise JobCancelled
             provenance = dict(res.provenance)
@@ -2471,6 +2502,7 @@ class MythicStudio:
                 "take_id": job["take_id"],
                 "media_path": str(Path(take["media_path"]).resolve()) if take.get("media_path") else None,
                 "error": job["error"],
+                "waiting_for": job["admission"]["reasons"][0] if job["state"] == "queued" and job["admission"].get("status") == "waiting" else None,
             }
         if name == "cancel_job":
             job = self.db.cancel_job(str(args["job_id"]))

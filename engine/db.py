@@ -784,6 +784,15 @@ class StudioDB:
             self._conn.execute(f"UPDATE jobs SET {', '.join(fields)} WHERE id = ?", values)
         return self.get_job(job_id)
 
+    def move_job(self, job_id: str, old: str, new: str, admission: dict) -> bool:
+        """Change the state only if it is still the expected one, so a Stop pressed meanwhile is never undone."""
+        with self._lock, self._conn:
+            cur = self._conn.execute(
+                "UPDATE jobs SET state = ?, admission_json = ?, updated_at = ? WHERE id = ? AND state = ?",
+                (new, json.dumps(admission), _now(), job_id, old),
+            )
+        return cur.rowcount == 1
+
     def cancel_job(self, job_id: str) -> dict | None:
         with self._lock, self._conn:
             row = self._conn.execute("SELECT state FROM jobs WHERE id = ?", (job_id,)).fetchone()

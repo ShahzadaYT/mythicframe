@@ -1117,6 +1117,13 @@ async function refreshJobs() {
         errEl.textContent = String(j.error).slice(0, 140);
         leftSpan.appendChild(errEl);
       }
+      if (j.state === "queued" && j.admission?.status === "waiting") {
+        const why = document.createElement("div");
+        why.className = "muted tiny";
+        why.style.marginTop = "2px";
+        why.textContent = `Waiting: ${j.admission.reasons[0]}`;
+        leftSpan.appendChild(why);
+      }
       row.appendChild(leftSpan);
       if (j.state === "queued" || j.state === "running") {
         const cancel = document.createElement("button");
@@ -1182,7 +1189,7 @@ function watchJob(jobId, projectId, prefix, onDone) {
     busy = true;
     try {
       const j = await api(`/api/jobs/${jobId}`);
-      const label = j.state === "queued" ? "Waiting in the queue" : `Rendering ${Math.round(j.progress * 100)}%`;
+      const label = j.admission?.status === "waiting" ? `Waiting: ${j.admission.reasons[0]}` : j.state === "queued" ? "Waiting in the queue" : `Rendering ${Math.round(j.progress * 100)}%`;
       status.textContent = `${label} · ${fmtTime(Date.now() - started)}`;
       if (!["done", "failed", "cancelled"].includes(j.state)) return;
       clearInterval(poll);

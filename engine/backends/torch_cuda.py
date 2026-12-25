@@ -12,7 +12,7 @@ from pathlib import Path
 import time
 from typing import Callable
 
-from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult
+from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult, GpuBusy
 from engine.backends.ffmpeg_local import build_contact_sheet
 from engine.pipeline import compute_turbo_hd_plan, distilled_steps, run_blocker
 from engine.timeline import hires_upscale_media
@@ -23,12 +23,12 @@ MIN_FREE_MIB = 5000  # below this even streaming spills into shared memory, whic
 def _check_free_vram() -> None:
     from engine.config import _probe_nvidia_smi
 
-    free = (_probe_nvidia_smi() or {}).get("vram_free_mib")
+    card = _probe_nvidia_smi() or {}
+    free = card.get("vram_free_mib")
     if free is not None and free < MIN_FREE_MIB:
-        raise RuntimeError(
-            f"Only {free / 1024:.1f} GB of GPU memory is free and a render needs at least {MIN_FREE_MIB / 1024:.0f} GB. "
-            "Close other programs that use the GPU (video editors, games, other AI apps), then press Retry."
-        )
+        if card.get("vram_total_mib", MIN_FREE_MIB) < MIN_FREE_MIB:  # waiting would never help
+            raise RuntimeError(f"This graphics card is too small: a render needs {MIN_FREE_MIB / 1024:.0f} GB of free memory.")
+        raise GpuBusy(free, MIN_FREE_MIB)
 
 
 VRAM_PROFILES: dict[str, dict] = {

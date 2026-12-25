@@ -8,6 +8,18 @@ from pathlib import Path
 from typing import Callable
 
 
+class GpuBusy(RuntimeError):
+    """Another program fills the graphics card right now. The render has not started and can be tried again."""
+
+    def __init__(self, free_mib: int, needed_mib: int):
+        self.needed_mib = needed_mib
+        super().__init__(self.text(free_mib, needed_mib))
+
+    @staticmethod
+    def text(free_mib: int, needed_mib: int) -> str:
+        return f"{free_mib / 1024:.1f} GB of the graphics card is free, {needed_mib / 1024:.0f} GB needed. Starts by itself when other programs let go."
+
+
 @dataclass(frozen=True)
 class GenerationRequest:
     """Typed generation input passed to any backend."""
