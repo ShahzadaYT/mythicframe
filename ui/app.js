@@ -577,11 +577,12 @@ function createLoraPicker(boxId, selectId, kind, onChange = () => {}) {
     render,
     refs,
     value: () => (picked === null ? undefined : picked),
+    set,
     // Steps set by the model (LTX 2.5) or a speed-up LoRA, whatever the slider says; null when the slider decides.
     fixedSteps: (wanted) => {
       if (modelChoices.find((c) => c.model_id === modelId())?.architecture === "ltx") return 8;
       const fits = loraChoices[modelId()] || [];
-      const max = refs().map((r) => fits.find((l) => l.path === splitLora(r)[0])?.steps).find(Boolean);
+      const max = refs().map((r) => (Number(splitLora(r)[1]) < 0.9 ? null : fits.find((l) => l.path === splitLora(r)[0])?.steps)).find(Boolean);
       return max ? Math.min(max, wanted) : null;
     },
   };
@@ -773,6 +774,45 @@ async function refreshStarterModels() {
   }
 }
 
+let savedRecipes = [];
+
+// A preset sets the whole panel, so what is on screen is what gets rendered.
+function applyRecipe(r) {
+  const c = r.recipe || {};
+  const photo = c.task === "t2i";
+  const set = (id, value) => {
+    const el = document.getElementById(id);
+    if (!el || value === undefined || value === null || value === "") return;
+    el.value = value;
+    el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+  };
+  const at = photo ? "photo" : "video";
+  if (!photo) {
+    document.querySelector(`#video-mode-pills [data-mode="${c.task}"]`)?.click();
+    const want = (c.frames || 49) / (c.fps || 24);
+    const pills = [...document.querySelectorAll("#duration-pills .seg")];
+    pills.sort((a, b) => Math.abs(a.dataset.duration - want) - Math.abs(b.dataset.duration - want))[0]?.click();
+  }
+  // Only Quality renders large videos at their real size; it also resets the steps, so it goes first.
+  if (!photo) document.querySelector(`#accel-pills [data-accel="${Math.max(c.width, c.height) > 720 ? "quality" : "balanced"}"]`)?.click();
+  if (c.model_id) set(`${at}-model`, c.model_id);
+  if (c.lora_paths) (photo ? photoLoras : videoLoras).set(c.lora_paths);
+  set(`${at}-resolution`, "custom");
+  set(`${at}-width`, c.width);
+  set(`${at}-height`, c.height);
+  set(`${at}-steps`, c.steps);
+  const prompt = document.getElementById(photo ? "photo-prompt-input" : "quick-prompt-input");
+  if (!prompt.value.trim() && c.prompt) set(prompt.id, c.prompt);
+  updateAdvSummaries();
+  showToast(`Preset set: ${r.name}`, "ok");
+}
+for (const id of ["quick-recipe", "photo-recipe"]) {
+  document.getElementById(id)?.addEventListener("change", (e) => {
+    const r = savedRecipes.find((x) => x.id === e.target.value);
+    if (r) applyRecipe(r);
+  });
+}
+
 async function refreshRecipes() {
   const { recipes } = await api("/api/recipes");
   const listEl = document.getElementById("recipes-list");
@@ -796,10 +836,11 @@ async function refreshRecipes() {
       listEl.appendChild(row);
     }
   }
+  savedRecipes = recipes;
   const sel = document.getElementById("quick-recipe");
   const prev = sel.value;
   const optsHtml =
-    `<option value="">Default Engine</option>` +
+    `<option value="">No preset</option>` +
     recipes.map((r) => `<option value="${r.id}">${esc(r.name)}</option>`).join("");
   sel.innerHTML = optsHtml;
   if (recipes.some((r) => r.id === prev)) sel.value = prev;
@@ -811,8 +852,10 @@ async function refreshRecipes() {
   }
 }
 
+let lastCompiledName = "";
 function showCompiledRecipe(recipe, label = "Compiled workflow") {
   lastCompiledRecipe = recipe;
+  lastCompiledName = label.replace(/\.json$/i, "");
   document.getElementById("compiled-card").classList.remove("hidden");
   const chips = document.getElementById("recipe-chips");
   chips.innerHTML = [
@@ -820,13 +863,14 @@ function showCompiledRecipe(recipe, label = "Compiled workflow") {
     `<span class="stat-chip">Size: <strong>${recipe.width}×${recipe.height}</strong></span>`,
     `<span class="stat-chip">Steps: <strong>${recipe.steps}</strong></span>`,
     `<span class="stat-chip">Model: <strong>${recipe.model || "auto"}</strong></span>`,
-    `<span class="stat-chip">Native: <strong class="${recipe.native_compatible ? "status-done" : "status-failed"}">${recipe.native_compatible}</strong></span>`,
+    `<span class="stat-chip">LoRAs: <strong>${(recipe.loras || []).length}</strong></span>`,
+    `<span class="stat-chip"><strong class="${recipe.model_id && !(recipe.problems || []).length ? "status-done" : "status-failed"}">${recipe.model_id && !(recipe.problems || []).length ? "Ready to use" : "Something is missing"}</strong></span>`,
   ].join("");
   showBox(
     "drop-result",
     `${label} -> ${recipe.task} (${recipe.width}x${recipe.height}, ${recipe.steps} steps)\nModel: ${
       recipe.model || "auto"
-    }\nNative: ${recipe.native_compatible}\nWarnings: ${recipe.warnings.join("; ") || "none"}`
+    }\n${[...(recipe.problems || []), ...recipe.warnings].join("\n") || "Everything this workflow needs is here."}`
   );
 }
 
@@ -1506,7 +1550,7 @@ document.getElementById("sample-workflow-btn").onclick = async () => {
 
 document.getElementById("save-compiled-recipe-btn").onclick = async () => {
   if (!lastCompiledRecipe) return;
-  const label = `${lastCompiledRecipe.task.toUpperCase()} ${lastCompiledRecipe.width}x${lastCompiledRecipe.height}`;
+  const label = lastCompiledName || `${lastCompiledRecipe.task.toUpperCase()} ${lastCompiledRecipe.width}x${lastCompiledRecipe.height}`;
   await api("/api/recipes", {
     method: "POST",
     body: JSON.stringify({ name: label, recipe: lastCompiledRecipe, source: "compiled" }),

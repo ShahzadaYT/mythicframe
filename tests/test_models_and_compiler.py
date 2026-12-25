@@ -143,5 +143,41 @@ class TestModelsAndCompiler(unittest.TestCase):
         self.assertEqual(r2.unsupported_nodes, ["MyExoticCustomNode"])
 
 
+class TestSavedWorkflowFiles(unittest.TestCase):
+    """Normal saved ComfyUI files: values are matched to names, muted nodes and strength 0 LoRAs do not count."""
+
+    def _node(self, kind, values, names=(), mode=0):
+        return {"type": kind, "mode": mode, "widgets_values": values, "inputs": [{"name": n, "widget": {"name": n}} for n in names]}
+
+    def test_settings_come_from_active_nodes_and_subgraphs(self) -> None:
+        inner = [
+            self._node("UNETLoader", ["video\\\\h3.safetensors", "default"]),
+            self._node("MiniMaxH3ImageToVideo", ["A long enough prompt here", 640, 1152, 124, 1], ["prompt", "width", "height", "length", "batch_size"]),
+        ]
+        wf = {
+            "nodes": [
+                {"type": "sub-1", "mode": 0}, {"type": "sub-2", "mode": 4}, self._node("LoadImage", ["a.png", "image"]),
+                self._node("KSampler", [5101, "randomize", 8, 1, "euler", "simple", 1]),
+                self._node("LoraLoaderModelOnly", ["turbo_8step.safetensors", 0.75]), self._node("LoraLoaderModelOnly", ["off.safetensors", 0]),
+                self._node("LoraLoaderModelOnly", ["muted.safetensors", 1], mode=2), self._node("RIFE VFI", [2]), self._node("CreateVideo", [24]),
+            ],
+            "definitions": {"subgraphs": [{"id": "sub-1", "nodes": inner}, {"id": "sub-2", "nodes": [self._node("UNETLoader", ["other.safetensors"])]}]},
+        }
+        r = compile_comfy_workflow(wf)
+        self.assertEqual((r.task, r.width, r.height, r.frames, r.steps, r.seed, r.prompt), ("i2v", 640, 1152, 124, 8, 5101, "A long enough prompt here"))
+        self.assertEqual(r.loras, [{"name": "turbo_8step.safetensors", "strength": 0.75}])
+        self.assertTrue(r.model.endswith("h3.safetensors"))
+        self.assertIn("extra in-between frames", r.warnings[0])
+        with self.assertRaisesRegex(ValueError, "No model loader"):
+            compile_comfy_workflow({"nodes": [self._node("Note", ["hello"])]})
+
+    def test_blended_speed_lora_leaves_the_steps_alone(self) -> None:
+        from engine.pipeline import distilled_steps
+
+        self.assertEqual(distilled_steps(["C:/a_4step.safetensors"]), 4)
+        self.assertEqual(distilled_steps(["C:/a_4step.safetensors@1"]), 4)
+        self.assertIsNone(distilled_steps(["C:/a_4step.safetensors@0.75"]))
+
+
 if __name__ == "__main__":
     unittest.main()

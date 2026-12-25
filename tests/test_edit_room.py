@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -113,6 +114,44 @@ class TestEditingRoom(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
                 studio.close()
+
+
+    def test_rtx_upscale_sizes_and_fallback(self) -> None:
+        from unittest import mock
+
+        from engine.backends import rtx_upscale
+        from engine.timeline import hires_upscale_media, rtx_upscale_clip
+
+        self.assertEqual(rtx_upscale._cover(1280, 704, 1920, 1080), (1964, 1080))
+        self.assertEqual(rtx_upscale._cover(704, 384, 1280, 704), (1290, 704))
+        with self.assertRaisesRegex(ValueError, "up to 4x"):
+            rtx_upscale._cover(640, 352, 3840, 2160)
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = Path(tmp) / "a.mp4", Path(tmp) / "b.mp4"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x180:r=24", "-f", "lavfi", "-i", "sine", "-frames:v", "12", "-t", "0.5",
+                 "-pix_fmt", "yuv420p", str(src)], check=True)
+
+            def probe(path: Path) -> list[str]:
+                return subprocess.run(
+                    ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,nb_frames", "-of", "csv=p=0", str(path)],
+                    capture_output=True, text=True, check=True).stdout.split()
+
+            with mock.patch.object(rtx_upscale, "available", lambda: False):
+                hires_upscale_media(src, out, 640, 360)  # the plain resize
+                self.assertEqual(probe(out)[0], "video,640,360,12")
+                with self.assertRaisesRegex(RuntimeError, "setup.ps1"):
+                    rtx_upscale_clip(src, out, 1080)
+            if rtx_upscale.available():
+                near = Path(tmp) / "near.mp4"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=384x704:r=24", "-frames:v", "3", "-pix_fmt", "yuv420p", str(near)], check=True)
+                rtx_upscale_clip(near, out, 1080)
+                self.assertEqual(probe(out)[0], "video,1080,1980,3")  # not near 9:16, so the shape stays
+                rtx_upscale_clip(src, out, 720)
+                self.assertEqual(probe(out)[0], "video,1280,720,12")
+                self.assertTrue(probe(out)[1].startswith("audio"))
+                with self.assertRaisesRegex(ValueError, "nothing to enlarge"):
+                    rtx_upscale_clip(out, src, 720)
 
 
 if __name__ == "__main__":

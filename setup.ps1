@@ -82,6 +82,10 @@ if ($resolvedMode -eq "nvidia" -or $resolvedMode -eq "amd") {
             & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]" comfy-kitchen==0.2.44
         }
 
+        # Optional: NVIDIA RTX Video Super Resolution (about 540 MB, NVIDIA's own licence). Without it, clips are enlarged by FFmpeg.
+        if ($hasUv) { & uv pip install --python $venvPy nvidia-vfx==0.2.0.0 } else { & $venvPy -m pip install nvidia-vfx==0.2.0.0 }
+        if ($LASTEXITCODE -ne 0) { Write-Host "[skip] RTX upscaling could not be installed; basic resizing is used instead." -ForegroundColor Yellow }
+
         # cache-dit is not used, and installing it from PyPI can replace the CUDA build of PyTorch with a
         # CPU-only one. Remove it from installs made by v2.6.3 and earlier.
         if (Test-Path -Path (Join-Path $venvDir "Lib\site-packages\cache_dit-*.dist-info")) {

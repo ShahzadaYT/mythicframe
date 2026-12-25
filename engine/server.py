@@ -99,7 +99,9 @@ from engine.templates import get_template, list_templates
 from engine.timeline import (
     EDIT_OPERATIONS,
     generate_poster_webp,
+    RTX_OPERATIONS,
     process_edit_room_chain,
+    rtx_upscale_clip,
     process_edit_room_clip,
     render_project_cut,
     score_reference_consistency,
@@ -804,7 +806,21 @@ class MythicStudio:
             src = safe_resolve_path(self.config.media_dir, ref[len("/media/"):])
         else:
             src = Path(self._clean_path_str(ref))
-        op_list = [str(x).strip() for x in (operations or []) if str(x).strip()]
+        op_list = [str(x).strip() for x in (operations or [operation or ""]) if str(x).strip()]
+        rtx = [x for x in op_list if x in RTX_OPERATIONS]
+        enlarged: Path | None = None
+        if rtx:
+            t0 = time.perf_counter()
+            enlarged = rtx_upscale_clip(src, self.config.media_dir / "edits" / f"edit_{int(time.time() * 1000)}_{rtx[-1]}.mp4", RTX_OPERATIONS[rtx[-1]])
+            op_list = [x for x in op_list if x not in RTX_OPERATIONS and x != "upscale"]
+            if not op_list:
+                return {
+                    "operation": rtx[-1], "label": EDIT_OPERATIONS[rtx[-1]]["label"], "input_path": str(src), "output_path": str(enlarged),
+                    "output_url": self._media_url(str(enlarged)), "render_ms": int((time.perf_counter() - t0) * 1000), "bytes": enlarged.stat().st_size,
+                }
+            src, operations = enlarged, op_list
+        elif not operations:
+            op_list = []
         if op_list:
             out_name = f"edit_{int(time.time() * 1000)}_chain_{len(op_list)}.mp4"
             out_path = self.config.media_dir / "edits" / out_name
@@ -814,6 +830,8 @@ class MythicStudio:
             out_name = f"edit_{int(time.time() * 1000)}_{op}.mp4"
             out_path = self.config.media_dir / "edits" / out_name
             res = process_edit_room_clip(src, out_path, op)
+        if enlarged is not None:
+            enlarged.unlink(missing_ok=True)  # only a step on the way to the finished clip
         res["output_url"] = self._media_url(str(out_path))
         return res
 
@@ -887,6 +905,28 @@ class MythicStudio:
         if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp") or not path.is_file():
             raise ValueError(f"Start image not found or not an image: {Path(ref).name}")
         return str(path)
+
+    def import_workflow(self, workflow: dict) -> dict[str, Any]:
+        """Read a ComfyUI workflow and match its model and LoRAs with the installed files, by file name."""
+        recipe = compile_comfy_workflow(workflow).to_dict()
+        name = lambda p: re.split(r"[\\\\/]", str(p or ""))[-1].lower()  # noqa: E731
+        records = {name(m["path"]): m for m in self.db.list_models()}
+        problems = []
+        model = records.get(name(recipe["model"]))
+        choice = next((c for c in self.model_choices() if model and c["model_id"] == model["id"]), None)
+        if model is None:
+            problems.append(f"Model not found on this PC: {name(recipe['model']) or 'none named'}")
+        elif choice is None or choice["blocker"]:
+            problems.append(f"{model['name']} cannot run here: {choice['blocker'] if choice else 'it is not a video or photo model'}")
+        paths = []
+        for lora in recipe["loras"]:
+            found = records.get(name(lora["name"]))
+            reason = "not found on this PC" if found is None else lora_blocker(found["path"], model["path"]) if model else None
+            if reason:
+                problems.append(f"LoRA {name(lora['name'])}: {reason}")
+            else:
+                paths.append(f"{found['path']}@{lora['strength']:g}")
+        return {**recipe, "model_id": model["id"] if choice and not choice["blocker"] else None, "lora_paths": paths, "problems": problems}
 
     def quick_create_batch(self, prompt: str, *, count: int = 4, **kwargs: Any) -> dict[str, Any]:
         n = max(2, min(4, int(count)))
@@ -1605,7 +1645,9 @@ class MythicStudio:
             if rcp:
                 rdata = rcp["recipe"]
                 if not chosen_model:
-                    chosen_model = rdata.get("model")
+                    chosen_model = rdata.get("model_id") or rdata.get("model")
+                if lora_paths is None and rdata.get("model_id") and chosen_model == rdata["model_id"]:
+                    lora_paths = rdata.get("lora_paths")
                 if resolution == "360p" and not (width and height) and aspect == "16:9" and rdata.get("width") and rdata.get("height"):
                     dims = (int(rdata["width"]), int(rdata["height"]))
         if lora_paths is not None:
@@ -2123,6 +2165,7 @@ class MythicStudio:
             "seed": args.get("seed"),
             "start_image": args.get("start_image") or None,
             "lora_paths": args.get("lora_paths"),
+            "recipe_id": args.get("recipe_id") or None,
         }
 
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
@@ -2249,7 +2292,7 @@ class MythicStudio:
             if action == "export_drama":
                 return self.dispatch_tool("export_drama_episode", args)
             if action == "edit_clip":
-                return self.run_edit_room_operation(str(args["input_path"]), str(args.get("operation", "upscale_1080p")))
+                return self.run_edit_room_operation(str(args["input_path"]), str(args.get("operation", "rtx_1080p")))
             if action == "edit_chain":
                 if not args.get("operations"):
                     raise ValueError("edit_chain needs operations")
@@ -2291,7 +2334,7 @@ class MythicStudio:
         if name == "import_model":
             return self.import_model_path(str(args["path"]))
         if name == "compile_workflow":
-            return compile_comfy_workflow(args["workflow"]).to_dict()
+            return self.import_workflow(args["workflow"])
         if name == "list_templates":
             return [{"id": t["id"], "name": t["name"], "shots": len(t["shots"])} for t in list_templates()]
         if name == "apply_template":
@@ -3573,8 +3616,7 @@ def create_http_server(
                     return
 
                 if p == "/api/workflows/compile":
-                    recipe = compile_comfy_workflow(body.get("workflow", body))
-                    self._send_json(200, recipe.to_dict())
+                    self._send_json(200, studio.import_workflow(body.get("workflow", body)))
                     return
 
                 if p == "/api/projects":

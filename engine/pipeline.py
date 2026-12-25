@@ -356,6 +356,11 @@ def with_loras(stack: ResolvedStack, lora_paths: list[str]) -> ResolvedStack:
 def distilled_steps(lora_paths: list[str] | None) -> int | None:
     """Step count a speed-up LoRA was made for ("...turbo_4step..."), or None for ordinary LoRAs."""
     for ref in lora_paths or []:
+        path, _, strength = ref.rpartition("@")
+        if path and re.fullmatch(r"\d*\.?\d+", strength):
+            if float(strength) < 0.9:  # only blended in: the user's own step count applies
+                continue
+            ref = path
         name = Path(ref).stem.lower()
         found = re.search(r"(?<!\d)([1-9])[ _-]?steps?(?![ _-]?\d)", name)
         if found:

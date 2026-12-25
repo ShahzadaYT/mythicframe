@@ -42,6 +42,7 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},
+                "recipe_id": {"type": "string", "description": "A saved preset: sets model and LoRAs unless given here"},
             },
             "required": ["prompt"],
         },
@@ -139,7 +140,7 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 "script": {"type": "string"},
                 "title": {"type": "string"},
                 "input_path": {"type": "string"},
-                "operation": {"type": "string"},
+                "operation": {"type": "string", "description": "rtx_1080p or rtx_4k (sharp NVIDIA upscaling), upscale, fps_boost, or a look such as color_cinematic"},
                 "operations": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["action"],
@@ -247,7 +248,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "compile_workflow",
-        "description": "Compile a ComfyUI API-format JSON workflow into a MythicRecipe.",
+        "description": "Read a ComfyUI workflow (saved file or API export) and match its model and LoRAs with the installed files.",
         "inputSchema": {
             "type": "object",
             "properties": {"workflow": {"type": "object"}},
@@ -463,6 +464,7 @@ TOOLS: list[dict[str, Any]] = [
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},
+                "recipe_id": {"type": "string", "description": "A saved preset: sets model and LoRAs unless given here"},
             },
             "required": ["prompt"],
         },

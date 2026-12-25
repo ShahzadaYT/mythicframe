@@ -8,7 +8,12 @@ import subprocess
 import time
 from xml.sax.saxutils import escape
 
+# Short side in pixels; these run before the FFmpeg looks in a chain.
+RTX_OPERATIONS = {"rtx_1080p": 1080, "rtx_4k": 2160}
+
 EDIT_OPERATIONS: dict[str, dict[str, str]] = {
+    "rtx_1080p": {"label": "RTX Upscale · 1080p"},
+    "rtx_4k": {"label": "RTX Upscale · 4K"},
     "upscale": {
         "label": "2× Upscale",
         "vf": "scale='min(3840,iw*2)':'min(2160,ih*2)':flags=lanczos,unsharp=5:5:0.8:3:3:0.4",
@@ -255,6 +260,29 @@ def render_project_cut(
     }
 
 
+def rtx_upscale_clip(src: Path, out: Path, short_side: int) -> Path:
+    """Enlarge a clip with RTX Video Super Resolution so its short side has the given size. Nearly 16:9 becomes exactly 16:9."""
+    from engine.backends import rtx_upscale
+
+    if not src.is_file():
+        raise FileNotFoundError(f"Source clip not found: {src}")
+    if not rtx_upscale.available():
+        raise RuntimeError("RTX upscaling needs an NVIDIA RTX card and NVIDIA's library. Close MythicFrame and run setup.ps1 to add it.")
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", str(src)],
+        capture_output=True, text=True, check=True, timeout=30,
+    ).stdout.strip().split(",")
+    w, h = int(probe[0]), int(probe[1])
+    if min(w, h) >= short_side:
+        raise ValueError(f"This clip is already {w}x{h}, so there is nothing to enlarge")
+    ratio = max(w, h) / min(w, h)
+    if abs(ratio * 9 / 16 - 1) < 0.03:  # models make 1280x704; players and YouTube expect exactly 16:9
+        ratio = 16 / 9
+    long_side = round(short_side * ratio / 2) * 2
+    out.parent.mkdir(parents=True, exist_ok=True)
+    return rtx_upscale.upscale(src, out, *((long_side, short_side) if w >= h else (short_side, long_side)))
+
+
 def process_edit_room_clip(
     input_path: Path,
     output_path: Path,
@@ -419,6 +447,14 @@ def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> P
             if r_esr.returncode == 0 and neural_tmp.is_file():
                 work_src = neural_tmp
         except (OSError, subprocess.SubprocessError):
+            pass
+
+    from engine.backends import rtx_upscale
+
+    if neural_tmp is None and rtx_upscale.available():
+        try:
+            return rtx_upscale.upscale(src, dst, tw, th)
+        except Exception:  # more than 4x, or the card is busy: the plain resize below always works
             pass
 
     ff = shutil.which("ffmpeg")
