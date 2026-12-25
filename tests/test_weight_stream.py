@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 try:
     import torch
@@ -67,6 +68,34 @@ class TestWeightStream(unittest.TestCase):
         data.zero_()
         self.assertEqual((copy.numel(), int(copy[8]), int(copy[39_992 - 8 + 1])), (39_999, 1, 4998 >> 8))
         self.assertEqual(ws._ordinary_copy(data[:0]).numel(), 0)
+
+    def test_kept_blocks_make_room_when_memory_is_short(self) -> None:
+        free = {"bytes": 1 * 2**30}
+        cache = ws._RamCache()
+        cache.blocks = {("f", i): torch.zeros(4) for i in range(8)}
+
+        def available() -> int:  # every dropped block gives half a GB back
+            return free["bytes"] + (8 - len(cache.blocks)) * 2**29
+
+        with mock.patch.object(ws, "_available_ram", available):
+            cache.make_room(3 * 2**30)
+            self.assertEqual(len(cache.blocks), 4)
+            free["bytes"] = -(2**40)
+            cache.make_room(3 * 2**30)  # more than there is: gives all it has and stops
+        self.assertEqual(cache.blocks, {})
+
+    @unittest.skipUnless(torch and torch.cuda.is_available(), "needs an NVIDIA card")
+    def test_blocks_are_not_kept_when_memory_runs_out_during_a_render(self) -> None:
+        self.addCleanup(ws.RAM.release)
+        f = ws.WeightFile(self.path)
+        feed = ws.BlockStream(f, [f"b.{i}." for i in range(6)], repeat=True)
+        with mock.patch.object(ws, "_available_ram", lambda: ws._RAM_FLOOR // 2):
+            for i in [*range(6), 0]:
+                feed.load(i)
+                self.assertTrue(torch.equal(f.read(f"b.{i}.weight").cpu(), self.tensors[f"b.{i}.weight"]))
+                feed.done()
+            f.close()
+        self.assertEqual(ws.RAM.blocks, {})
 
     @unittest.skipUnless(torch and torch.cuda.is_available(), "needs an NVIDIA card")
     def test_failed_render_gives_its_memory_back(self) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -232,7 +233,7 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
         plan = compute_turbo_hd_plan(1920, 1080, "t2v", "ltx", "turbo", hires_fix=True)
         self.assertTrue(plan["upscale_needed"])
         self.assertLess(plan["gen_width"], 1920)
-        self.assertEqual(plan["target_width"], 1920)
+        self.assertEqual((plan["target_width"], plan["target_height"]), (1920, 1080))
 
         cache = PromptEmbedCache(max_entries=2)
         k1 = cache.make_key("s1", "hello")
@@ -497,6 +498,9 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
             self.assertEqual(p_code, 202)
             self.assertEqual(p_res["locked_seed"], 77)
             self.assertEqual(p_res["resolution"], "1080p")
+            # The faster profiles would only enlarge the draft's own pixels.
+            self.assertEqual(p_res["accel_profile"], "quality")
+            self.assertEqual((p_res["shot"]["width"], p_res["shot"]["height"]), (1920, 1080))
 
             q_code, _, q_res = _http_json(
                 f"{self.base}/api/takes/{take['id']}/qc-score",
@@ -506,6 +510,24 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
             self.assertEqual(q_code, 200)
             self.assertGreaterEqual(q_res["score"], 90)
             self.assertEqual(q_res["verdict"], "pass")
+
+    def test_a_burst_of_requests_is_not_refused(self) -> None:
+        studio = MythicStudio(EngineConfig(data_dir=self.data_dir / "burst"))
+        server = create_http_server(studio, port=0)  # nobody accepts yet, so every connection has to wait in line
+        conns = []
+        try:
+            for _ in range(30):
+                conns.append(socket.create_connection(server.server_address, timeout=2))
+        finally:
+            for c in conns:
+                c.close()
+            server.server_close()
+            studio.close()
+
+    def test_adding_to_a_missing_project_is_not_a_server_error(self) -> None:
+        for action, payload in (("bible", {"kind": "character", "name": "x"}), ("shots", {"prompt": "x"})):
+            code, _, _ = _http_json(f"{self.base}/api/projects/nope/{action}", method="POST", payload=payload)
+            self.assertEqual(code, 404)
 
     def test_v260_zero_llm_director_blueprints_and_mcp(self) -> None:
         code, _, meta = _http_json(f"{self.base}/api/director/blueprints")

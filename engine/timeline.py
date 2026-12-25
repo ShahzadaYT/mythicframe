@@ -11,6 +11,9 @@ from xml.sax.saxutils import escape
 # Short side in pixels; these run before the FFmpeg looks in a chain.
 RTX_OPERATIONS = {"rtx_1080p": 1080, "rtx_4k": 2160}
 
+# A mild film curve. FFmpeg's "vintage" preset, used before, turned dark scenes purple.
+_CINEMATIC = "eq=saturation=1.06,curves=all='0/0 0.25/0.22 0.75/0.79 1/1',colorbalance=rs=-0.02:bs=0.02:rh=0.04:bh=-0.04"
+
 EDIT_OPERATIONS: dict[str, dict[str, str]] = {
     "rtx_1080p": {"label": "RTX Upscale · 1080p"},
     "rtx_4k": {"label": "RTX Upscale · 4K"},
@@ -36,7 +39,7 @@ EDIT_OPERATIONS: dict[str, dict[str, str]] = {
     },
     "color_cinematic": {
         "label": "Color · Cinematic",
-        "vf": "eq=contrast=1.10:saturation=1.12,curves=vintage",
+        "vf": _CINEMATIC,
     },
     "color_warm": {
         "label": "Color · Warm",
@@ -51,7 +54,7 @@ EDIT_OPERATIONS: dict[str, dict[str, str]] = {
 
 LOOK_FILTERS: dict[str, str] = {
     "none": "",
-    "cinematic": "eq=contrast=1.08:saturation=1.12,curves=vintage",
+    "cinematic": _CINEMATIC,
     "noir": "hue=s=0,eq=contrast=1.25",
     "vivid": "eq=saturation=1.30:contrast=1.05",
     "warm_film": "colorbalance=rs=0.08:gs=0.02:bs=-0.06,eq=contrast=1.06",
@@ -464,7 +467,7 @@ def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> P
             return dst
         raise RuntimeError("ffmpeg not found on PATH for hi-res upscale")
 
-    vf = f"scale={tw}:{th}:flags=lanczos+accurate_rnd+full_chroma_int,unsharp=5:5:0.75:5:5:0.0"
+    vf = f"scale={tw}:{th}:force_original_aspect_ratio=increase:force_divisible_by=2:flags=lanczos+accurate_rnd+full_chroma_int,crop={tw}:{th},unsharp=5:5:0.75:5:5:0.0"
     cmd = [ff, "-y", "-hide_banner", "-loglevel", "error", "-i", str(work_src), "-vf", vf]
     if is_image:
         cmd.extend(["-frames:v", "1", str(dst)])

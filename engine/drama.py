@@ -106,7 +106,8 @@ def plan_drama_beats(
             subj = f"{speaker}" + (f" ({traits})" if traits else "")
             prompt_parts.append(f"Subject: {subj}, {emotion} expression")
         if dialogue:
-            prompt_parts.append(f"Beat action matching line: {dialogue}")
+            line = dialogue.replace('"', "'")
+            prompt_parts.append(f'{speaker} says "{line}"' if speaker else dialogue)
         prompt_parts.append("Vertical mobile framing, keep face in upper-middle safe zone, single speaker only")
 
         beats.append(

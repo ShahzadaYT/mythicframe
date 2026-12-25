@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from engine.prompt_compiler import compile_model_prompt
+from engine.prompt_compiler import _infer_family, compile_model_prompt
 
 BEAT_ROLES: list[str] = [
     "HOOK",
@@ -310,6 +310,7 @@ def compile_beat_cards(
 ) -> list[dict[str, Any]]:
     """Compile editable Beat Cards into model-optimal prompts using prompt_compiler."""
     out: list[dict[str, Any]] = []
+    family = _infer_family(model, "t2v")
     for idx, b in enumerate(beats):
         action = str(b.get("action") or b.get("title") or "Cinematic beat").strip()
         lens = str(b.get("lens") or "35mm cinema").strip()
@@ -319,7 +320,11 @@ def compile_beat_cards(
         dialogue = str(b.get("dialogue") or "").strip()
         dur = max(1.0, min(15.0, float(b.get("duration_sec") or 3.0)))
 
-        prose_parts = [action]
+        # "Maya: line" names the speaker: the line must be spoken by that person, without the name being read out.
+        spoken = re.match(r"([^:\"]{1,40}):\s*(.+)$", dialogue, re.S)
+        prose_parts = [action.rstrip(". ")]
+        if spoken and family != "wan":  # Wan makes silent video
+            prose_parts.append(f'{spoken[1].strip()} says "{spoken[2].strip().replace(chr(34), chr(39))}"')
         if cast.strip():
             prose_parts.append(f"Cast: {cast.strip()}")
         if location.strip():
@@ -331,7 +336,7 @@ def compile_beat_cards(
             model=model,
             task="t2v",
             duration_sec=dur,
-            dialogue=dialogue,
+            dialogue="" if spoken else dialogue,
             camera=camera,
             lighting=lighting,
             style=style,

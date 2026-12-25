@@ -305,9 +305,7 @@ class MythicStudio:
                     auto_refs[nm] = desc
         except Exception:
             pass
-        # Pickers send a model id (or auto); the prompt style depends on its family.
-        wanted = self._auto_model(task) if model.strip().lower() in ("", "auto") else model
-        model = next((c["architecture"] for c in self.model_choices() if c["model_id"] == wanted), model)
+        model = self._model_family(model, task)
         expanded = None
         if use_local_llm and story.strip():
             kwargs: dict[str, Any] = {"family": _infer_family(model, task)}
@@ -745,7 +743,7 @@ class MythicStudio:
             raise KeyError(f"No matching local model stack for: {model_ref}")
         transition = self.pipeline.prepare_transition(stack)
         snap = self._build_pairing_snapshot(stack.to_dict())
-        self.db.set_setting("last_working_pairing", snap)
+        self._remember_pairing("last_working_pairing", snap)
         return {
             "transition": transition,
             "stack": stack.to_dict(),
@@ -887,16 +885,27 @@ class MythicStudio:
                 raise ValueError(f"LoRA {Path(path).name} cannot be used with {stack.name}: {reason}")
         return stack.model_id, refs
 
+    def _model_family(self, model: str, task: str = "t2v") -> str:
+        """Pickers send a model id (or auto); the prompt style depends on its family."""
+        wanted = self._auto_model(task) if model.strip().lower() in ("", "auto") else model
+        return next((c["architecture"] for c in self.model_choices() if c["model_id"] == wanted), model)
+
+    def _remember_pairing(self, slot: str, snapshot: dict[str, Any]) -> None:
+        """Also kept per kind, so rendering a video does not make Auto forget which photo model you use."""
+        self.db.set_setting(slot, snapshot)
+        self.db.set_setting(f"{slot}_{snapshot['kind']}", snapshot)
+
     def _auto_model(self, task: str) -> str | None:
         """Best installed model for Auto: the default, then the last one that worked, then any that can run."""
         kind = "photo" if task == "t2i" else "video"
         ready = [c for c in self.model_choices() if c["kind"] == kind and c["blocker"] is None]
-        for setting in ("default_pairing", "last_working_pairing"):
+        for setting in (f"default_pairing_{kind}", "default_pairing", f"last_working_pairing_{kind}", "last_working_pairing"):
             wanted = (self.db.get_setting(setting) or {}).get("model_id")
             if any(c["model_id"] == wanted for c in ready):
                 return wanted
-        # SenseNova is new here: it is picked by hand until the user makes it the default.
-        return next((c["model_id"] for c in sorted(ready, key=lambda c: c["architecture"] == "sensenova")), None)
+        # SenseNova is picked by hand until the user makes it the default; the older SDXL files follow prompts least.
+        rank = {"z-image": 0, "sdxl": 2, "sensenova": 3}
+        return next((c["model_id"] for c in sorted(ready, key=lambda c: rank.get(c["architecture"], 1))), None)
 
     def _resolve_start_image(self, ref: str) -> str:
         """Accept a /media/... URL from the UI or an absolute image path from an agent."""
@@ -1047,7 +1056,7 @@ class MythicStudio:
             resolved = resolve_model_stacks(self.db.list_models(), self.db.list_model_overrides())
             matched = next((s for s in resolved["stacks"] if s.get("model_id") == model_id), None)
             if matched:
-                self.db.set_setting("default_pairing", self._build_pairing_snapshot(matched))
+                self._remember_pairing("default_pairing", self._build_pairing_snapshot(matched))
         pipeline_ov = self.get_pipeline_overview()
         return {
             "override": ov,
@@ -1346,7 +1355,7 @@ class MythicStudio:
         )
         if not self.db.get_setting("default_pairing") and preferred_id:
             preferred = next(s for s in resolved["stacks"] if s["model_id"] == preferred_id)
-            self.db.set_setting("default_pairing", self._build_pairing_snapshot(preferred))
+            self._remember_pairing("default_pairing", self._build_pairing_snapshot(preferred))
         return auto_paired_count
 
     def scan_all_models(self) -> dict[str, Any]:
@@ -1457,10 +1466,11 @@ class MythicStudio:
         resolution: str = "480p",
         auto_queue: bool = True,
     ) -> dict[str, Any]:
+        family = self._model_family(model)
         planned = plan_director_storyboard(
             story,
             blueprint_id=blueprint_id,
-            model=model,
+            model=family,
             cast=cast,
             location=location,
             aspect=aspect,
@@ -1469,7 +1479,7 @@ class MythicStudio:
         if beats:
             beat_cards = compile_beat_cards(
                 beats,
-                model=model,
+                model=family,
                 cast=", ".join(planned["cast_list"]) or cast,
                 location=location or planned["location"],
                 style=planned["blueprint"]["default_style"],
@@ -1483,9 +1493,9 @@ class MythicStudio:
             f"Directed from zero-LLM blueprint '{planned['blueprint']['name']}' ({len(beat_cards)} beats).",
         )
         for char_name in planned["cast_list"]:
-            self.db.add_bible_entry(proj["id"], "character", char_name, f"Lead character for {proj_name}.")
+            self.db.add_bible_entry(proj["id"], "character", char_name, "")  # the user adds looks; filler would end up in every prompt
         if planned["location"]:
-            self.db.add_bible_entry(proj["id"], "location", planned["location"], f"Primary location for {proj_name}.")
+            self.db.add_bible_entry(proj["id"], "location", planned["location"], "")
 
         dims = _resolve_dimensions(eff_aspect, resolution, None, None)
         chosen_model = None if (not model or model.lower() == "auto") else model
@@ -1588,21 +1598,18 @@ class MythicStudio:
         if not shot:
             raise KeyError(f"Shot not found for take: {take_id}")
         sw, sh = int(shot.get("width") or 640), int(shot.get("height") or 360)
-        if abs(sw - sh) < 16:
-            aspect = "1:1"
-        elif sh > sw:
-            aspect = "9:16"
-        elif abs((sw / max(1, sh)) - (4 / 3)) < 0.15:
-            aspect = "4:3"
-        else:
-            aspect = "16:9"
+        # Drafts are rounded (852x480), so a common shape gets its exact size; any other keeps its own.
+        shape = next((a for a, r in (("16:9", 16 / 9), ("9:16", 9 / 16), ("4:3", 4 / 3), ("1:1", 1)) if abs(sw / sh - r) < 0.02), None)
+        scale = RESOLUTION_SHORT_SIDE.get(resolution, 1080) / min(sw, sh)
+        width, height = _resolve_dimensions(shape, resolution, None, None) if shape else (round(sw * scale), round(sh * scale))
         opts = json.loads(shot.get("options_json") or "{}")
         res = self.quick_create(
             str(shot["prompt"]),
             task=str(shot.get("task") or "t2v"),
             style="",
-            aspect=aspect,
-            resolution=resolution,
+            resolution="custom",
+            width=width,
+            height=height,
             duration_sec=float(shot.get("duration_sec") or 2.0),
             steps=max(4, min(50, int(steps))),
             seed=int(take.get("seed") or shot.get("seed") or 42),
@@ -1612,8 +1619,7 @@ class MythicStudio:
             end_image=opts.get("end_image") or None,
             reference_images=opts.get("reference_images") or None,
             reference_model=opts.get("reference_model") or "",
-            accel_profile="fast",
-            hires_fix=True,
+            accel_profile="quality",  # the faster profiles would make the draft's own 704 px again and only enlarge it
             lora_paths=opts.get("lora_paths"),
             project_name=(proj or {}).get("name") or None,
         )
@@ -2111,7 +2117,7 @@ class MythicStudio:
                 p_id, p_field = hook
                 self.db.update_persona(p_id, **{p_field: str(res.media_path)})
             if resolved_stack is not None:
-                self.db.set_setting("last_working_pairing", self._build_pairing_snapshot(resolved_stack.to_dict()))
+                self._remember_pairing("last_working_pairing", self._build_pairing_snapshot(resolved_stack.to_dict()))
             self.db.update_job(job_id, state="done", progress=1.0, take_id=take["id"])
         finally:
             self.vram.release_gpu(job_id)
@@ -2640,6 +2646,10 @@ class MythicStudio:
             )
             return {"profile_id": res["profile_id"], "queued_count": res["queued_count"]}
         raise ValueError(f"Unknown MCP tool: {name}")
+
+
+class StudioHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128  # the page opens about 17 requests at once; with the default of 5 Windows refuses some
 
 
 def create_http_server(
@@ -3714,6 +3724,9 @@ def create_http_server(
                     parts = p.split("/")
                     pid = parts[3]
                     action = parts[4] if len(parts) > 4 else ""
+                    if studio.db.get_project(pid) is None:
+                        self._send_json(404, {"error": "Project not found"})
+                        return
                     if action == "shots":
                         shot = studio.db.add_shot(
                             pid,
@@ -3779,7 +3792,7 @@ def create_http_server(
                     res = plan_director_storyboard(
                         str(body.get("story", "")),
                         blueprint_id=str(body.get("blueprint_id", "noir_thriller")),
-                        model=str(body.get("model", "auto")),
+                        model=studio._model_family(str(body.get("model", "auto"))),
                         cast=str(body.get("cast", "")),
                         location=str(body.get("location", "")),
                         aspect=body.get("aspect") or None,
@@ -3885,4 +3898,4 @@ def create_http_server(
                 _log_server_error(p, exc)
                 self._send_json(500, {"error": redact_secrets(str(exc))})
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return StudioHTTPServer((host, port), Handler)

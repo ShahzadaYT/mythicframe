@@ -350,11 +350,26 @@ def lora_blocker(lora_ref: str, model_path: str) -> str | None:
     return None if fits and fits * 2 >= len(wanted) else "made for a different model"
 
 
+@lru_cache(maxsize=512)
+def _file_notes(path: str) -> dict[str, Any]:
+    """What the maker wrote into a .safetensors file, {} when there is nothing."""
+    try:
+        with open(path, "rb") as f:
+            return json.loads(f.read(int.from_bytes(f.read(8), "little"))).get("__metadata__") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def lora_note(lora_path: str, model_path: str) -> str | None:
-    """Fits by structure, but its name says it was trained for a sibling of this model."""
+    """Fits by structure, but its name or the notes inside the file say it was made for something else."""
     lora, model = Path(lora_path).stem.lower(), Path(model_path).stem.lower()
-    if re.search(r"ref2v", lora) and "ref2v" not in model:
+    notes = _file_notes(lora_path)
+    if re.search(r"open_regenerate|ripple|character_swap", lora):
+        return "needs a source video, which this app cannot give it yet"
+    if (re.search(r"ref2v", lora) or "ref2v" in str(notes.get("ss_base_model_version")).lower()) and "ref2v" not in model:
         return "made for reference mode"
+    if "convrot" in model and "non-convrot" in str(notes.get("base_checkpoint_requirement")).lower():
+        return "its maker says it glitches on this compact model file"
     if re.search(r"ltx[-_ ]?2\.3", lora) and "2.3" not in model:
         return "made for LTX 2.3"
     return None
@@ -696,12 +711,13 @@ def resolve_model_stacks(
 
         ov_loras = ov.get("lora_paths") if isinstance(ov.get("lora_paths"), list) else []
         lora_paths = [str(x) for x in ov_loras if x]
-        if arch == "minimax-h3" and not ov:
-            # H3 streams from disk, so every step is slow; start with the 4-step LoRA when it is installed.
-            turbo = next((str(l["path"]) for l in loras if "h3_fl2v_turbo_4step" in Path(str(l["path"])).stem.lower()), None)
-            lora_paths = [turbo] if turbo else []
-        if arch == "sensenova" and not ov:
-            turbo = next((str(l["path"]) for l in loras if re.search(r"sensenova.*u1\.6.*8step", Path(str(l["path"])).stem.lower())), None)
+        # Start with the model's own speed-up LoRA when it is installed.
+        wanted = {
+            "minimax-h3": r"h3_fl2v_turbo_4step", "sensenova": r"sensenova.*u1\.6.*8step",
+            "wan": r"5b.*fastwan" if "5b" in Path(diff_path).stem.lower() else "",
+        }.get(arch)
+        if wanted and not ov:
+            turbo = next((str(l["path"]) for l in loras if re.search(wanted, Path(str(l["path"])).stem.lower())), None)
             lora_paths = [turbo] if turbo else []
 
         missing: list[str] = []
@@ -876,6 +892,7 @@ def compute_turbo_hd_plan(
         }
     scale = sweet_long / float(max_target)
     gw, gh = snap_resolution_bucket(round(tw * scale), round(th * scale), architecture)
+    tw, th = int(width) // 2 * 2, int(height) // 2 * 2  # only the model needs its multiples: 1080p must be 1080 lines
     return {
         "gen_width": gw,
         "gen_height": gh,

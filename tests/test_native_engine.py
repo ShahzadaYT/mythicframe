@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from engine.backends.base import GenerationResult
 from engine.config import EngineConfig
-from engine.pipeline import distilled_steps
+from engine.pipeline import distilled_steps, resolve_model_stacks
 from engine.server import MythicStudio
 
 
@@ -108,6 +108,30 @@ class TestNativeEngine(unittest.TestCase):
         self.assertIn("video_vae", stack["vae_path"])
         self.assertEqual(distilled_steps(stack["lora_paths"]), 4)
         self.assertIsNone(distilled_steps(["C:/film_look.safetensors@0.8"]))
+
+    def test_wan_5b_starts_with_its_speed_up_lora(self) -> None:
+        # Without it the Turbo button's 4 steps give a nearly black clip.
+        files = ["diffusion_models/Wan2_2-TI2V-5B_fp8.safetensors", "diffusion_models/wan2.1_i2v_480p_14B_fp8.safetensors", "loras/Wan2_2_5B_FastWanFullAttn_lora.safetensors"]
+        models = [{"id": str(i), "name": Path(f).stem, "path": f"C:/m/{f}", "architecture": "wan"} for i, f in enumerate(files)]
+        stacks = {s["name"]: s["lora_paths"] for s in resolve_model_stacks(models, {})["stacks"]}
+        self.assertEqual(stacks["Wan2_2-TI2V-5B_fp8"], [f"C:/m/{files[2]}"])
+        self.assertEqual(stacks["wan2.1_i2v_480p_14B_fp8"], [])
+
+    def test_auto_remembers_photo_and_video_models_apart(self) -> None:
+        self._scan()
+        self.studio.model_choices = lambda: [
+            {"model_id": i, "name": i, "architecture": a, "kind": k, "blocker": None}
+            for i, a, k in (("dream", "sdxl", "photo"), ("sense", "sensenova", "photo"), ("z", "z-image", "photo"), ("ltx", "ltx", "video"), ("h3", "minimax-h3", "video"))
+        ]
+        for setting in ("default_pairing", "default_pairing_photo", "default_pairing_video"):
+            self.studio.db.set_setting(setting, None)
+        self.assertEqual(self.studio._auto_model("t2i"), "z")
+        self.studio._remember_pairing("last_working_pairing", {"model_id": "sense", "kind": "photo"})
+        self.studio._remember_pairing("last_working_pairing", {"model_id": "h3", "kind": "video"})
+        self.assertEqual((self.studio._auto_model("t2i"), self.studio._auto_model("t2v")), ("sense", "h3"))
+        self.studio._remember_pairing("default_pairing", {"model_id": "z", "kind": "photo"})
+        self.studio._remember_pairing("default_pairing", {"model_id": "ltx", "kind": "video"})
+        self.assertEqual((self.studio._auto_model("t2i"), self.studio._auto_model("t2v")), ("z", "ltx"))
 
     def test_loras_are_matched_to_models_and_picked_per_clip(self) -> None:
         self._scan()

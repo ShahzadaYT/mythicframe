@@ -1047,9 +1047,13 @@ async function refreshProjects() {
     row.className = "proj-row";
     const btn = document.createElement("button");
     btn.type = "button";
+    btn.dataset.id = p.id;
     btn.className = `proj-btn ${p.id === activeProjectId ? "active" : ""}`;
     btn.innerHTML = `<span class="proj-name">${esc(p.name)}</span><span class="proj-meta">${p.shot_count}·${p.approved_takes}✓</span>`;
-    btn.onclick = () => selectProject(p.id);
+    btn.onclick = async () => {
+      if (document.getElementById("film-stepper-bar").classList.contains("hidden")) switchView("shots");
+      await selectProject(p.id);
+    };
     const del = document.createElement("button");
     del.type = "button";
     del.className = "btn-icon danger";
@@ -1267,6 +1271,7 @@ function renderFilmstrip(takes) {
 
 async function selectProject(id) {
   activeProjectId = id;
+  document.querySelectorAll(".proj-btn").forEach((b) => b.classList.toggle("active", b.dataset.id === id));
   const proj = await api(`/api/projects/${id}`);
   document.getElementById("render-cut-btn").disabled = !proj.takes.some((t) => t.status === "approved");
   renderFilmstrip(proj.takes);
@@ -1498,7 +1503,7 @@ async function selectProject(id) {
       const hdBtn = document.createElement("button");
       hdBtn.className = "btn-secondary btn-sm";
       hdBtn.textContent = "Promote 1080p";
-      hdBtn.title = "Re-render this exact seed at 1080p with 2-stage Turbo-HD";
+      hdBtn.title = "Render this shot again with the same seed: up to 1280 px for real, then enlarged to 1080p";
       hdBtn.onclick = async () => {
         hdBtn.disabled = true;
         try {
@@ -1506,7 +1511,7 @@ async function selectProject(id) {
             method: "POST",
             body: JSON.stringify({ resolution: "1080p", steps: 14 }),
           });
-          showToast(`Queued 1080p Turbo-HD (seed ${pr.locked_seed})`, "ok");
+          showToast(`Queued 1080p version (seed ${pr.locked_seed})`, "ok");
         } catch (err) {
           showToast(err.message, "error");
         } finally {
@@ -3380,7 +3385,7 @@ function initEditingRoom() {
 
   document.getElementById("edit-swap-jump-btn")?.addEventListener("click", () => {
     switchView("quick");
-    document.querySelector('[data-vmode="swap"]')?.click();
+    setVideoMode("swap");
     showToast("Opened Character Swap in Video Studio", "info");
   });
 }

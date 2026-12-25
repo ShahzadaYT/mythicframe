@@ -9,7 +9,7 @@ import unittest
 from engine.backends.base import GenerationRequest
 from engine.backends.ffmpeg_local import FfmpegLocalBackend
 from engine.chainer import probe_video
-from engine.timeline import render_project_cut
+from engine.timeline import EDIT_OPERATIONS, LOOK_FILTERS, render_project_cut
 
 
 class TestTimelineMastering(unittest.TestCase):
@@ -105,6 +105,17 @@ class TestTimelineMastering(unittest.TestCase):
                 ).stdout.split()
                 self.assertEqual(probe[0], "25")
                 self.assertAlmostEqual(float(probe[1]), 25 / 24, delta=0.03)
+
+
+class TestLooks(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "needs FFmpeg")
+    def test_cinematic_look_keeps_dark_grey_neutral(self) -> None:
+        for vf in (LOOK_FILTERS["cinematic"], EDIT_OPERATIONS["color_cinematic"]["vf"]):
+            raw = subprocess.run(
+                ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=0x141414:size=16x16:duration=0.1,format=yuv420p", "-vf", vf, "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                capture_output=True, check=True,
+            ).stdout
+            self.assertLess(max(raw[:3]) - min(raw[:3]), 14, list(raw[:3]))
 
 
 if __name__ == "__main__":

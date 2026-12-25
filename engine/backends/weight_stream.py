@@ -188,6 +188,12 @@ class _RamCache:
         with self._lock:
             self._drop(lambda k: k[0] != file_key)
 
+    def make_room(self, wanted: int) -> None:
+        """Drop blocks one by one until that much memory is free. At zero, Windows swaps to disk and everything crawls."""
+        with self._lock:
+            while self.blocks and _available_ram() < wanted:
+                self.blocks.popitem()
+
     def release(self) -> int:
         """Give everything back unless a render is using it. Returns the bytes freed."""
         with self._lock:
@@ -310,6 +316,8 @@ class BlockStream:
         self._keep: set[int] = set()
         if repeat:
             RAM.keep_only(f.id)
+        RAM.make_room(_RAM_RESERVE)  # the last clip may have filled what this one needs
+        if repeat:
             self._choose_kept(_available_ram() - _RAM_RESERVE - _STAGING * big)
         self._free: queue.Queue = queue.Queue()
         for _ in range(_STAGING):
@@ -338,12 +346,16 @@ class BlockStream:
             host = _pinned(size)
         if copied is not None:
             copied.synchronize()
+        # A LoRA or another program can take memory after the plan was made, so look again every time.
+        spare = _available_ram() - _RAM_FLOOR if self.repeat else 0
         kept = RAM.blocks.get(name)
         if kept is not None:
             host[: layout.size].copy_(kept)
+            if spare < 0:
+                RAM.blocks.pop(name, None)
             return host
         self.f.fetch(layout, host)
-        if i in self._keep:
+        if i in self._keep and spare > 2 * layout.size:
             RAM.blocks[name] = _ordinary_copy(host[: layout.size])  # Windows allows little locked memory per app
         return host
 

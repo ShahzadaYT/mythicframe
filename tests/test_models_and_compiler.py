@@ -11,6 +11,7 @@ from engine.backends.sd_cpp import SdCppBackend
 from engine.backends.torch_cuda import select_vram_profile
 from engine.compiler import compile_comfy_workflow
 from engine.models import inspect_model_file, scan_models_folder
+from engine.pipeline import lora_note
 
 
 def _write_fake_safetensors(path: Path, header: dict) -> None:
@@ -177,6 +178,22 @@ class TestSavedWorkflowFiles(unittest.TestCase):
         self.assertEqual(distilled_steps(["C:/a_4step.safetensors"]), 4)
         self.assertEqual(distilled_steps(["C:/a_4step.safetensors@1"]), 4)
         self.assertIsNone(distilled_steps(["C:/a_4step.safetensors@0.75"]))
+
+
+class TestLoraNotes(unittest.TestCase):
+    def test_notes_inside_the_file_are_used(self) -> None:
+        def lora(folder: str, name: str, notes: dict) -> str:
+            head = json.dumps({"__metadata__": notes}).encode()
+            path = Path(folder) / f"{name}.safetensors"
+            path.write_bytes(len(head).to_bytes(8, "little") + head)
+            return str(path)
+
+        model = "minimax_h3_fl2va_pruned_int8_convrot.safetensors"
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIn("reference mode", lora_note(lora(tmp, "film_look", {"ss_base_model_version": "minimax_h3_ref2va"}), model))
+            self.assertIn("glitches", lora_note(lora(tmp, "tape", {"base_checkpoint_requirement": "Requires a NON-pruned, non-convrot base"}), model))
+            self.assertIn("source video", lora_note(lora(tmp, "Ripple-v1", {}), model))
+            self.assertIsNone(lora_note(lora(tmp, "plain", {}), model))
 
 
 if __name__ == "__main__":

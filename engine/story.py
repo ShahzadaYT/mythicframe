@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import re
 
+from engine.prompt_compiler import is_h3_prompt
+
 VALID_BIBLE_KINDS = ("character", "location", "prop", "style")
 
 _KIND_ORDER = {"style": 0, "location": 1, "character": 2, "prop": 3}
@@ -22,6 +24,11 @@ def compile_shot_prompt(
         key=lambda e: (_KIND_ORDER.get(str(e.get("kind", "")).lower(), 9), str(e.get("name", "")).lower()),
     )
 
+    # A shot that names someone is about them: describing the rest of the cast would put everybody in the picture.
+    named = [e for e in entries if str(e.get("kind", "")).lower() == "character" and re.search(rf"(?<!\w){re.escape(str(e.get('name') or '').strip())}(?!\w)", base, re.I) and str(e.get("name") or "").strip()]
+    if named:
+        entries = [e for e in entries if e in named or str(e.get("kind", "")).lower() != "character"]
+
     clauses: list[str] = [base] if base else []
     entries_used: list[str] = []
 
@@ -31,6 +38,8 @@ def compile_shot_prompt(
         desc = str(entry.get("description", "")).strip()
         if not name and not desc:
             continue
+        if not desc and name.lower() in base.lower():
+            continue  # already named in the shot; there is nothing to add
         label = f"{name}: {desc}" if (name and desc) else (name or desc)
         if kind == "style":
             clauses.append(f"Style — {label}")
@@ -47,9 +56,15 @@ def compile_shot_prompt(
     if style_hint.strip():
         clauses.append(style_hint.strip())
 
+    # In MiniMax's layout these belong to the picture; at the very end they would describe the background music.
+    layout_end = base.find("\n\noverall_soundscape:") if is_h3_prompt(base) else -1
+    tail = ""
+    if layout_end >= 0:
+        clauses[0], tail = base[:layout_end], base[layout_end:]
     compiled = ". ".join(c.rstrip(".") for c in clauses if c.strip())
     if compiled and not compiled.endswith("."):
         compiled += "."
+    compiled += tail
     prompt_hash = hashlib.sha256(compiled.encode("utf-8")).hexdigest()[:12]
 
     return {

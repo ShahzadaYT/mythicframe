@@ -526,6 +526,8 @@ class TorchCudaBackend(EngineBackend):
         speed_up = distilled_steps(req.lora_paths)
         if speed_up is not None:  # these LoRAs are trained for few steps without guidance; more makes it worse
             steps, eff_guidance = min(steps, speed_up), (1.0 if arch == "wan" else eff_guidance)
+        elif arch == "wan":
+            steps = max(steps, 12)  # 4 steps without the FastWan LoRA gave a nearly black clip
         if model_p.is_file() and arch in ("minimax-h3", "ltx"):
             return self._generate_with_sound(req, arch, output_dir, progress_cb, info, vcfg, steps, t0)
         if arch == "sensenova":
