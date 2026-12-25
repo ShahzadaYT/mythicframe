@@ -38,7 +38,7 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 "auto_compile": {"type": "boolean"},
                 "duration_sec": {"type": "number"},
                 "style": {"type": "string"},
-                "start_image": {"type": "string", "description": "Image file path to start on (task i2v)"},
+                "start_image": {"type": "string", "description": "Image file path: the photo a clip starts on (task i2v), or the photo to change (task t2i, SenseNova; the prompt says what to change)"},
                 "end_image": {"type": "string", "description": "Image file path to end on (task i2v, MiniMax H3 only), with or without start_image"},
                 "reference_images": {
                     "type": "array",
@@ -467,7 +467,7 @@ TOOLS: list[dict[str, Any]] = [
                 "duration_sec": {"type": "number"},
                 "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"], "description": "Videos: quality renders up to 1280 px for real, the others render smaller and enlarge"},
                 "hires_fix": {"type": "boolean"},
-                "start_image": {"type": "string", "description": "Image file path to start on (task i2v)"},
+                "start_image": {"type": "string", "description": "Image file path: the photo a clip starts on (task i2v), or the photo to change (task t2i, SenseNova; the prompt says what to change)"},
                 "end_image": {"type": "string", "description": "Image file path to end on (task i2v, MiniMax H3 only), with or without start_image"},
                 "reference_images": {
                     "type": "array",

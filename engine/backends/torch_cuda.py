@@ -323,7 +323,14 @@ class TorchCudaBackend(EngineBackend):
 
         if req.task != "t2i":
             raise RuntimeError("SenseNova makes photos. Pick a video model such as MiniMax H3.")
-        plan = compute_turbo_hd_plan(req.width, req.height, "t2i", "sensenova", accel_profile, native_cap=2048)
+        photos, width, height = [], req.width, req.height
+        if req.start_image:
+            from PIL import ImageOps
+
+            photo = ImageOps.exif_transpose(Image.open(req.start_image)).convert("RGBA")
+            photos = [Image.alpha_composite(Image.new("RGBA", photo.size, "white"), photo).convert("RGB")]
+            width, height = native_sensenova.size_like(photo.size, min(width * height, 2048**2))  # an edit keeps the photo's shape
+        plan = compute_turbo_hd_plan(width, height, "t2i", "sensenova", accel_profile, native_cap=None if photos else 2048)
         gc.collect()
         torch.cuda.empty_cache()
         # Other apps use the same card; what does not fit is streamed from memory.
@@ -334,7 +341,7 @@ class TorchCudaBackend(EngineBackend):
             out = native_sensenova.generate(
                 model_path=req.model_path, loras=req.lora_paths or [], tokenizer=native_loader._tokenizer("sensenova", data_dir), prompt=req.prompt,
                 width=plan["gen_width"], height=plan["gen_height"], steps=steps, seed=int(req.seed), guidance=guidance,
-                free_mib=free_mib, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache",
+                free_mib=free_mib, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache", photos=photos,
             )
         finally:
             weight_stream.close_streams()
@@ -351,7 +358,7 @@ class TorchCudaBackend(EngineBackend):
                 "backend": self.name, "gpu_name": info["gpu_name"], "accel_profile": accel_profile, "seed": req.seed, "steps": steps,
                 "peak_vram_gib": round(torch.cuda.max_memory_allocated() / 2**30, 3), "model_path": req.model_path,
                 "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"], "guidance_scale": guidance,
-                "gen_size": [plan["gen_width"], plan["gen_height"]],
+                "gen_size": [plan["gen_width"], plan["gen_height"]], "edited_photo": Path(req.start_image).name if photos else None,
             },
         )
 
@@ -519,6 +526,8 @@ class TorchCudaBackend(EngineBackend):
 
         if req.end_image and arch != "minimax-h3":
             raise ValueError("Only MiniMax H3 can end on a chosen photo")
+        if req.task == "t2i" and req.start_image and arch != "sensenova":
+            raise ValueError("Only SenseNova can change a photo")
         photos = [p for p in (req.start_image, req.end_image) if p]
         if req.task == "i2v" and (not photos or not all(Path(p).is_file() for p in photos)):
             raise ValueError("Image-to-video needs a start image")

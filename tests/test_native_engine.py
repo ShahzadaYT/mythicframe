@@ -188,6 +188,12 @@ class TestNativeEngine(unittest.TestCase):
         self.assertAlmostEqual(at[4], 0.25)  # shift 3: half of the steps are spent on the first quarter
         self.assertEqual(sn._convert({"language_model.model.layers.3.mlp_mot_gen.up_proj.weight": 1, "layers.3.self_attn.q_proj.weight": 2}),
                          {"transformer_blocks.3.up_proj.weight": 1, "transformer_blocks.3.q_proj.weight": 2})
+        # Words count on one by one, a photo of 2x3 cells shares one moment.
+        self.assertEqual(sn.places([5, 6, 9, 9, 9, 9, 9, 9, 7], 9, [(2, 3)]).tolist(),
+                         [[0, 1, 2, 2, 2, 2, 2, 2, 3], [0, 0, 0, 0, 0, 1, 1, 1, 0], [0, 0, 0, 1, 2, 0, 1, 2, 0]])
+        self.assertEqual(sn.size_like((1500, 1000), 1024**2), (1248, 832))
+        self.assertEqual(sn.edit_text("a<img><image>b", 1), "<image>\nab")
+        self.assertEqual(sn.edit_text("mix", 2), "Image-1:<image>\nImage-2:<image>\nmix")
         x = torch.randn(1, 5, 2, 128)
         zero, place = torch.zeros(5), torch.arange(5)
         self.assertTrue(torch.equal(sn._turn(x, sn.ropes(zero, zero, zero)), x))

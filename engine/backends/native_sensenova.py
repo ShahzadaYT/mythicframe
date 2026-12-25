@@ -50,6 +50,15 @@ def prompt_text(prompt: str) -> str:
     return f"<|im_start|>system\n{SYSTEM}<|im_end|>\n<|im_start|>user\n{prompt}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n<img>"
 
 
+def edit_text(prompt: str, photos: int) -> str:
+    """The instruction after its photos. Marks the model uses itself are taken out of the user's words."""
+    for mark in ("<image>", "<img>", "</img>", "<IMG_CONTEXT>"):
+        prompt = prompt.replace(mark, "")
+    if photos > 1:
+        return "".join(f"Image-{i + 1}:<image>\n" for i in range(photos)) + prompt
+    return "<image>\n" + prompt
+
+
 def timesteps(steps: int, shift: float = 3.0) -> list[float]:
     """From 0 (noise) to 1 (picture), with more of the steps spent early."""
     return [1 - shift * s / (1 + (shift - 1) * s) for s in (1 - i / steps for i in range(steps + 1))]
@@ -97,7 +106,7 @@ class _Block(nn.Module):
         for name, width in _NORM.items():
             setattr(self, name, _Norm(width))
 
-    def forward(self, x: torch.Tensor, rope: tuple, past: tuple | None, keep: list | None):
+    def forward(self, x: torch.Tensor, rope: tuple, past: tuple | None, keep: list | None, mask: torch.Tensor | None = None):
         """past: keys and values of the prompt (painting). keep: collects them (reading)."""
         rows = x.shape[1]
         y = self.input_layernorm(x)
@@ -112,7 +121,7 @@ class _Block(nn.Module):
         if keep is not None:
             keep.append((k, v))
             q, kk, vv = (t.transpose(1, 2) for t in (q, kk, vv))
-            y = F.scaled_dot_product_attention(q, kk, vv, is_causal=True).transpose(1, 2)
+            y = F.scaled_dot_product_attention(q, kk, vv, attn_mask=mask, is_causal=mask is None).transpose(1, 2)
         else:
             y = dispatch_attention_fn(q, kk, vv)
         x = x + self.o_proj(y.reshape(1, rows, WIDTH))
@@ -153,26 +162,78 @@ def _open(path: str) -> WeightFile:
     return f
 
 
+def _pixels(photo) -> torch.Tensor:
+    x = torch.frombuffer(bytearray(photo.tobytes()), dtype=torch.uint8).view(photo.height, photo.width, 3).cuda().permute(2, 0, 1).float() / 255
+    mean, spread = (torch.tensor(v, device="cuda").view(3, 1, 1) for v in ((0.485, 0.456, 0.406), (0.229, 0.224, 0.225)))
+    return ((x - mean) / spread).to(torch.bfloat16)[None]
+
+
+def look(image: torch.Tensor, s: dict) -> torch.Tensor:
+    """Pixels -> one row per 32x32 cell, with the place of every 16x16 patch turned in."""
+    x = F.gelu(F.conv2d(image, s["patch_embedding.weight"], s["patch_embedding.bias"], stride=16))
+    _, _, high, wide = x.shape
+    at = torch.arange(high * wide, device="cuda")
+    out = []
+    for part, pos in zip(x.flatten(2).transpose(1, 2).chunk(2, -1), (at % wide, at // wide)):
+        angle = pos.float()[:, None] * 1e4 ** (-torch.arange(0, 512, 2, device="cuda").float() / 512)
+        a, b = part.float().unflatten(-1, (-1, 2)).unbind(-1)
+        out.append(torch.stack((a * angle.cos() - b * angle.sin(), a * angle.sin() + b * angle.cos()), -1).flatten(-2))
+    x = torch.cat(out, -1).to(torch.bfloat16).transpose(1, 2).reshape(1, 1024, high, wide)
+    return F.conv2d(x, s["dense_embedding.weight"], s["dense_embedding.bias"], stride=2).flatten(2).transpose(1, 2)
+
+
+def size_like(photo: tuple[int, int], area: int) -> tuple[int, int]:
+    """Width and height with the photo's shape, about this many pixels, in whole cells."""
+    k = math.sqrt(area / (photo[0] * photo[1]))
+    return tuple(max(CELL, round(v * k / CELL) * CELL) for v in photo)
+
+
+def places(ids: list[int], context: int, cells: list[tuple[int, int]]) -> torch.Tensor:
+    """(time, row, column) of every row. A whole photo shares one moment; words follow each other."""
+    out, t, left = [], -1, iter(cells)
+    i = 0
+    while i < len(ids):
+        if ids[i] == context:
+            high, wide = next(left)
+            t += 1
+            out += [(t, y, x) for y in range(high) for x in range(wide)]
+            i += high * wide
+            continue
+        t += 1
+        out.append((t, 0, 0))
+        i += 1
+    return torch.tensor(out).T
+
+
 @torch.no_grad()
-def read_prompt(path: str, tokenizer, text: str) -> dict[str, torch.Tensor]:
-    """Run the reading half once, one layer on the card at a time."""
+def read_prompt(path: str, tokenizer, text: str, photos: list | None = None) -> dict[str, torch.Tensor]:
+    """Run the reading half once, one layer on the card at a time. photos: PIL pictures, one per <image> in the text."""
     from accelerate import init_empty_weights
 
     f = _open(path)
     try:
+        cells = [(p.height // CELL, p.width // CELL) for p in photos or []]
+        for high, wide in cells:
+            text = text.replace("<image>", "<img>" + "<IMG_CONTEXT>" * (high * wide) + "</img>", 1)
         ids = torch.tensor(tokenizer(text, add_special_tokens=False)["input_ids"])
         base = "language_model.model.embed_tokens"
         x = f.read(f"{base}.weight", "cpu")[ids].cuda().float() * f.read(f"{base}.weight_scale", "cpu")[ids].cuda()
         x = (rotate256(x) if f.kind(base) == "int8rot" else x).to(torch.bfloat16)[None]
+        context = tokenizer.convert_tokens_to_ids("<IMG_CONTEXT>")
+        if photos:
+            see = {k.removeprefix("vision_model.embeddings."): f.read(k) for k in f.keys("vision_model.embeddings.")}
+            x[0, (ids == context).cuda()] = torch.cat([look(_pixels(p), see)[0] for p in photos])
         with init_empty_weights():
             model = _Half()
         prefixes = _prefixes(paint=False)
         _stream(list(model.transformer_blocks), f, prefixes, lambda p: _fill(model, *_read_layers(f, p, _convert)), repeat=False)
-        pos, keep = torch.arange(len(ids), device="cuda"), []
-        rope = ropes(pos, pos * 0, pos * 0)
+        at, keep = places(ids.tolist(), context if photos else -1, cells).cuda(), []
+        rope, mask = ropes(*at), None
+        if photos:  # words look back only; the cells of one photo also see each other
+            mask = torch.ones(len(ids), len(ids), dtype=torch.bool, device="cuda").tril_() | (at[0][:, None] == at[0][None])
         for block in model.transformer_blocks:
-            x = block(x, rope, None, keep)
-        return {"k": torch.cat([k for k, _ in keep]), "v": torch.cat([v for _, v in keep])}
+            x = block(x, rope, None, keep, mask)
+        return {"k": torch.cat([k for k, _ in keep]), "v": torch.cat([v for _, v in keep]), "next": at[0, -1:] + 1}
     finally:
         f.close()
 
@@ -212,26 +273,13 @@ class Painter:
         x = F.silu(F.linear(x, s[f"{name}.mlp.0.weight"], s[f"{name}.mlp.0.bias"]))
         return F.linear(x, s[f"{name}.mlp.2.weight"], s[f"{name}.mlp.2.bias"])
 
-    def _look(self, image: torch.Tensor) -> torch.Tensor:
-        """Pixels -> one row per 32x32 cell, with the place of every 16x16 patch turned in."""
-        s, name = self.small, "vision_model_mot_gen.embeddings."
-        x = F.gelu(F.conv2d(image, s[name + "patch_embedding.weight"], s[name + "patch_embedding.bias"], stride=16))
-        _, _, high, wide = x.shape
-        at = torch.arange(high * wide, device="cuda")
-        out = []
-        for part, pos in zip(x.flatten(2).transpose(1, 2).chunk(2, -1), (at % wide, at // wide)):
-            angle = pos.float()[:, None] * 1e4 ** (-torch.arange(0, 512, 2, device="cuda").float() / 512)
-            a, b = part.float().unflatten(-1, (-1, 2)).unbind(-1)
-            out.append(torch.stack((a * angle.cos() - b * angle.sin(), a * angle.sin() + b * angle.cos()), -1).flatten(-2))
-        x = torch.cat(out, -1).to(torch.bfloat16).transpose(1, 2).reshape(1, 1024, high, wide)
-        x = F.conv2d(x, s[name + "dense_embedding.weight"], s[name + "dense_embedding.bias"], stride=2)
-        return x.flatten(2).transpose(1, 2)
-
     def __call__(self, image: torch.Tensor, t: float, noise: float, prompt: dict) -> torch.Tensor:
         """The finished picture as the model imagines it at time t."""
         high, wide = image.shape[2] // CELL, image.shape[3] // CELL
-        x = self._look(image.to(torch.bfloat16)) + (self._embed(t, "timestep_embedder") + self._embed(noise / 16, "noise_scale_embedder"))[None]
-        at, words = torch.arange(high * wide, device="cuda"), prompt["k"].shape[1]
+        see = {k.rpartition("embeddings.")[2]: v for k, v in self.small.items() if k.startswith("vision_model_mot_gen.")}
+        x = look(image.to(torch.bfloat16), see) + (self._embed(t, "timestep_embedder") + self._embed(noise / 16, "noise_scale_embedder"))[None]
+        at = torch.arange(high * wide, device="cuda")
+        words = int(prompt["next"]) if "next" in prompt else prompt["k"].shape[1]  # prompts saved by 2.8.8 have no "next"
         rope = ropes(torch.full_like(at, words), at // wide, at % wide)
         for i, block in enumerate(self.model.transformer_blocks):
             x = block(x, rope, (prompt["k"][i : i + 1], prompt["v"][i : i + 1]), None)
@@ -248,20 +296,23 @@ class Painter:
 @torch.no_grad()
 def generate(
     *, model_path: str, loras: list[str], tokenizer, prompt: str, width: int, height: int, steps: int, seed: int,
-    guidance: float = 1.0, free_mib: int, progress_cb=None, cache_dir: Path | None = None,
+    guidance: float = 1.0, free_mib: int, progress_cb=None, cache_dir: Path | None = None, photos: list | None = None,
 ) -> dict:
-    """Returns {"image": (3, H, W) floats in 0..1 on the CPU, "resident_blocks": int}."""
+    """photos: RGB PIL pictures to edit; the prompt then says what to change. Returns {"image": (3, H, W) floats in 0..1 on the CPU, "resident_blocks": int}."""
     tick = progress_cb or (lambda _p: None)
     width, height = (max(256, round(v / CELL) * CELL) for v in (width, height))
-    texts = [prompt_text(prompt)]
-    if guidance > 1:
+    photos = [p.resize(size_like(p.size, min(2048**2, 4096**2 // len(photos))), 1) for p in photos or []]  # 1 = Lanczos
+    texts = [prompt_text(edit_text(prompt, len(photos)) if photos else prompt)]
+    if guidance > 1 and photos:  # compared with the photo alone, so only the instruction is strengthened
+        texts.append("<|im_start|>system\n<|im_end|>\n<|im_start|>user\n" + "<image>" * len(photos) + "<|im_end|>\n<|im_start|>assistant\n<img>")
+    elif guidance > 1:
         texts.append("<|im_start|>system\n<|im_end|>\n<|im_start|>user\n<|im_end|>\n<|im_start|>assistant\n<img>")
     me = sys.modules[__name__]
     painter = None
     try:
         with quick_math(me):
             read = [
-                {k: v.cuda() for k, v in cached_prompt(cache_dir, ["sensenova", *WeightFile.identity(model_path), text], lambda text=text: read_prompt(model_path, tokenizer, text)).items()}
+                {k: v.cuda() for k, v in cached_prompt(None if photos else cache_dir, ["sensenova", *WeightFile.identity(model_path), text], lambda text=text: read_prompt(model_path, tokenizer, text, photos)).items()}  # with a photo it is 700 MB
                 for text in texts
             ]
             tick(0.25)

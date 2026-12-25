@@ -86,6 +86,20 @@ class TestMcpCurrent(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not installed"):
             self.studio.quick_create("a car", task="i2v", end_image=str(photo))
 
+    def test_changing_a_photo_needs_sensenova_and_adds_no_style(self) -> None:
+        photo = self.data / "p.png"
+        photo.write_bytes(b"x")
+        models = [{"model_id": i, "name": i, "architecture": a, "kind": "photo", "blocker": None} for i, a in (("z", "z-image"), ("s", "sensenova"))]
+        with mock.patch.object(self.studio, "enqueue_shot", return_value={"id": "j"}):
+            with mock.patch.object(self.studio, "model_choices", return_value=models[:1]), self.assertRaisesRegex(ValueError, "needs SenseNova"):
+                self.studio.quick_create("make it night", task="t2i", start_image=str(photo))
+            with mock.patch.object(self.studio, "model_choices", return_value=models):
+                res = self.studio.quick_create("make it night", task="t2i", style="Cinematic", start_image=str(photo))
+                self.assertEqual((res["model_name"], res["shot"]["prompt"]), ("s", "make it night."))
+                self.assertEqual(json.loads(res["shot"]["options_json"])["start_image"], str(photo))
+                with self.assertRaisesRegex(ValueError, "Only SenseNova"):
+                    self.studio.quick_create("make it night", task="t2i", start_image=str(photo), model_name="z")
+
     def test_reference_photos_use_the_reference_model_and_its_lora(self) -> None:
         photo = self.data / "p.png"
         photo.write_bytes(b"x")

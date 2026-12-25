@@ -4,6 +4,7 @@ let lastCompiledRecipe = null;
 let activePollTimer = null;
 let selectedStartFrame = null;
 let selectedEndFrame = null;
+let selectedEditPhoto = null;
 
 const ICO = {
   up: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>',
@@ -289,6 +290,7 @@ function setVideoMode(mode) {
 const framePhotos = {
   start: { chip: "start-frame-chip", empty: "Choose a photo, or use “Animate” in Photo Studio.", get: () => selectedStartFrame, set: (url) => (selectedStartFrame = url) },
   end: { chip: "end-frame-chip", empty: "The clip ends on this photo.", get: () => selectedEndFrame, set: (url) => (selectedEndFrame = url) },
+  edit: { chip: "edit-photo-chip", empty: "Pick a photo, then describe what to change.", full: "Say what to change and what to keep.", get: () => selectedEditPhoto, set: (url) => (selectedEditPhoto = url) },
 };
 
 async function pickPhoto(use) {
@@ -387,7 +389,7 @@ function drawFramePhoto(which) {
   }
   const text = document.createElement("span");
   text.className = url ? "tiny" : "muted tiny";
-  text.textContent = url ? `Clip ${which}s here` : slot.empty;
+  text.textContent = url ? slot.full || `Clip ${which}s here` : slot.empty;
   info.appendChild(text);
   const choose = document.createElement("button");
   choose.type = "button";
@@ -1227,8 +1229,17 @@ function showPhotoOnStage(take, promptHint = "") {
   const emptyEl = document.getElementById("photo-empty");
   const preview = document.getElementById("photo-preview");
   emptyEl.classList.add("hidden");
-  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
+  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="edit-photo-btn">Change this photo</button><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
   preview.querySelector("img").onclick = () => openLightbox(url);
+  preview.querySelector("#edit-photo-btn").onclick = (e) => {
+    e.stopPropagation();
+    selectedEditPhoto = url.split("?")[0];
+    drawFramePhoto("edit");
+    const input = document.getElementById("photo-prompt-input");
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  };
   const animBtn = preview.querySelector("#animate-photo-btn");
   if (animBtn) {
     animBtn.onclick = (e) => {
@@ -1609,7 +1620,7 @@ function photoPayload() {
   if (!prompt) throw new Error("Enter a photo prompt first");
   const seed = val("photo-seed-input").trim();
   return {
-    task: "t2i", prompt, ...customDims("photo"),
+    task: "t2i", prompt, ...customDims("photo"), start_image: selectedEditPhoto,
     negative_prompt: val("photo-neg-input").trim(), style: val("photo-style"), aspect: val("photo-aspect"), resolution: val("photo-resolution"),
     steps: Number(val("photo-steps")), model_name: val("photo-model"), accel_profile: val("photo-accel"),
     seed: seed ? Number(seed) : null, recipe_id: val("photo-recipe") || null, lora_paths: photoLoras.value(),
@@ -1956,6 +1967,7 @@ updatePhotoResUI();
 initAssetBuilder();
 drawFramePhoto("start");
 drawFramePhoto("end");
+drawFramePhoto("edit");
 drawReferences();
 Promise.all([refreshHealth(), refreshModels(), refreshStarterModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
 
@@ -4834,6 +4846,7 @@ function initPromptOptimizer() {
   const photoBtn = document.getElementById("photo-compile-prompt-btn");
   if (photoBtn) {
     photoBtn.onclick = async () => {
+      if (selectedEditPhoto) return showToast("An edit works best in your own words: say what to change and what to keep.", "ok");
       const inp = document.getElementById("photo-prompt-input");
       const story = inp.value.trim();
       if (!story) {

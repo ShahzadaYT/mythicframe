@@ -1710,6 +1710,15 @@ class MythicStudio:
             if chosen_model and (stack is None or stack.architecture != "minimax-h3"):
                 raise ValueError(f"Only MiniMax H3 can {what}. Choose H3, or remove the photo")
             chosen_model = chosen_model or ready[0]
+        editing = task == "t2i" and bool(start_image)
+        if editing:
+            ready = [c["model_id"] for c in self.model_choices() if c["architecture"] == "sensenova" and c["blocker"] is None]
+            if not ready:
+                raise ValueError("Changing a photo needs SenseNova-U1.6, which is not installed or cannot run here")
+            stack = resolve_stack_for_request(chosen_model, self.db.list_models(), self.db.list_model_overrides()) if chosen_model else None
+            if chosen_model and (stack is None or stack.architecture != "sensenova"):
+                raise ValueError("Only SenseNova can change a photo. Choose SenseNova or Auto, or remove the photo")
+            chosen_model = chosen_model or ready[0]
         if lora_paths is not None:
             chosen_model, lora_paths = self._check_loras(lora_paths, chosen_model, task)
         clamped_steps = max(4, min(50, int(steps)))
@@ -1718,7 +1727,7 @@ class MythicStudio:
         pdesc = "Standalone still images created in Photo Studio." if task == "t2i" else "Standalone clips created in Video Studio."
         proj = self.db.get_or_create_project(pname, pdesc)
         parts = [clean_prompt]
-        if style.strip():
+        if style.strip() and not editing:  # a style would change more of the photo than asked for
             parts.append(f"Style: {style.strip()}")
         styled_prompt = ". ".join(parts) + "."
         options = {
