@@ -323,7 +323,10 @@ class TorchCudaBackend(EngineBackend):
             raise RuntimeError(f"{label} needs its audio VAE ({vae_name}). Scan the folder that holds it.")
         plan = video_size_plan(req, arch, req.accel_profile, vcfg)
         size = (plan["gen_width"], plan["gen_height"])
-        image = ImageOps.fit(Image.open(req.start_image).convert("RGB"), size) if req.task == "i2v" else None
+        def photo(path: str | None):
+            return ImageOps.fit(ImageOps.exif_transpose(Image.open(path)).convert("RGB"), size) if path and req.task == "i2v" else None
+
+        image = photo(req.start_image)
         gc.collect()
         torch.cuda.empty_cache()
         # Other apps use the same card; running into shared memory is far slower than streaming a few more blocks.
@@ -333,7 +336,10 @@ class TorchCudaBackend(EngineBackend):
             steps = native_ltx.STEPS
             extra = {"text_encoder": req.text_encoders["gemma"], "tokenizer_dir": data_dir / "tokenizers" / "ltx"}
         else:
-            extra = {"text_encoder": req.text_encoders["qwen"], "tokenizer": native_loader._tokenizer(arch, data_dir), "steps": steps}
+            extra = {
+                "text_encoder": req.text_encoders["qwen"], "tokenizer": native_loader._tokenizer(arch, data_dir), "steps": steps,
+                "end_image": photo(req.end_image),
+            }
         settings = dict(
             model_path=req.model_path, video_vae=req.vae_path, audio_vae=req.audio_vae_path, loras=req.lora_paths or [], prompt=req.prompt,
             width=size[0], height=size[1], num_frames=round(req.duration_sec * engine.FPS), seed=int(req.seed),
@@ -451,7 +457,10 @@ class TorchCudaBackend(EngineBackend):
         if native:
             from engine.backends import native_loader
 
-        if req.task == "i2v" and (not req.start_image or not Path(req.start_image).is_file()):
+        if req.end_image and arch != "minimax-h3":
+            raise ValueError("Only MiniMax H3 can end on a chosen photo")
+        photos = [p for p in (req.start_image, req.end_image) if p]
+        if req.task == "i2v" and (not photos or not all(Path(p).is_file() for p in photos)):
             raise ValueError("Image-to-video needs a start image")
         steps = max(4, int(req.steps))
         speed_up = distilled_steps(req.lora_paths)

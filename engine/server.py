@@ -1586,6 +1586,7 @@ class MythicStudio:
             model_name=shot.get("model_name") or None,
             negative_prompt=str(opts.get("negative_prompt") or ""),
             start_image=opts.get("start_image") or None,
+            end_image=opts.get("end_image") or None,
             accel_profile="fast",
             hires_fix=True,
             lora_paths=opts.get("lora_paths"),
@@ -1626,6 +1627,7 @@ class MythicStudio:
         negative_prompt: str = "",
         seed: int | None = None,
         start_image: str | None = None,
+        end_image: str | None = None,
         project_name: str | None = None,
         hires_fix: bool = False,
         lora_paths: list[str] | None = None,
@@ -1650,6 +1652,16 @@ class MythicStudio:
                     lora_paths = rdata.get("lora_paths")
                 if resolution == "360p" and not (width and height) and aspect == "16:9" and rdata.get("width") and rdata.get("height"):
                     dims = (int(rdata["width"]), int(rdata["height"]))
+        if end_image:
+            if task != "i2v":
+                raise ValueError("An end photo needs Image to Video (task i2v)")
+            ready = [c["model_id"] for c in self.model_choices() if c["architecture"] == "minimax-h3" and c["blocker"] is None]
+            if not ready:
+                raise ValueError("An end photo needs MiniMax H3, which is not installed or cannot run here")
+            stack = resolve_stack_for_request(chosen_model, self.db.list_models(), self.db.list_model_overrides()) if chosen_model else None
+            if chosen_model and (stack is None or stack.architecture != "minimax-h3"):
+                raise ValueError("Only MiniMax H3 can end on a chosen photo. Choose H3, or remove the end photo")
+            chosen_model = chosen_model or ready[0]
         if lora_paths is not None:
             chosen_model, lora_paths = self._check_loras(lora_paths, chosen_model, task)
         clamped_steps = max(4, min(50, int(steps)))
@@ -1665,6 +1677,7 @@ class MythicStudio:
             "negative_prompt": negative_prompt.strip(),
             "accel_profile": accel_profile,
             "start_image": self._resolve_start_image(start_image) if start_image else None,
+            "end_image": self._resolve_start_image(end_image) if end_image else None,
             "hires_fix": bool(hires_fix),
         }
         if lora_paths is not None:
@@ -2003,6 +2016,7 @@ class MythicStudio:
                 negative_prompt=opts.get("negative_prompt") or "",
                 accel_profile=opts.get("accel_profile") or "balanced",
                 start_image=opts.get("start_image"),
+                end_image=opts.get("end_image"),
                 title=shot["title"],
             )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
@@ -2164,14 +2178,15 @@ class MythicStudio:
             "negative_prompt": str(args.get("negative_prompt", "")),
             "seed": args.get("seed"),
             "start_image": args.get("start_image") or None,
+            "end_image": args.get("end_image") or None,
             "lora_paths": args.get("lora_paths"),
             "recipe_id": args.get("recipe_id") or None,
         }
 
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
         args = {k: v for k, v in args.items() if v is not None}  # null means "not given"
-        if name in ("mf_create", "quick_create") and args.get("task") == "i2v" and not args.get("start_image"):
-            raise ValueError("i2v needs start_image (path of the photo to animate)")
+        if name in ("mf_create", "quick_create") and args.get("task") == "i2v" and not (args.get("start_image") or args.get("end_image")):
+            raise ValueError("i2v needs start_image (path of the photo to animate), end_image, or both")
         # --- Core 8 Smart-Router MCP Tools (Local 7B-32B & Frontier Token-Lean) ---
         if name == "mf_status":
             h = self.health()
@@ -2683,6 +2698,16 @@ def create_http_server(
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ValueError("Invalid JSON body") from exc
 
+        def _drain_body(self) -> None:
+            """Read what a refused client sent. Closing with unread data makes Windows drop the connection, and the answer with it."""
+            try:
+                left = min(int(self.headers.get("Content-Length") or 0), 1024 * 1024)
+                self.connection.settimeout(2)
+                while left > 0 and (part := self.rfile.read(min(left, 65536))):
+                    left -= len(part)
+            except (OSError, ValueError):
+                pass
+
         def _serve_file(self, path: Path) -> None:
             if not path.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
@@ -2950,7 +2975,7 @@ def create_http_server(
                 return
             if p.startswith("/media/"):
                 try:
-                    target = safe_resolve_path(studio.config.media_dir, p[len("/media/") :])
+                    target = safe_resolve_path(studio.config.media_dir, unquote(p[len("/media/") :]))
                 except ValueError:
                     self._send_json(403, {"error": "Forbidden path"})
                     return
@@ -2970,6 +2995,7 @@ def create_http_server(
         def do_DELETE(self) -> None:  # noqa: N802
             p = urlparse(self.path).path
             if not self._check_request_security(p, mutating=True):
+                self._drain_body()
                 return
             if p.startswith("/api/providers/"):
                 pid = p.split("/")[3]
@@ -3035,6 +3061,7 @@ def create_http_server(
         def do_PATCH(self) -> None:  # noqa: N802
             p = urlparse(self.path).path
             if not self._check_request_security(p, mutating=True):
+                self._drain_body()
                 return
             try:
                 body = self._read_json()
@@ -3055,6 +3082,7 @@ def create_http_server(
             parsed_url = urlparse(self.path)
             p = parsed_url.path
             if not self._check_request_security(p, mutating=True):
+                self._drain_body()
                 return
             try:
                 body = self._read_json()
@@ -3113,6 +3141,7 @@ def create_http_server(
                         negative_prompt=str(body.get("negative_prompt", "")),
                         seed=seed_val,
                         start_image=body.get("start_image") or None,
+                        end_image=body.get("end_image") or None,
                         project_name=body.get("project_name") or None,
                         hires_fix=bool(body.get("hires_fix", False)),
                         lora_paths=body.get("lora_paths"),
@@ -3218,6 +3247,7 @@ def create_http_server(
                         seed=int(raw_seed) if raw_seed not in (None, "") else None,
                         recipe_id=body.get("recipe_id") or None,
                         start_image=body.get("start_image") or None,
+                        end_image=body.get("end_image") or None,
                         lora_paths=body.get("lora_paths"),
                     )
                     self._send_json(202, res)

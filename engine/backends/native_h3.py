@@ -14,6 +14,7 @@ import torch
 import torch.nn as nn
 
 from engine.backends.native_loader import PackedLinear, UnsupportedModelFile, apply_lora, quick_math, read_lora, split_strength
+from engine.prompt_compiler import H3_START_PHOTO_LINE
 from engine.backends.weight_stream import BlockStream, WeightFile, cached_prompt
 
 FPS = 24
@@ -124,8 +125,8 @@ def _check_filled(model: nn.Module, streamed: str) -> None:
 
 
 @torch.inference_mode()
-def encode_prompt(path: str, tokenizer, prompt: str, image=None) -> dict:
-    """Prompt (and optional start frame) -> the hidden state after layer 50 of Qwen3-VL 32B, plus row tags."""
+def encode_prompt(path: str, tokenizer, prompt: str, images: list) -> dict:
+    """Prompt (and optional start and end photos) -> the hidden state after layer 50 of Qwen3-VL 32B, plus row tags."""
     from accelerate import init_empty_weights
     import transformers as tf
 
@@ -150,7 +151,7 @@ def encode_prompt(path: str, tokenizer, prompt: str, image=None) -> dict:
 
     # "model.layers.0.x" -> "language_model.layers.0.x"
     _fill(model, *_read_layers(f, "model.embed_tokens.", rename))
-    if image is not None:
+    if images:
         _fill(model, *_read_layers(f, "visual.", rename))
     model.language_model.rotary_emb.to("cuda")
     model.visual.rotary_pos_emb.to("cuda") if hasattr(model.visual, "rotary_pos_emb") else None
@@ -160,24 +161,24 @@ def encode_prompt(path: str, tokenizer, prompt: str, image=None) -> dict:
     ids: list[int] = []
     tags: list[int] = []
     extra: dict = {}
-    if image is not None:
+    if images:
         processor = tf.Qwen2VLImageProcessor(
             patch_size=16, temporal_patch_size=2, merge_size=2, image_mean=[0.5] * 3, image_std=[0.5] * 3,
             size={"shortest_edge": 65536, "longest_edge": 16777216},
         )
-        vision = processor(images=[image], return_tensors="pt")
+        vision = processor(images=images, return_tensors="pt")
         extra = {
             "pixel_values": vision["pixel_values"].to("cuda", torch.bfloat16),
             "image_grid_thw": vision["image_grid_thw"].to("cuda"),
         }
-        count = int(vision["image_grid_thw"][0].prod()) // 4
-        label = tokenizer("<Picture 1>: ", add_special_tokens=False)["input_ids"]
-        block = tokenizer.convert_tokens_to_ids(["<|vision_start|>"] + ["<|image_pad|>"] * count + ["<|vision_end|>"])
-        ids, tags = label + block, [1] * len(label) + [0] * len(block)
+        for i, grid in enumerate(vision["image_grid_thw"]):
+            label = tokenizer(f"<Picture {i + 1}>: ", add_special_tokens=False)["input_ids"]
+            block = tokenizer.convert_tokens_to_ids(["<|vision_start|>"] + ["<|image_pad|>"] * (int(grid.prod()) // 4) + ["<|vision_end|>"])
+            ids, tags = ids + label + block, tags + [1] * len(label) + [0] * len(block)
     text = tokenizer(prompt, add_special_tokens=False)["input_ids"]
     ids, tags = ids + text, tags + [1] * len(text)
     input_ids = torch.tensor([ids], device="cuda")
-    if image is not None:
+    if images:
         extra["mm_token_type_ids"] = (input_ids == config.image_token_id).long()
     try:
         out = model(input_ids=input_ids, attention_mask=torch.ones_like(input_ids), use_cache=False, **extra)
@@ -354,6 +355,17 @@ def load_audio_vae(path: str) -> nn.Module:
     return model.to("cuda").requires_grad_(False)
 
 
+def end_photo_line(photos: int, seconds: float) -> str:
+    """MiniMax's fixed first line that ties the photos to the timeline (VIDEO_PROMPT_WRITING_GUIDE_base_en.md)."""
+    how = "How the reference pictures align with the target video \u2014 "
+    if photos == 2:
+        return (
+            f"{how}Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
+            f"Picture 2 (from Shot 1) aligns with the {seconds:.2f}-second mark of the target video."
+        )
+    return f"{how}<Picture 1> (from [Shot 1]) aligns with the {seconds:.2f}-second mark of the target video."
+
+
 def _run(blocks, components: dict, **inputs):
     pipe = blocks.init_pipeline()
     # Diffusers refuses clips under 5 s, the length H3 was trained on. Shorter ones work and are handy as tests.
@@ -365,7 +377,7 @@ def _run(blocks, components: dict, **inputs):
 @torch.inference_mode()
 def generate(
     *, model_path: str, video_vae: str, audio_vae: str, text_encoder: str, loras: list[str], tokenizer, prompt: str,
-    width: int, height: int, num_frames: int, steps: int, seed: int, image=None, free_mib: int, progress_cb=None, cache_dir: Path | None = None,
+    width: int, height: int, num_frames: int, steps: int, seed: int, image=None, end_image=None, free_mib: int, progress_cb=None, cache_dir: Path | None = None,
     video_shift: float = 12.0,
 ) -> dict:
     """Returns {"frames": (N, H, W, 3) floats, "audio": (2, samples) tensor, "sampling_rate": int, "resident_blocks": int}."""
@@ -375,14 +387,19 @@ def generate(
 
     tick = progress_cb or (lambda _p: None)
     num_frames = max(1, round((num_frames - 5) / 17)) * 17 + 5  # the VAE decodes 17n + 5 frames
-    parts = ["h3", *WeightFile.identity(text_encoder), prompt, image.tobytes() if image is not None else None, image.size if image is not None else None]
-    cond = cached_prompt(cache_dir, parts, lambda: encode_prompt(text_encoder, tokenizer, prompt, image))
+    anchors = tuple(name for name, photo in (("first", image), ("last", end_image)) if photo is not None)
+    images = [photo for photo in (image, end_image) if photo is not None]
+    if end_image is not None:
+        body = prompt.removeprefix(H3_START_PHOTO_LINE).lstrip()  # only one line may tie photos to the timeline
+        prompt = end_photo_line(len(images), num_frames / FPS) + "\n\n" + body
+    parts = ["h3", *WeightFile.identity(text_encoder), prompt, *(x for photo in images for x in (photo.tobytes(), photo.size))]
+    cond = cached_prompt(cache_dir, parts, lambda: encode_prompt(text_encoder, tokenizer, prompt, images))
     cond["text_token_tags"] = cond["text_token_tags"].cpu()
     tick(0.25)
-    if image is not None:
+    if images:
         vae = load_video_vae(video_vae, "encoder")
-        state = _run(h3.MiniMaxH3KeyframeVaeEncoderStep(), {"vae": vae}, keyframes=[image])
-        cond |= {"condition_latents": state.get("condition_latents"), "keyframe_anchors": ("first",)}
+        state = _run(h3.MiniMaxH3KeyframeVaeEncoderStep(), {"vae": vae}, keyframes=images)
+        cond |= {"condition_latents": state.get("condition_latents"), "keyframe_anchors": anchors}
         del vae
         gc.collect()
         torch.cuda.empty_cache()
@@ -399,7 +416,7 @@ def generate(
         tick(min(0.85, 0.35 + 0.5 * done / steps))
 
     transformer.register_forward_hook(count)
-    blocks = h3.MiniMaxH3FL2VACoreDenoiseStep() if image is not None else h3.MiniMaxH3CoreDenoiseStep()
+    blocks = h3.MiniMaxH3FL2VACoreDenoiseStep() if images else h3.MiniMaxH3CoreDenoiseStep()
     try:
         with quick_math(transformer_minimax_h3):
             state = _run(

@@ -3,6 +3,7 @@ let currentGateMode = "report";
 let lastCompiledRecipe = null;
 let activePollTimer = null;
 let selectedStartFrame = null;
+let selectedEndFrame = null;
 
 const ICO = {
   up: '<svg class="ico-sm" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>',
@@ -283,21 +284,78 @@ function setVideoMode(mode) {
   }
 }
 
+// Start and end photo of a clip: your own file, or one sent over from Photo Studio.
+const framePhotos = {
+  start: { chip: "start-frame-chip", empty: "Choose a photo, or use “Animate” in Photo Studio.", get: () => selectedStartFrame, set: (url) => (selectedStartFrame = url) },
+  end: { chip: "end-frame-chip", empty: "The clip ends on this photo.", get: () => selectedEndFrame, set: (url) => (selectedEndFrame = url) },
+};
+
+function drawFramePhoto(which) {
+  const slot = framePhotos[which];
+  const url = slot.get();
+  const chip = document.getElementById(slot.chip);
+  const info = document.createElement("div");
+  info.style.cssText = "display:flex;align-items:center;gap:8px;min-width:0;flex:1";
+  if (url) {
+    const img = document.createElement("img");
+    img.className = "start-frame-thumb";
+    img.src = url;
+    img.alt = `${which} photo`;
+    info.appendChild(img);
+  }
+  const text = document.createElement("span");
+  text.className = url ? "tiny" : "muted tiny";
+  text.textContent = url ? `Clip ${which}s here` : slot.empty;
+  info.appendChild(text);
+  const choose = document.createElement("button");
+  choose.type = "button";
+  choose.className = "btn-secondary btn-sm";
+  choose.style.whiteSpace = "nowrap";
+  choose.textContent = url ? "Change" : "Choose photo";
+  choose.setAttribute("aria-label", `Choose ${which} photo`);
+  choose.onclick = () => {
+    const input = document.getElementById("frame-file");
+    input.value = "";
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      choose.disabled = true;
+      try {
+        const data = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error("Could not read that file"));
+          reader.readAsDataURL(file);
+        });
+        const res = await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: data, kind: "image" }) });
+        slot.set(res.url);
+        drawFramePhoto(which);
+      } catch (err) {
+        choose.disabled = false;
+        showToast(err.message, "error");
+      }
+    };
+    input.click();
+  };
+  chip.replaceChildren(info, choose);
+  if (url) {
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "btn-icon danger";
+    clear.innerHTML = ICO.x;
+    clear.title = `Remove ${which} photo`;
+    clear.onclick = () => {
+      slot.set(null);
+      drawFramePhoto(which);
+    };
+    chip.appendChild(clear);
+  }
+}
+
 function setStartFrame(url, promptHint = "") {
   selectedStartFrame = url;
-  const chip = document.getElementById("start-frame-chip");
-  if (!url) {
-    chip.innerHTML = `<span class="muted tiny">Generate a photo in Photo Studio and click “Animate in Video Studio”.</span>`;
-    return;
-  }
-  chip.innerHTML = `<div style="display:flex;align-items:center;gap:8px;min-width:0"><img class="start-frame-thumb" src="${url}" alt="Start frame"/><span class="tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Start frame ready</span></div>`;
-  const clearBtn = document.createElement("button");
-  clearBtn.type = "button";
-  clearBtn.className = "btn-icon danger";
-  clearBtn.innerHTML = ICO.x;
-  clearBtn.title = "Clear start frame";
-  clearBtn.onclick = () => setStartFrame(null);
-  chip.appendChild(clearBtn);
+  drawFramePhoto("start");
+  if (!url) return;
   setVideoMode("i2v");
   if (promptHint) {
     const inp = document.getElementById("quick-prompt-input");
@@ -1465,12 +1523,13 @@ function videoPayload() {
   const task = val("video-mode") || "t2v";
   const prompt = val("quick-prompt-input").trim();
   if (!prompt) throw new Error("Enter a prompt first");
-  if (task === "i2v" && !selectedStartFrame) throw new Error("Choose a start photo first");
+  if (task === "i2v" && !selectedStartFrame && !selectedEndFrame) throw new Error("Choose a start photo first");
   return {
     task, prompt, ...customDims("video"),
     style: val("quick-style"), aspect: val("quick-aspect"), resolution: val("video-resolution"), steps: Number(val("video-steps")),
     model_name: val("video-model"), duration_sec: Number(val("quick-duration")), accel_profile: val("quick-accel"),
-    recipe_id: val("quick-recipe") || null, start_image: task === "i2v" ? selectedStartFrame : null, lora_paths: videoLoras.value(),
+    recipe_id: val("quick-recipe") || null, start_image: task === "i2v" ? selectedStartFrame : null, end_image: task === "i2v" ? selectedEndFrame : null,
+    lora_paths: videoLoras.value(),
   };
 }
 
@@ -1825,6 +1884,8 @@ dropZone.addEventListener("drop", async (e) => {
 updateVideoResUI();
 updatePhotoResUI();
 initAssetBuilder();
+drawFramePhoto("start");
+drawFramePhoto("end");
 Promise.all([refreshHealth(), refreshModels(), refreshStarterModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
 
 // --- Asset & Sheet Builder (Character / Location / Scene) ---

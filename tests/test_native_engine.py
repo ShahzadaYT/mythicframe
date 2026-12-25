@@ -286,5 +286,12 @@ class TestNativeEngine(unittest.TestCase):
         self.assertEqual(size("quality", 1280, 720, card="8gb-low")[2], True)
 
 
+    def test_end_photo_line_follows_the_official_wording(self) -> None:
+        from engine.backends.native_h3 import end_photo_line
+
+        self.assertTrue(end_photo_line(2, 8).endswith("Picture 2 (from Shot 1) aligns with the 8.00-second mark of the target video."))
+        self.assertTrue(end_photo_line(1, 6).endswith("<Picture 1> (from [Shot 1]) aligns with the 6.00-second mark of the target video."))
+
+
 if __name__ == "__main__":
     unittest.main()

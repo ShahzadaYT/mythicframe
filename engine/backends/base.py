@@ -28,6 +28,7 @@ class GenerationRequest:
     text_encoders: dict[str, str] | None = None
     lora_paths: list[str] | None = None
     start_image: str | None = None
+    end_image: str | None = None
     source_video: str | None = None
     context_video: str | None = None
     character_sheet: str | None = None

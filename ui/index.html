@@ -15,7 +15,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.8.3</span>
+        <span class="version-tag" id="app-version-tag">v2.8.4</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -197,10 +197,11 @@
             </div>
 
             <div class="dock-group hidden" id="start-frame-group">
-              <div class="dock-label">Start Frame</div>
-              <div id="start-frame-chip" class="start-frame-chip">
-                <span class="muted tiny">Generate a photo in Photo Studio and click “Animate in Video Studio”.</span>
-              </div>
+              <div class="dock-label">Start Photo</div>
+              <div id="start-frame-chip" class="start-frame-chip"></div>
+              <div class="dock-label" style="margin-top:8px">End Photo <span class="muted">(optional, MiniMax H3)</span></div>
+              <div id="end-frame-chip" class="start-frame-chip"></div>
+              <input id="frame-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden />
             </div>
 
             <!-- Character Swap / Long Video Auto-Chaining Panel -->

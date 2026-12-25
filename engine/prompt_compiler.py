@@ -99,6 +99,9 @@ _MUSIC_LINE = re.compile(r"\b(background music|soundtrack|musical score|film sco
 _SCRIPTS = (("Japanese", r"[\u3040-\u30ff]"), ("Korean", r"[\uac00-\ud7af]"), ("Chinese", r"[\u4e00-\u9fff]"), ("Russian", r"[\u0400-\u04ff]"), ("Arabic", r"[\u0600-\u06ff]"))
 
 
+H3_START_PHOTO_LINE = "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
+
+
 def is_h3_prompt(text: str) -> bool:
     return "integrated_multimodal_description:" in text
 
@@ -139,7 +142,7 @@ def format_h3_prompt(
         f"non_diegetic_music: {' '.join(scored) or 'N/A'}",
     ]
     if first_frame:
-        fields.insert(0, "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.")
+        fields.insert(0, H3_START_PHOTO_LINE)
     return "\n\n".join(fields)
 
 

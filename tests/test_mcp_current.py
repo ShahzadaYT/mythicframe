@@ -71,6 +71,21 @@ class TestMcpCurrent(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "start_image"):
                 self.studio.dispatch_tool(tool, {"prompt": "p", "task": "i2v"})
 
+    def test_end_photo_goes_to_h3_only(self) -> None:
+        photo = self.data / "end \u00fc.png"
+        photo.write_bytes(b"x")
+        h3 = [{"model_id": "h", "name": "H3", "architecture": "minimax-h3", "kind": "video", "blocker": None}]
+        with mock.patch.object(self.studio, "model_choices", return_value=h3), mock.patch.object(self.studio, "enqueue_shot", return_value={"id": "j"}):
+            res = self.studio.quick_create("a car", task="i2v", end_image=str(photo))
+            self.assertEqual(res["model_name"], "h")  # Auto picks the model that can do it
+            self.assertEqual(json.loads(res["shot"]["options_json"])["end_image"], str(photo))
+            with self.assertRaisesRegex(ValueError, "Only MiniMax H3"):
+                self.studio.quick_create("a car", task="i2v", end_image=str(photo), model_name="ltx-something")
+            with self.assertRaisesRegex(ValueError, "Image to Video"):
+                self.studio.quick_create("a car", task="t2v", end_image=str(photo))
+        with self.assertRaisesRegex(ValueError, "not installed"):
+            self.studio.quick_create("a car", task="i2v", end_image=str(photo))
+
     def test_protocol(self) -> None:
         d = McpDispatcher(self.studio.dispatch_tool)
         self.assertEqual(d.handle({"id": 1, "method": "ping"})["result"], {})
