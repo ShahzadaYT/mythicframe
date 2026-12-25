@@ -109,6 +109,50 @@ class TestNativeEngine(unittest.TestCase):
         self.assertEqual(distilled_steps(stack["lora_paths"]), 4)
         self.assertIsNone(distilled_steps(["C:/film_look.safetensors@0.8"]))
 
+    def test_ltx25_pairs_its_own_parts_and_older_ltx_files_stay_blocked(self) -> None:
+        m, pre = self.root / "ltx", "model.diffusion_model."
+        ltx25 = {pre + "keyframes_abs_pos_embedding": ("F32", [1]), pre + "transformer_blocks.0.attn1.to_q.weight": ("I8", [1, 1])}
+        _fake(m / "diffusion_models" / "ltx-2.5-22b-distilled-int8.safetensors", ltx25)
+        _fake(m / "diffusion_models" / "ltx-2.3-22b-dev-fp8.safetensors", {pre + "transformer_blocks.0.attn1.to_q.weight": ("F8_E4M3", [1, 1])})
+        _fake(m / "vae" / "a-ltx-2.3-video-vae.safetensors", {"decoder.up_blocks.0.weight": ("F32", [1])})
+        _fake(m / "vae" / "ltx-2.5-video-vae.safetensors", {"decoder.diff_blocks.0.weight": ("F32", [1])})
+        _fake(m / "vae" / "a_minimax_h3_audio_vae.safetensors", {"decoder.x": ("F32", [1])})
+        _fake(m / "vae" / "ltx-2.5-audio-vae.safetensors", {"vocoder.x": ("F32", [1])})
+        _fake(m / "text_encoders" / "gemma_3_12b.safetensors", {"model.embed_tokens.weight": ("F32", [1, 1])})
+        self.studio.scan_models_folder(str(m))
+        blockers = {c["name"]: c["blocker"] for c in self.studio.model_choices()}
+        self.assertIn("LTX 2.5 text encoder", blockers["ltx-2.5-22b-distilled-int8"])
+        self.assertIn("only LTX 2.5", blockers["ltx-2.3-22b-dev-fp8"])
+        _fake(m / "text_encoders" / "gemma4-12b-ltx-2.5.safetensors", {"text_embedding_projection.video_aggregate_embed.weight": ("F32", [1])})
+        self.studio.scan_models_folder(str(m))
+        self.assertIsNone({c["name"]: c["blocker"] for c in self.studio.model_choices()}["ltx-2.5-22b-distilled-int8"])
+        stack = next(s for s in self.studio.get_pipeline_overview()["stacks"] if s["name"] == "ltx-2.5-22b-distilled-int8")
+        self.assertIn("ltx-2.5-audio-vae", stack["audio_vae_path"])
+        self.assertIn("ltx-2.5-video-vae", stack["vae_path"])
+        self.assertIn("gemma4", stack["text_encoders"]["gemma"])
+
+    @unittest.skipUnless(importlib.util.find_spec("torch") and importlib.util.find_spec("diffusers"), "needs the GPU packages")
+    def test_ltx_window_attention_matches_a_position_by_position_version(self) -> None:
+        import torch
+        from engine.backends.native_ltx import _WindowAttention
+
+        torch.manual_seed(0)
+        size, kernel = (7, 9, 10), (3, 5, 5)
+        q, k, v = (torch.randn(1, *size, 2, 8) for _ in range(3))
+
+        class Attn:
+            kernel_size, to_out = kernel, [torch.nn.Identity()]
+
+            def project_qkv(self, _x):
+                return q, k, v
+
+        got = _WindowAttention()(Attn(), torch.zeros(1, *size, 16)).reshape(q.shape)
+        for pos in ((0, 0, 0), (3, 4, 5), (6, 8, 9), (5, 7, 8)):
+            box = [slice(s := min(max(p - n // 2, 0), full - n), s + n) for p, n, full in zip(pos, kernel, size)]
+            keys, values = (x[0][tuple(box)].flatten(0, 2) for x in (k, v))
+            weights = torch.einsum("hc,nhc->hn", q[(0, *pos)], keys).softmax(-1)
+            self.assertTrue(torch.allclose(got[(0, *pos)], torch.einsum("hn,nhc->hc", weights, values), atol=1e-5), pos)
+
     def test_start_image_must_be_an_existing_image(self) -> None:
         with self.assertRaises(ValueError):
             self.studio.quick_create("a car", task="i2v", start_image="/media/missing.png")

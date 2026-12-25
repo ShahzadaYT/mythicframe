@@ -266,8 +266,8 @@ class TorchCudaBackend(EngineBackend):
             "accelerators": accelerators,
         }
 
-    def _generate_h3(self, req, output_dir, progress_cb, info, vcfg, steps, t0) -> GenerationResult:
-        """MiniMax H3 streams its own weights and makes sound, so it does not go through a Diffusers pipeline object."""
+    def _generate_with_sound(self, req, arch, output_dir, progress_cb, info, vcfg, steps, t0) -> GenerationResult:
+        """MiniMax H3 and LTX 2.5 stream their own weights and make sound, so they do not use a cached Diffusers pipeline."""
         import subprocess
         import wave
 
@@ -275,30 +275,38 @@ class TorchCudaBackend(EngineBackend):
         from PIL import Image, ImageOps  # type: ignore[import-not-found]
         import torch  # type: ignore[import-not-found]
 
-        from engine.backends import native_h3, native_loader
+        from engine.backends import native_h3, native_loader, native_ltx
         from engine.config import EngineConfig, _probe_nvidia_smi
 
+        ltx = arch == "ltx"
+        label = "LTX 2.5" if ltx else "MiniMax H3"
         if req.task == "t2i":
-            raise RuntimeError("MiniMax H3 makes video. Pick a photo model such as Z-Image.")
+            raise RuntimeError(f"{label} makes video. Pick a photo model such as Z-Image.")
         if not req.audio_vae_path or not Path(req.audio_vae_path).is_file():
-            raise RuntimeError("MiniMax H3 needs its audio VAE (minimax_h3_audio_vae). Scan the folder that holds it.")
+            vae_name = "ltx-2.5-audio-vae" if ltx else "minimax_h3_audio_vae"
+            raise RuntimeError(f"{label} needs its audio VAE ({vae_name}). Scan the folder that holds it.")
         plan = compute_turbo_hd_plan(
-            req.width, req.height, req.task, "minimax-h3", req.accel_profile, hires_fix=req.hires_fix, native_cap=vcfg.get("native_video_cap")
+            req.width, req.height, req.task, arch, req.accel_profile, hires_fix=req.hires_fix, native_cap=vcfg.get("native_video_cap")
         )
         size = (plan["gen_width"], plan["gen_height"])
         image = ImageOps.fit(Image.open(req.start_image).convert("RGB"), size) if req.task == "i2v" else None
         torch.cuda.empty_cache()
         # Other apps use the same card; running into shared memory is far slower than streaming a few more blocks.
         free_mib = ((_probe_nvidia_smi() or {}).get("vram_free_mib") or 0) - 2500
-        out = native_h3.generate(
-            model_path=req.model_path, video_vae=req.vae_path, audio_vae=req.audio_vae_path, text_encoder=req.text_encoders["qwen"],
-            loras=req.lora_paths or [], tokenizer=native_loader._tokenizer("minimax-h3", EngineConfig().data_dir), prompt=req.prompt,
-            width=size[0], height=size[1], num_frames=round(req.duration_sec * native_h3.FPS), steps=steps, seed=int(req.seed),
-            image=image, free_mib=free_mib, progress_cb=progress_cb,
+        data_dir, engine = EngineConfig().data_dir, native_ltx if ltx else native_h3
+        if ltx:
+            steps = native_ltx.STEPS
+            extra = {"text_encoder": req.text_encoders["gemma"], "tokenizer_dir": data_dir / "tokenizers" / "ltx"}
+        else:
+            extra = {"text_encoder": req.text_encoders["qwen"], "tokenizer": native_loader._tokenizer(arch, data_dir), "steps": steps}
+        out = engine.generate(
+            model_path=req.model_path, video_vae=req.vae_path, audio_vae=req.audio_vae_path, loras=req.lora_paths or [], prompt=req.prompt,
+            width=size[0], height=size[1], num_frames=round(req.duration_sec * engine.FPS), seed=int(req.seed),
+            image=image, free_mib=free_mib, progress_cb=progress_cb, **extra,
         )
         silent, wav = output_dir / f"{req.job_id}_silent.mp4", output_dir / f"{req.job_id}.wav"
         media_path = output_dir / f"{req.job_id}.mp4"
-        export_to_video(list(out["frames"]), str(silent), fps=native_h3.FPS)
+        export_to_video(list(out["frames"]), str(silent), fps=engine.FPS)
         with wave.open(str(wav), "wb") as f:
             f.setnchannels(out["audio"].shape[0])
             f.setsampwidth(2)
@@ -314,7 +322,7 @@ class TorchCudaBackend(EngineBackend):
         wav.unlink(missing_ok=True)
         if plan["upscale_needed"]:
             media_path = hires_upscale_media(media_path, output_dir / f"{req.job_id}_hd.mp4", plan["target_width"], plan["target_height"])
-        duration = len(out["frames"]) / native_h3.FPS
+        duration = len(out["frames"]) / engine.FPS
         return GenerationResult(
             backend=self.name,
             media_path=media_path,
@@ -325,7 +333,7 @@ class TorchCudaBackend(EngineBackend):
                 "backend": self.name, "gpu_name": info["gpu_name"], "accel_profile": req.accel_profile, "seed": req.seed, "steps": steps,
                 "model_path": req.model_path, "vae_path": req.vae_path, "audio_vae_path": req.audio_vae_path,
                 "text_encoders": req.text_encoders, "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"],
-                "scheduler": "MiniMaxH3Scheduler", "sound": True,
+                "scheduler": "FlowMatchEulerDiscreteScheduler" if ltx else "MiniMaxH3Scheduler", "sound": True,
             },
         )
 
@@ -400,8 +408,8 @@ class TorchCudaBackend(EngineBackend):
         speed_up = distilled_steps(req.lora_paths)
         if speed_up is not None:  # these LoRAs are trained for few steps without guidance; more makes it worse
             steps, eff_guidance = min(steps, speed_up), (1.0 if arch == "wan" else eff_guidance)
-        if model_p.is_file() and arch == "minimax-h3":
-            return self._generate_h3(req, output_dir, progress_cb, info, vcfg, steps, t0)
+        if model_p.is_file() and arch in ("minimax-h3", "ltx"):
+            return self._generate_with_sound(req, arch, output_dir, progress_cb, info, vcfg, steps, t0)
         embeds: dict = {}
         if native:
             from engine.config import EngineConfig

@@ -75,7 +75,7 @@ FAMILY_COMPAT: dict[str, dict[str, Any]] = {
     "ltx": {
         "latent_channels": 128,
         "compatible_vaes": {"vae-ltx"},
-        "compatible_encoders": {"t5xxl": {"t5xxl", "umt5"}},
+        "compatible_encoders": {"t5xxl": {"t5xxl", "umt5"}, "gemma": {"gemma"}},
         "blocked_encoders": {"music3"},
     },
     "wan": {
@@ -245,6 +245,37 @@ def _h3_blocker(path: Path, header: dict[str, Any], vae_path: str | None, encode
     return None
 
 
+def is_ltx25(path: str) -> bool:
+    """LTX 2.5 needs other parts than older LTX files; the file's own tensors tell them apart, names do not."""
+    p = Path(path)
+    if p.suffix.lower() != ".safetensors" or not p.is_file():
+        return False
+    try:
+        header = _header(str(p), p.stat().st_mtime)
+    except (OSError, ValueError):
+        return False
+    return "model.diffusion_model.keyframes_abs_pos_embedding" in header
+
+
+def _ltx_blocker(path: Path, header: dict[str, Any], vae_path: str | None, encoder_path: str | None) -> str | None:
+    if not is_ltx25(str(path)):
+        return "only LTX 2.5 distilled INT8 single files work so far"
+    if header.get("model.diffusion_model.transformer_blocks.0.attn1.to_q.weight", {}).get("dtype") != "I8":
+        return "only the INT8 version of LTX 2.5 works so far"
+    if "distilled" not in path.stem.lower():
+        return "only the distilled version of LTX 2.5 works so far"
+    if not vae_path or not Path(vae_path).is_file():
+        return "no LTX 2.5 video VAE paired"
+    if not any(k.startswith("decoder.diff_blocks.") for k in _header(vae_path, Path(vae_path).stat().st_mtime)):
+        return "needs the LTX 2.5 video VAE (ltx-2.5-video-vae)"
+    if not encoder_path or not Path(encoder_path).is_file():
+        return "no Gemma 4 text encoder paired"
+    encoder = _header(encoder_path, Path(encoder_path).stat().st_mtime)
+    if "text_embedding_projection.video_aggregate_embed.weight" not in encoder:
+        return "needs the LTX 2.5 text encoder (gemma4-12b-with-proj-ltx-2.5)"
+    return None
+
+
 def distilled_steps(lora_paths: list[str] | None) -> int | None:
     """Step count a speed-up LoRA was made for ("...turbo_4step..."), or None for ordinary LoRAs."""
     for ref in lora_paths or []:
@@ -270,6 +301,8 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
         return "unreadable file"
     if arch == "minimax-h3":
         return _h3_blocker(p, header, vae_path, (text_encoders or {}).get("qwen"))
+    if arch == "ltx":
+        return _ltx_blocker(p, header, vae_path, (text_encoders or {}).get("gemma"))
     if any(v.get("dtype") in ("I8", "I4") for v in header.values()):
         return "INT8/INT4 weights, needs the FP8, BF16 or FP16 version"
     if arch == "sdxl":
@@ -293,6 +326,7 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
 _FILE_HINTS: dict[str, tuple[str, ...]] = {
     "z-image": ("qwen_3_4b", "qwen3_4b", "qwen3-4b", "qwen-3-4b"),
     "minimax-h3": ("minimax_h3_int8", "minimax_h3_video_vae_int8", "minimax_h3_video_vae", "minimax_h3", "minimax-h3", "qwen3vl_32b"),
+    "ltx": ("ltx-2.5", "ltx_2.5", "ltx2.5", "ltx25", "gemma4"),
     "wan2.2-5b": ("wan2_2", "wan2.2", "wan22"),
     "wan": ("wan_2.1", "wan2_1", "wan2.1", "wan21"),
 }
@@ -510,6 +544,9 @@ def resolve_model_stacks(
             },
         )
         diff_path = str(dm.get("path") or "")
+        ltx25 = arch == "ltx" and is_ltx25(diff_path)
+        if ltx25:
+            spec = {**spec, "text_encoders": ["gemma"], "diffusers_class": "LTX2Pipeline"}
         self_contained = bool(diff_path) and Path(diff_path).is_dir() and (Path(diff_path) / "model_index.json").is_file()
 
         ov = ov_map.get(model_id) or {}
@@ -564,6 +601,8 @@ def resolve_model_stacks(
                     missing.append(f"text_encoder:{slot}")
 
         preset = dict(INFERENCE_PRESETS.get(arch, {"scheduler": "flow_match_euler", "guidance_scale": 4.5, "flow_shift": None}))
+        if ltx25:
+            preset.update(guidance_scale=1.0, flow_shift=1.0)  # distilled: no guidance
         stack_key = _compute_stack_key(
             diff_path,
             vae_path,

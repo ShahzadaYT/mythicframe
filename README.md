@@ -43,11 +43,11 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.7.0)
+## Highlights (v2.8.0)
 
-- **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 video with sound from the condensed INT8 files. Files larger than VRAM are streamed block by block. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
-- **LoRAs with a strength setting** for all three families (Diffusers and kohya naming). Speed-up LoRAs set their own step count, so H3 uses its 4-step LoRA automatically when it is installed.
-- **Not supported yet:** LTX 2.x single files, H3 reference (ref2va) and image models, NVFP4 H3 text encoder.
+- **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed block by block. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
+- **LoRAs with a strength setting** (Diffusers and kohya naming). Speed-up LoRAs set their own step count, so H3 uses its 4-step LoRA automatically when it is installed.
+- **Not supported yet:** LTX 2.3 and older single files, the LTX upscalers, H3 reference (ref2va) and image models, NVFP4 H3 text encoder.
 - **Unified 4-Stage Film Studio (`BUILD → Film Studio`):**
   1. **Pre-Prod (Blueprint & Bible):** 6 zero-LLM Cinematic Blueprints (*Noir Thriller*, *Product Commercial*, *Sci-Fi Trailer*, *Mini-Doc*, *Music Video*, *Vertical Short Drama*), editable Beat-Card Sequencer, and Story Bible (0 MB extra LLM VRAM).
   2. **Production (Shots & Queue):** Locked storyboard sequence, prompt preview, batch shoot, and live queue (optional Starter Templates drawer).
