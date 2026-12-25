@@ -14,7 +14,7 @@ import torch
 import torch.nn as nn
 
 from engine.backends.native_loader import PackedLinear, UnsupportedModelFile, apply_lora, quick_math, read_lora, split_strength
-from engine.prompt_compiler import H3_START_PHOTO_LINE
+from engine.prompt_compiler import H3_START_PHOTO_LINE, end_photo_line
 from engine.backends.weight_stream import BlockStream, WeightFile, cached_prompt
 
 FPS = 24
@@ -353,17 +353,6 @@ def load_audio_vae(path: str) -> nn.Module:
     model.register_to_config(**{k: f.read(k, "cpu").flatten().tolist() for k in ("latents_mean", "latents_std")})
     f.close()
     return model.to("cuda").requires_grad_(False)
-
-
-def end_photo_line(photos: int, seconds: float) -> str:
-    """MiniMax's fixed first line that ties the photos to the timeline (VIDEO_PROMPT_WRITING_GUIDE_base_en.md)."""
-    how = "How the reference pictures align with the target video \u2014 "
-    if photos == 2:
-        return (
-            f"{how}Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; "
-            f"Picture 2 (from Shot 1) aligns with the {seconds:.2f}-second mark of the target video."
-        )
-    return f"{how}<Picture 1> (from [Shot 1]) aligns with the {seconds:.2f}-second mark of the target video."
 
 
 def _run(blocks, components: dict, **inputs):
