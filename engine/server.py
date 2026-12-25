@@ -908,14 +908,15 @@ class MythicStudio:
             raise ValueError(f"Start image not found or not an image: {Path(ref).name}")
         return str(path)
 
-    def _reference_model(self) -> str | None:
-        """The condensed H3 file made for reference photos; same layers as the one for start and end photos."""
-        for m in self.db.list_models():
-            path = Path(m["path"])
-            if m["architecture"] == "minimax-h3" and "ref2va" in path.stem.lower() and path.is_file():
-                if run_blocker("minimax-h3", str(path), None, None) == H3_REFERENCE_BLOCKER:
-                    return str(path)
-        return None
+    def _reference_model(self, wanted: str = "") -> str | None:
+        """An H3 file made for reference photos: the one whose name contains wanted, else MiniMax's own first."""
+        found = [
+            m["path"] for m in self.db.list_models()
+            if m["architecture"] == "minimax-h3" and Path(m["path"]).is_file()
+            and run_blocker("minimax-h3", m["path"], None, None) == H3_REFERENCE_BLOCKER
+        ]
+        found = [p for p in found if wanted.lower() in Path(p).stem.lower()]
+        return min(found, key=lambda p: (not Path(p).stem.lower().startswith("minimax_h3_ref2va"), Path(p).stem.lower()), default=None)
 
     def _reference_loras(self, chosen: list[str]) -> list[str]:
         """Swap a speed-up LoRA for start/end photos for one made for reference photos; style LoRAs stay."""
@@ -1609,6 +1610,7 @@ class MythicStudio:
             start_image=opts.get("start_image") or None,
             end_image=opts.get("end_image") or None,
             reference_images=opts.get("reference_images") or None,
+            reference_model=opts.get("reference_model") or "",
             accel_profile="fast",
             hires_fix=True,
             lora_paths=opts.get("lora_paths"),
@@ -1651,6 +1653,7 @@ class MythicStudio:
         start_image: str | None = None,
         end_image: str | None = None,
         reference_images: list[Any] | None = None,
+        reference_model: str = "",
         project_name: str | None = None,
         hires_fix: bool = False,
         lora_paths: list[str] | None = None,
@@ -1687,6 +1690,8 @@ class MythicStudio:
                 raise ValueError("Reference photos work with Text to Video, without a start or end photo")
             if len(references) > 4:
                 raise ValueError("Use at most 4 reference photos")
+            if reference_model and self._reference_model(reference_model) is None:
+                raise ValueError(f"No installed H3 reference model is called {reference_model[:80]!r}")
             if self._reference_model() is None:
                 raise ValueError("Reference photos need the H3 reference model (minimax_h3_ref2va_pruned_int8_convrot). Press Find my models if you have it")
         if end_image or references:
@@ -1715,6 +1720,7 @@ class MythicStudio:
             "start_image": self._resolve_start_image(start_image) if start_image else None,
             "end_image": self._resolve_start_image(end_image) if end_image else None,
             "reference_images": references or None,
+            "reference_model": (reference_model or None) if references else None,
             "hires_fix": bool(hires_fix),
         }
         if lora_paths is not None:
@@ -2060,7 +2066,7 @@ class MythicStudio:
             if req.reference_images:
                 req = replace(
                     req, prompt=format_h3_reference_prompt(req.prompt, [r["name"] for r in opts["reference_images"]]),
-                    reference_model_path=self._reference_model(), lora_paths=self._reference_loras(req.lora_paths or []),
+                    reference_model_path=self._reference_model(opts.get("reference_model") or ""), lora_paths=self._reference_loras(req.lora_paths or []),
                 )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
             def report(progress: float) -> None:
@@ -2223,6 +2229,7 @@ class MythicStudio:
             "start_image": args.get("start_image") or None,
             "end_image": args.get("end_image") or None,
             "reference_images": args.get("reference_images") or None,
+            "reference_model": str(args.get("reference_model") or ""),
             "lora_paths": args.get("lora_paths"),
             "recipe_id": args.get("recipe_id") or None,
         }
@@ -3187,6 +3194,7 @@ def create_http_server(
                         start_image=body.get("start_image") or None,
                         end_image=body.get("end_image") or None,
                         reference_images=body.get("reference_images") or None,
+                        reference_model=str(body.get("reference_model") or ""),
                         project_name=body.get("project_name") or None,
                         hires_fix=bool(body.get("hires_fix", False)),
                         lora_paths=body.get("lora_paths"),
@@ -3294,6 +3302,7 @@ def create_http_server(
                         start_image=body.get("start_image") or None,
                         end_image=body.get("end_image") or None,
                         reference_images=body.get("reference_images") or None,
+                        reference_model=str(body.get("reference_model") or ""),
                         lora_paths=body.get("lora_paths"),
                     )
                     self._send_json(202, res)

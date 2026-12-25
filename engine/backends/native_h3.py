@@ -265,7 +265,12 @@ def load_transformer(path: str, loras: list[str], num_tokens: int, free_mib: int
     model.rope.to("cuda")
 
     for prefix in sorted({k.split(".")[0] + "." for k in f.header} - {"blocks.", "adaln_t_table.", "rope."}):
-        _fill(model, *_read_layers(f, prefix, _convert))
+        plain, packed = _read_layers(f, prefix, _convert)
+        for key, val in plain.items():  # Singularity shortened four weights but not their biases; a layer needs one type
+            bias = plain.get(key.removesuffix("weight") + "bias")
+            if bias is not None and bias.dtype == torch.float32:
+                plain[key] = val.float()
+        _fill(model, plain, packed)
     _check_filled(model, "transformer_blocks.")
 
     block_bytes = sum(v["data_offsets"][1] - v["data_offsets"][0] for k, v in f.header.items() if k.startswith("blocks.0."))

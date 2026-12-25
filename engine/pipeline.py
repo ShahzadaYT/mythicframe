@@ -221,7 +221,15 @@ def _header(path: str, _mtime: float) -> dict[str, Any]:
     with open(path, "rb") as f:
         header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
     header.pop("__metadata__", None)
-    return header
+    return plain_h3_names(header)
+
+
+def plain_h3_names(header: dict[str, Any]) -> dict[str, Any]:
+    """Community H3 files (Singularity) are packed like MiniMax's own, but put a prefix before every name."""
+    prefix = "model.diffusion_model."
+    if prefix + "adaln_t_table" not in header:
+        return header
+    return {key.removeprefix(prefix): val for key, val in header.items()}
 
 
 H3_REFERENCE_BLOCKER = "used by itself when you add reference photos; choose the fl2va file here"

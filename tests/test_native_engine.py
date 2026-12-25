@@ -138,6 +138,16 @@ class TestNativeEngine(unittest.TestCase):
         self.assertNotEqual(seen[0][1], seen[1][1])  # another LoRA must not reuse the loaded pipeline
         self.assertEqual([distilled_steps([n]) for n in ("h3_hyperflow_8step_v1", "draft_2step", "GOLD_V3-step00004500", "style_v4_step600")], [8, 2, None, None])
 
+    def test_community_reference_model_can_be_chosen(self) -> None:
+        dm = self.root / "models" / "diffusion_models"
+        names = {"adaln_t_table": ("F32", [4, 8]), "audio_patch_proj.weight": ("F32", [8, 8]), "blocks.0.attn.out_proj.weight": ("I8", [8, 8])}
+        own = _fake(dm / "minimax_h3_ref2va_int8.safetensors", names)
+        other = _fake(dm / "Minimax-h3_Singularity_ref2va_int8.safetensors", {"model.diffusion_model." + k: v for k, v in names.items()})
+        self.studio.scan_models_folder(str(self.root / "models"))
+        self.assertEqual(Path(self.studio._reference_model()), own)
+        self.assertEqual(Path(self.studio._reference_model("singularity")), other)
+        self.assertIsNone(self.studio._reference_model("missing"))
+
     def test_reference_photos_reach_the_engine(self) -> None:
         self._scan()
         photo = self.root / "p.png"

@@ -314,6 +314,7 @@ async function pickPhoto(use) {
 
 // People or products that must look the same: [{ path, name }], the name is used in the prompt.
 let referencePhotos = [];
+let referenceModel = "";
 function drawReferences() {
   const rows = referencePhotos.map((ref, i) => {
     const row = document.createElement("div");
@@ -356,7 +357,19 @@ function drawReferences() {
   const hint = document.createElement("div");
   hint.className = "muted tiny";
   hint.textContent = referencePhotos.length ? "Use the same names in your prompt." : "Keeps a person or product the same in every clip.";
-  document.getElementById("reference-list").replaceChildren(...rows, add, hint);
+  const models = modelChoices.filter((c) => (c.blocker || "").includes("reference photos")).map((c) => c.name);
+  const isOwn = (name) => name.toLowerCase().startsWith("minimax_h3_ref2va");
+  models.sort((a, b) => isOwn(b) - isOwn(a) || a.localeCompare(b));
+  const model = document.createElement("select");
+  model.id = "reference-model";
+  model.className = "dir-chip-select";
+  model.style.cssText = "width:100%;margin-top:6px";
+  model.setAttribute("aria-label", "Reference model");
+  model.append(...models.map((name) => new Option(isOwn(name) ? "MiniMax's own reference model" : name, name)));
+  if (models.includes(referenceModel)) model.value = referenceModel;
+  model.onchange = () => (referenceModel = model.value);
+  model.classList.toggle("hidden", models.length < 2 || !referencePhotos.length);
+  document.getElementById("reference-list").replaceChildren(...rows, add, hint, model);
 }
 
 function drawFramePhoto(which) {
@@ -700,6 +713,7 @@ function createLoraPicker(boxId, selectId, kind, onChange = () => {}) {
 async function refreshModels() {
   const { models, choices, loras, auto } = await api("/api/models");
   modelChoices = choices;
+  drawReferences();
   loraChoices = loras || {};
   autoModels = auto || {};
   syncModelDropdown("video-model", "video", choices);
@@ -1579,6 +1593,7 @@ function videoPayload() {
     model_name: val("video-model"), duration_sec: Number(val("quick-duration")), accel_profile: val("quick-accel"),
     recipe_id: val("quick-recipe") || null, start_image: task === "i2v" ? selectedStartFrame : null, end_image: task === "i2v" ? selectedEndFrame : null,
     reference_images: task === "t2v" && referencePhotos.length ? referencePhotos : null,
+    reference_model: task === "t2v" && referencePhotos.length ? referenceModel : "",
     lora_paths: videoLoras.value(),
   };
 }

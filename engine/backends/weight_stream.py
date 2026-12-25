@@ -21,6 +21,7 @@ import time
 import torch
 
 from engine.backends.native_loader import UnsupportedModelFile
+from engine.pipeline import plain_h3_names
 
 _DTYPES = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16, "I8": torch.int8, "U8": torch.uint8}
 _PAGE = 4096
@@ -209,6 +210,7 @@ class WeightFile:
         size = int.from_bytes(self._f.read(8), "little")
         self.header = json.loads(self._f.read(size))
         self.metadata = self.header.pop("__metadata__", None) or {}
+        self.header = plain_h3_names(self.header)
         self.base = 8 + size
         self.id = self.identity(path)
         self._loaded: tuple[_Layout, torch.Tensor] | None = None
