@@ -113,6 +113,38 @@ def end_photo_line(photos: int, seconds: float) -> str:
     return f"{how}<Picture 1> (from [Shot 1]) aligns with the {seconds:.2f}-second mark of the target video."
 
 
+def format_h3_reference_prompt(text: str, names: list[str]) -> str:
+    """MiniMax's six-part layout for clips with reference photos (VIDEO_PROMPT_WRITING_GUIDE_ref_en.md).
+
+    names: what each photo shows ("the woman"), one per photo; the same name twice means the same subject.
+    """
+    if "subject_definitions:" in text:
+        return text
+    subjects: dict[str, list[str]] = {}
+    for i, name in enumerate(names, start=1):
+        subjects.setdefault((name or "").strip().rstrip(".") or f"the subject of photo {i}", []).append(f"<Picture {i}>")
+    base = format_h3_prompt(text)
+    story, sound, music = (part.split(": ", 1)[1] for part in base.split("\n\n")[-3:])
+    story = story.removeprefix("[Shot 1] ")
+    look, _, action = story.partition(". ")
+    labels = []
+    for n, (name, pictures) in enumerate(subjects.items(), start=1):
+        labels.append(f"<Subject {n}>")
+        bare = re.sub(r"^(the|a|an)\s+", "", name, flags=re.I)
+        action, found = re.subn(rf"(?i)\b(?:the|a|an)?\s*\b{re.escape(bare)}\b", f" <Subject {n}>, {name},", action, count=1)
+        if not found:
+            action = f"<Subject {n}>, {name}, is in the scene. {action}"
+    action = re.sub(r"\s{2,}", " ", action).strip()
+    return "\n\n".join([
+        "subject_definitions:\n" + "\n".join(f"<Subject {n}> is {name} in {' and '.join(p)}." for n, (name, p) in enumerate(subjects.items(), start=1)),
+        f"summary:\n[reference generation] The target video shows {' and '.join(labels)} in one continuous shot.",
+        "retention_analysis:\n" + "\n".join(f"{x} (appears in [Shot 1]): fully_preserved - face, shape, colours, clothing and details are retained." for x in labels),
+        f"detailed_description:\nThe target video uses this style: {look}.\n[Shot 1] {action}",
+        f"overall_soundscape:\n{sound}",
+        f"non_diegetic_music:\n{music}",
+    ])
+
+
 def is_h3_prompt(text: str) -> bool:
     return "integrated_multimodal_description:" in text
 
@@ -135,7 +167,8 @@ def format_h3_prompt(
 
     story, heard, scored = [], [sound.strip()] if sound.strip() else [], [music.strip()] if music.strip() else []
     # A quoted line can hold full stops, so sentences are only split outside quotes.
-    for part in re.findall(r'(?:"[^"]*"|[^".!?\n]|\.(?=\d))+[.!?]*', text.strip()):
+    text = re.sub(r'([.!?]")\s+(?=[A-Z@])', r'\1\n', text.strip())  # a quoted line can also end the sentence
+    for part in re.findall(r'(?:"[^"]*"|[^".!?\n]|\.(?=\d))+[.!?]*', text):
         part = part.strip()
         if not re.search(r"\w", part):
             continue

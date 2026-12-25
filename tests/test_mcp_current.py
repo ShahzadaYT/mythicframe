@@ -86,6 +86,25 @@ class TestMcpCurrent(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not installed"):
             self.studio.quick_create("a car", task="i2v", end_image=str(photo))
 
+    def test_reference_photos_use_the_reference_model_and_its_lora(self) -> None:
+        photo = self.data / "p.png"
+        photo.write_bytes(b"x")
+        h3 = [{"model_id": "h", "name": "H3", "architecture": "minimax-h3", "kind": "video", "blocker": None}]
+        with mock.patch.object(self.studio, "model_choices", return_value=h3), mock.patch.object(self.studio, "enqueue_shot", return_value={"id": "j"}):
+            with self.assertRaisesRegex(ValueError, "reference model"):
+                self.studio.quick_create("the woman waves", reference_images=[{"path": str(photo)}])
+            with mock.patch.object(self.studio, "_reference_model", return_value="C:/ref2va.safetensors"):
+                res = self.studio.quick_create("the woman waves", reference_images=[{"path": str(photo), "name": "the woman"}, str(photo)])
+                self.assertEqual(json.loads(res["shot"]["options_json"])["reference_images"], [{"path": str(photo), "name": "the woman"}, {"path": str(photo), "name": ""}])
+                for bad in ({"task": "i2v", "start_image": str(photo)}, {"reference_images": [str(photo)] * 5}, {"model_name": "ltx-x"}):
+                    with self.assertRaises(ValueError):
+                        self.studio.quick_create("x", **{"reference_images": [str(photo)], **bad})
+        files = ["C:/l/h3_ref2v_turbo_8step_v1.safetensors", "C:/l/h3_ref2v_flex_4step_lite.safetensors", "C:/l/h3_fl2v_turbo_4step.safetensors"]
+        with mock.patch.object(self.studio.db, "list_models", return_value=[{"path": p, "name": p, "architecture": "lora"} for p in files]):
+            self.assertEqual(self.studio._reference_loras([files[2], "C:/l/style.safetensors@0.8"]), [files[0], "C:/l/style.safetensors@0.8"])
+            self.assertEqual(self.studio._reference_loras([files[1]]), [files[1]])
+            self.assertEqual(self.studio._reference_loras(["C:/l/style.safetensors"]), ["C:/l/style.safetensors"])
+
     def test_protocol(self) -> None:
         d = McpDispatcher(self.studio.dispatch_tool)
         self.assertEqual(d.handle({"id": 1, "method": "ping"})["result"], {})

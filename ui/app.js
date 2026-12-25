@@ -275,6 +275,7 @@ function setVideoMode(mode) {
   document.querySelectorAll("#video-mode-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   document.getElementById("video-mode").value = mode;
   document.getElementById("start-frame-group").classList.toggle("hidden", mode !== "i2v");
+  document.getElementById("reference-group").classList.toggle("hidden", mode !== "t2v");
   const swapPanel = document.getElementById("swap-controls-panel");
   const stdPanel = document.getElementById("standard-video-controls");
   if (swapPanel) swapPanel.classList.toggle("hidden", mode !== "swap");
@@ -289,6 +290,74 @@ const framePhotos = {
   start: { chip: "start-frame-chip", empty: "Choose a photo, or use “Animate” in Photo Studio.", get: () => selectedStartFrame, set: (url) => (selectedStartFrame = url) },
   end: { chip: "end-frame-chip", empty: "The clip ends on this photo.", get: () => selectedEndFrame, set: (url) => (selectedEndFrame = url) },
 };
+
+async function pickPhoto(use) {
+  const input = document.getElementById("frame-file");
+  input.value = "";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error("Could not read that file"));
+        reader.readAsDataURL(file);
+      });
+      use((await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: data, kind: "image" }) })).url);
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+  input.click();
+}
+
+// People or products that must look the same: [{ path, name }], the name is used in the prompt.
+let referencePhotos = [];
+function drawReferences() {
+  const rows = referencePhotos.map((ref, i) => {
+    const row = document.createElement("div");
+    row.className = "start-frame-chip";
+    row.style.marginBottom = "6px";
+    const img = document.createElement("img");
+    img.className = "start-frame-thumb";
+    img.src = ref.path;
+    img.alt = ref.name || `Reference ${i + 1}`;
+    const name = document.createElement("input");
+    name.type = "text";
+    name.maxLength = 80;
+    name.value = ref.name;
+    name.placeholder = "Who or what? e.g. the woman";
+    name.setAttribute("aria-label", `Name of reference ${i + 1}`);
+    name.style.cssText = "flex:1;min-width:0";
+    name.oninput = () => (ref.name = name.value.trim());
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "btn-icon danger";
+    clear.innerHTML = ICO.x;
+    clear.title = "Remove this photo";
+    clear.onclick = () => {
+      referencePhotos.splice(i, 1);
+      drawReferences();
+    };
+    row.append(img, name, clear);
+    return row;
+  });
+  const add = document.createElement("button");
+  add.type = "button";
+  add.id = "reference-add-btn";
+  add.className = "btn-secondary btn-sm";
+  add.textContent = "Add photo";
+  add.classList.toggle("hidden", referencePhotos.length >= 4);
+  add.onclick = () => pickPhoto((url) => {
+    referencePhotos.push({ path: url, name: "" });
+    drawReferences();
+  });
+  const hint = document.createElement("div");
+  hint.className = "muted tiny";
+  hint.textContent = referencePhotos.length ? "Use the same names in your prompt." : "Keeps a person or product the same in every clip.";
+  document.getElementById("reference-list").replaceChildren(...rows, add, hint);
+}
 
 function drawFramePhoto(which) {
   const slot = framePhotos[which];
@@ -313,30 +382,10 @@ function drawFramePhoto(which) {
   choose.style.whiteSpace = "nowrap";
   choose.textContent = url ? "Change" : "Choose photo";
   choose.setAttribute("aria-label", `Choose ${which} photo`);
-  choose.onclick = () => {
-    const input = document.getElementById("frame-file");
-    input.value = "";
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return;
-      choose.disabled = true;
-      try {
-        const data = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(new Error("Could not read that file"));
-          reader.readAsDataURL(file);
-        });
-        const res = await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: data, kind: "image" }) });
-        slot.set(res.url);
-        drawFramePhoto(which);
-      } catch (err) {
-        choose.disabled = false;
-        showToast(err.message, "error");
-      }
-    };
-    input.click();
-  };
+  choose.onclick = () => pickPhoto((url) => {
+    slot.set(url);
+    drawFramePhoto(which);
+  });
   chip.replaceChildren(info, choose);
   if (url) {
     const clear = document.createElement("button");
@@ -1529,6 +1578,7 @@ function videoPayload() {
     style: val("quick-style"), aspect: val("quick-aspect"), resolution: val("video-resolution"), steps: Number(val("video-steps")),
     model_name: val("video-model"), duration_sec: Number(val("quick-duration")), accel_profile: val("quick-accel"),
     recipe_id: val("quick-recipe") || null, start_image: task === "i2v" ? selectedStartFrame : null, end_image: task === "i2v" ? selectedEndFrame : null,
+    reference_images: task === "t2v" && referencePhotos.length ? referencePhotos : null,
     lora_paths: videoLoras.value(),
   };
 }
@@ -1886,6 +1936,7 @@ updatePhotoResUI();
 initAssetBuilder();
 drawFramePhoto("start");
 drawFramePhoto("end");
+drawReferences();
 Promise.all([refreshHealth(), refreshModels(), refreshStarterModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
 
 // --- Asset & Sheet Builder (Character / Location / Scene) ---

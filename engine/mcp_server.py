@@ -40,6 +40,11 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 "style": {"type": "string"},
                 "start_image": {"type": "string", "description": "Image file path to start on (task i2v)"},
                 "end_image": {"type": "string", "description": "Image file path to end on (task i2v, MiniMax H3 only), with or without start_image"},
+                "reference_images": {
+                    "type": "array",
+                    "description": "Task t2v, MiniMax H3: up to 4 photos of a person or product to keep the same. Use the same names in the prompt",
+                    "items": {"type": "object", "properties": {"path": {"type": "string"}, "name": {"type": "string", "description": "What it shows, e.g. the woman"}}, "required": ["path"]},
+                },
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},
@@ -463,6 +468,11 @@ TOOLS: list[dict[str, Any]] = [
                 "hires_fix": {"type": "boolean"},
                 "start_image": {"type": "string", "description": "Image file path to start on (task i2v)"},
                 "end_image": {"type": "string", "description": "Image file path to end on (task i2v, MiniMax H3 only), with or without start_image"},
+                "reference_images": {
+                    "type": "array",
+                    "description": "Task t2v, MiniMax H3: up to 4 photos of a person or product to keep the same. Use the same names in the prompt",
+                    "items": {"type": "object", "properties": {"path": {"type": "string"}, "name": {"type": "string", "description": "What it shows, e.g. the woman"}}, "required": ["path"]},
+                },
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},

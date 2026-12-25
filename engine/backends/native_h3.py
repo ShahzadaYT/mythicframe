@@ -366,7 +366,7 @@ def _run(blocks, components: dict, **inputs):
 @torch.inference_mode()
 def generate(
     *, model_path: str, video_vae: str, audio_vae: str, text_encoder: str, loras: list[str], tokenizer, prompt: str,
-    width: int, height: int, num_frames: int, steps: int, seed: int, image=None, end_image=None, free_mib: int, progress_cb=None, cache_dir: Path | None = None,
+    width: int, height: int, num_frames: int, steps: int, seed: int, image=None, end_image=None, references: list | None = None, free_mib: int, progress_cb=None, cache_dir: Path | None = None,
     video_shift: float = 12.0,
 ) -> dict:
     """Returns {"frames": (N, H, W, 3) floats, "audio": (2, samples) tensor, "sampling_rate": int, "resident_blocks": int}."""
@@ -377,7 +377,7 @@ def generate(
     tick = progress_cb or (lambda _p: None)
     num_frames = max(1, round((num_frames - 5) / 17)) * 17 + 5  # the VAE decodes 17n + 5 frames
     anchors = tuple(name for name, photo in (("first", image), ("last", end_image)) if photo is not None)
-    images = [photo for photo in (image, end_image) if photo is not None]
+    images = [photo for photo in (image, end_image) if photo is not None] or list(references or [])
     if end_image is not None:
         body = prompt.removeprefix(H3_START_PHOTO_LINE).lstrip()  # only one line may tie photos to the timeline
         prompt = end_photo_line(len(images), num_frames / FPS) + "\n\n" + body
@@ -389,12 +389,17 @@ def generate(
         vae = load_video_vae(video_vae, "encoder")
         state = _run(h3.MiniMaxH3KeyframeVaeEncoderStep(), {"vae": vae}, keyframes=images)
         cond |= {"condition_latents": state.get("condition_latents"), "keyframe_anchors": anchors}
+        if references:
+            from diffusers.modular_pipelines.minimax_h3.references import MiniMaxH3ImageReference
+
+            del cond["keyframe_anchors"]
+            cond |= {"normalized_references": [MiniMaxH3ImageReference(image=x) for x in images], "audio_condition_latents": []}
         del vae
         gc.collect()
         torch.cuda.empty_cache()
 
     video_tokens = (width // 32) * (height // 32) * ((num_frames - 5) // 17 * 5 + 2)
-    tokens = video_tokens + len(cond["text_token_tags"])
+    tokens = video_tokens + len(cond["text_token_tags"]) + sum((w // 32) * (h // 32) for w, h in (photo.size for photo in references or []))
     transformer = load_transformer(model_path, loras, tokens, free_mib)
     tick(0.35)
     done = 0
@@ -405,13 +410,13 @@ def generate(
         tick(min(0.85, 0.35 + 0.5 * done / steps))
 
     transformer.register_forward_hook(count)
-    blocks = h3.MiniMaxH3FL2VACoreDenoiseStep() if images else h3.MiniMaxH3CoreDenoiseStep()
+    blocks = h3.MiniMaxH3Ref2VACoreDenoiseStep() if references else h3.MiniMaxH3FL2VACoreDenoiseStep() if images else h3.MiniMaxH3CoreDenoiseStep()
     try:
         with quick_math(transformer_minimax_h3):
             state = _run(
                 blocks,
                 {
-                    "transformer": transformer,
+                    "transformer_ref" if references else "transformer": transformer,
                     "scheduler": MiniMaxH3Scheduler(shift=video_shift),
                     "audio_scheduler": MiniMaxH3Scheduler(shift=3.0),
                 },

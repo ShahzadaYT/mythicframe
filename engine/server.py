@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import base64
@@ -46,6 +47,7 @@ from engine.mcp_server import McpDispatcher, build_openapi_schema
 from engine.library import find_model_folders, is_inside, library_target, place_in_library, same_file_keys
 from engine.models import inspect_model_file, scan_models_folder
 from engine.pipeline import (
+    H3_REFERENCE_BLOCKER,
     _classify_record,
     distilled_steps,
     lora_blocker,
@@ -93,7 +95,7 @@ from engine.creator import (
     get_creator_meta,
     randomize_creator_story,
 )
-from engine.prompt_compiler import _infer_family, compile_model_prompt, expand_idea
+from engine.prompt_compiler import _infer_family, compile_model_prompt, expand_idea, format_h3_reference_prompt
 from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import (
@@ -906,6 +908,24 @@ class MythicStudio:
             raise ValueError(f"Start image not found or not an image: {Path(ref).name}")
         return str(path)
 
+    def _reference_model(self) -> str | None:
+        """The condensed H3 file made for reference photos; same layers as the one for start and end photos."""
+        for m in self.db.list_models():
+            path = Path(m["path"])
+            if m["architecture"] == "minimax-h3" and "ref2va" in path.stem.lower() and path.is_file():
+                if run_blocker("minimax-h3", str(path), None, None) == H3_REFERENCE_BLOCKER:
+                    return str(path)
+        return None
+
+    def _reference_loras(self, chosen: list[str]) -> list[str]:
+        """Swap a speed-up LoRA for start/end photos for one made for reference photos; style LoRAs stay."""
+        kept = [ref for ref in chosen if distilled_steps([ref]) is None or "ref2v" in ref.lower()]
+        if any(distilled_steps([ref]) for ref in kept) or len(kept) == len(chosen):
+            return kept
+        speed = [m["path"] for m in self.db.list_models() if "ref2v" in Path(m["path"]).stem.lower() and distilled_steps([m["path"]]) and "int8" not in m["path"].lower() and _classify_record(m)[0] == "lora"]
+        speed.sort(key=lambda p: ("turbo_8step" not in p.lower(), "lite" not in p.lower(), p))
+        return [*speed[:1], *kept]
+
     def import_workflow(self, workflow: dict) -> dict[str, Any]:
         """Read a ComfyUI workflow and match its model and LoRAs with the installed files, by file name."""
         recipe = compile_comfy_workflow(workflow).to_dict()
@@ -1587,6 +1607,7 @@ class MythicStudio:
             negative_prompt=str(opts.get("negative_prompt") or ""),
             start_image=opts.get("start_image") or None,
             end_image=opts.get("end_image") or None,
+            reference_images=opts.get("reference_images") or None,
             accel_profile="fast",
             hires_fix=True,
             lora_paths=opts.get("lora_paths"),
@@ -1628,6 +1649,7 @@ class MythicStudio:
         seed: int | None = None,
         start_image: str | None = None,
         end_image: str | None = None,
+        reference_images: list[Any] | None = None,
         project_name: str | None = None,
         hires_fix: bool = False,
         lora_paths: list[str] | None = None,
@@ -1655,12 +1677,25 @@ class MythicStudio:
         if end_image:
             if task != "i2v":
                 raise ValueError("An end photo needs Image to Video (task i2v)")
+        references = []
+        for item in reference_images or []:
+            item = item if isinstance(item, dict) else {"path": item}
+            references.append({"path": self._resolve_start_image(str(item.get("path") or "")), "name": str(item.get("name") or "").strip()[:80]})
+        if references:
+            if task != "t2v" or start_image or end_image:
+                raise ValueError("Reference photos work with Text to Video, without a start or end photo")
+            if len(references) > 4:
+                raise ValueError("Use at most 4 reference photos")
+            if self._reference_model() is None:
+                raise ValueError("Reference photos need the H3 reference model (minimax_h3_ref2va_pruned_int8_convrot). Press Find my models if you have it")
+        if end_image or references:
+            what = "end on a chosen photo" if end_image else "use reference photos"
             ready = [c["model_id"] for c in self.model_choices() if c["architecture"] == "minimax-h3" and c["blocker"] is None]
             if not ready:
-                raise ValueError("An end photo needs MiniMax H3, which is not installed or cannot run here")
+                raise ValueError(f"Only MiniMax H3 can {what}, and it is not installed or cannot run here")
             stack = resolve_stack_for_request(chosen_model, self.db.list_models(), self.db.list_model_overrides()) if chosen_model else None
             if chosen_model and (stack is None or stack.architecture != "minimax-h3"):
-                raise ValueError("Only MiniMax H3 can end on a chosen photo. Choose H3, or remove the end photo")
+                raise ValueError(f"Only MiniMax H3 can {what}. Choose H3, or remove the photo")
             chosen_model = chosen_model or ready[0]
         if lora_paths is not None:
             chosen_model, lora_paths = self._check_loras(lora_paths, chosen_model, task)
@@ -1678,6 +1713,7 @@ class MythicStudio:
             "accel_profile": accel_profile,
             "start_image": self._resolve_start_image(start_image) if start_image else None,
             "end_image": self._resolve_start_image(end_image) if end_image else None,
+            "reference_images": references or None,
             "hires_fix": bool(hires_fix),
         }
         if lora_paths is not None:
@@ -2017,8 +2053,14 @@ class MythicStudio:
                 accel_profile=opts.get("accel_profile") or "balanced",
                 start_image=opts.get("start_image"),
                 end_image=opts.get("end_image"),
+                reference_images=[r["path"] for r in opts.get("reference_images") or []] or None,
                 title=shot["title"],
             )
+            if req.reference_images:
+                req = replace(
+                    req, prompt=format_h3_reference_prompt(req.prompt, [r["name"] for r in opts["reference_images"]]),
+                    reference_model_path=self._reference_model(), lora_paths=self._reference_loras(req.lora_paths or []),
+                )
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
             def report(progress: float) -> None:
                 if self._is_cancelled(job_id):
@@ -2179,6 +2221,7 @@ class MythicStudio:
             "seed": args.get("seed"),
             "start_image": args.get("start_image") or None,
             "end_image": args.get("end_image") or None,
+            "reference_images": args.get("reference_images") or None,
             "lora_paths": args.get("lora_paths"),
             "recipe_id": args.get("recipe_id") or None,
         }
@@ -3142,6 +3185,7 @@ def create_http_server(
                         seed=seed_val,
                         start_image=body.get("start_image") or None,
                         end_image=body.get("end_image") or None,
+                        reference_images=body.get("reference_images") or None,
                         project_name=body.get("project_name") or None,
                         hires_fix=bool(body.get("hires_fix", False)),
                         lora_paths=body.get("lora_paths"),
@@ -3248,6 +3292,7 @@ def create_http_server(
                         recipe_id=body.get("recipe_id") or None,
                         start_image=body.get("start_image") or None,
                         end_image=body.get("end_image") or None,
+                        reference_images=body.get("reference_images") or None,
                         lora_paths=body.get("lora_paths"),
                     )
                     self._send_json(202, res)

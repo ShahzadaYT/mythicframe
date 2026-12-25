@@ -218,6 +218,16 @@ def video_size_plan(req, arch: str | None, profile: str, vcfg: dict) -> dict:
     )
 
 
+def _reference_photo(path: str):
+    """A reference keeps its own shape. H3 was made for 2048 px on the short side; 1024 needs a quarter of the memory."""
+    from PIL import Image, ImageOps
+
+    photo = ImageOps.exif_transpose(Image.open(path)).convert("RGB")
+    k = 1024 / min(photo.size)
+    w, h = (max(1024, min(2048, round(x * k / 32) * 32)) for x in photo.size)
+    return ImageOps.fit(photo, (w, h))
+
+
 def add_sound(video: Path, wav: Path, out: Path, duration: float) -> None:
     """Join picture and sound, fitting the sound to the picture. (-shortest with a copied picture drops the last frames.)"""
     import subprocess
@@ -338,10 +348,10 @@ class TorchCudaBackend(EngineBackend):
         else:
             extra = {
                 "text_encoder": req.text_encoders["qwen"], "tokenizer": native_loader._tokenizer(arch, data_dir), "steps": steps,
-                "end_image": photo(req.end_image),
+                "end_image": photo(req.end_image), "references": [_reference_photo(p) for p in req.reference_images or []],
             }
         settings = dict(
-            model_path=req.model_path, video_vae=req.vae_path, audio_vae=req.audio_vae_path, loras=req.lora_paths or [], prompt=req.prompt,
+            model_path=req.reference_model_path or req.model_path, video_vae=req.vae_path, audio_vae=req.audio_vae_path, loras=req.lora_paths or [], prompt=req.prompt,
             width=size[0], height=size[1], num_frames=round(req.duration_sec * engine.FPS), seed=int(req.seed),
             image=image, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache", **extra,
         )

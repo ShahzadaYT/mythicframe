@@ -138,6 +138,27 @@ class TestNativeEngine(unittest.TestCase):
         self.assertNotEqual(seen[0][1], seen[1][1])  # another LoRA must not reuse the loaded pipeline
         self.assertEqual([distilled_steps([n]) for n in ("h3_hyperflow_8step_v1", "draft_2step", "GOLD_V3-step00004500", "style_v4_step600")], [8, 2, None, None])
 
+    def test_reference_photos_reach_the_engine(self) -> None:
+        self._scan()
+        photo = self.root / "p.png"
+        photo.write_bytes(b"png")
+        model = next(c for c in self.studio.model_choices() if "Wan2_2" in c["name"])
+        cuda, seen = self.studio.registry._by_name["torch_cuda"], []
+
+        def fake_generate(req, out_dir, progress_cb=None):
+            seen.append(req)
+            return GenerationResult("torch_cuda", photo, None, 1.0, 1, {})
+
+        with patch.object(cuda, "probe", return_value={"available": True, "reason": "mock"}), patch.object(cuda, "generate", fake_generate), \
+                patch.object(self.studio, "model_choices", return_value=[{**model, "architecture": "minimax-h3"}]), \
+                patch.object(self.studio, "_reference_model", return_value="C:/ref2va.safetensors"):
+            res = self.studio.quick_create("the woman waves", task="t2v", reference_images=[{"path": str(photo), "name": "the woman"}])
+            self.studio._jobs.put(None)
+            self.studio._worker.join(timeout=15)
+        self.assertIsNone(self.studio.db.get_job(res["job"]["id"])["error"])
+        self.assertEqual((seen[0].reference_images, seen[0].reference_model_path), ([str(photo)], "C:/ref2va.safetensors"))
+        self.assertIn("<Subject 1> is the woman in <Picture 1>.", seen[0].prompt)
+
     def test_running_render_stops_when_cancelled(self) -> None:
         self._scan()
         cuda, reached = self.studio.registry._by_name["torch_cuda"], []

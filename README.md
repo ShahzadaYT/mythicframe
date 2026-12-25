@@ -43,16 +43,17 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.8.4)
+## Highlights (v2.8.5)
 
 - **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed: blocks stay in ordinary memory between steps and the next one loads while the card computes. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
 - **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Model & Quality in Video and Photo Studio; only LoRAs that fit the chosen model are offered. Speed-up LoRAs set their own step count, so H3 uses its 4-step LoRA automatically when it is installed.
 - **Shares the GPU politely:** free GPU memory is shown at the top, a render can be stopped at any step, none starts with less than 5 GB free, and models are released after 3 idle minutes.
 - **Start and end photos:** pick your own photo for a clip to start on; with MiniMax H3 also one to end on, or both for a smooth move between two shots.
+- **Reference photos (MiniMax H3):** up to 4 photos keep a person or product the same in every clip.
 - **RTX upscaling** to 1080p or 4K in seconds with NVIDIA's RTX Video Super Resolution (optional, installed by `setup.ps1` under NVIDIA's own licence).
 - **Opens normal ComfyUI workflow files**, matches the model and LoRAs with what you have, and saves them as one-click presets.
 - **Quality renders 720p for real** on 16 GB and larger NVIDIA cards; the faster profiles render smaller and enlarge.
-- **Not supported yet:** INT8 LoRAs, LTX 2.3 and older single files, the LTX upscalers, H3 reference (ref2va) and image models, NVFP4 H3 text encoder.
+- **Not supported yet:** INT8 LoRAs, LTX 2.3 and older single files, the LTX upscalers, H3 image models, NVFP4 H3 text encoder.
 - **Unified 4-Stage Film Studio (`BUILD → Film Studio`):**
   1. **Pre-Prod (Blueprint & Bible):** 6 zero-LLM Cinematic Blueprints (*Noir Thriller*, *Product Commercial*, *Sci-Fi Trailer*, *Mini-Doc*, *Music Video*, *Vertical Short Drama*), editable Beat-Card Sequencer, and Story Bible (0 MB extra LLM VRAM).
   2. **Production (Shots & Queue):** Locked storyboard sequence, prompt preview, batch shoot, and live queue (optional Starter Templates drawer).

@@ -13,7 +13,7 @@ from urllib import request as urlreq
 
 from engine.config import EngineConfig
 from engine.mcp_server import TOOLS
-from engine.prompt_compiler import compile_model_prompt, expand_idea, extract_at_tags, format_h3_prompt
+from engine.prompt_compiler import compile_model_prompt, expand_idea, extract_at_tags, format_h3_prompt, format_h3_reference_prompt
 from engine.server import MythicStudio, create_http_server
 
 
@@ -77,6 +77,14 @@ class TestPromptCompiler(unittest.TestCase):
         )
         self.assertIsNone(run('She says "wow".'))
         self.assertIsNone(expand_idea("x", endpoint="http://127.0.0.1:1", timeout=0.5))
+
+    def test_h3_reference_layout_names_each_photo(self) -> None:
+        text = format_h3_reference_prompt('The woman lifts the blue mug and smiles. We hear birds.', ["the woman", "the blue mug", "the woman"])
+        self.assertIn("<Subject 1> is the woman in <Picture 1> and <Picture 3>.\n<Subject 2> is the blue mug in <Picture 2>.", text)
+        self.assertIn("[Shot 1] <Subject 1>, the woman, lifts <Subject 2>, the blue mug, and smiles.", text)
+        self.assertIn("overall_soundscape:\nWe hear birds.", text)
+        self.assertIn("<Subject 1>, the subject of photo 1, is in the scene.", format_h3_reference_prompt("Rain falls.", [""]))
+        self.assertEqual(format_h3_reference_prompt(text, ["x"]), text)
 
     def test_h3_timeline_keeps_every_sentence(self) -> None:
         txt = compile_model_prompt("One. Two. Three. Four five.", model="minimax-h3", duration_sec=5)["compiled_prompt"]

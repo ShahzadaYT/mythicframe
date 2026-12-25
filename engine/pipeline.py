@@ -224,12 +224,15 @@ def _header(path: str, _mtime: float) -> dict[str, Any]:
     return header
 
 
+H3_REFERENCE_BLOCKER = "used by itself when you add reference photos; choose the fl2va file here"
+
+
 def _h3_blocker(path: Path, header: dict[str, Any], vae_path: str | None, encoder_path: str | None) -> str | None:
     name = path.stem.lower()
     if "adaln_t_table" not in header or "audio_patch_proj.weight" not in header:
         return "only the condensed (pruned) INT8 H3 video files work so far"
     if "ref2va" in name or "ref2v" in name:
-        return "the reference version of H3 is not supported yet, use the fl2va file"
+        return H3_REFERENCE_BLOCKER
     if header.get("blocks.0.attn.out_proj.weight", {}).get("dtype") != "I8":
         return "only the INT8 version works so far"
     if not vae_path or not Path(vae_path).is_file():
