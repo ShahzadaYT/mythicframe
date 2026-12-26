@@ -51,6 +51,7 @@ from engine.pipeline import (
     H3_REFERENCE_BLOCKER,
     _classify_record,
     distilled_steps,
+    lora_purpose,
     lora_blocker,
     lora_note,
     with_loras,
@@ -847,7 +848,7 @@ class MythicStudio:
                 "model_id": s["model_id"],
                 "name": s["name"],
                 "architecture": s["architecture"],
-                "kind": s["kind"],
+                "kind": s["kind"] if s["architecture"] != "unknown" else "other",  # detectors and other helpers are not video models
                 "blocker": run_blocker(s["architecture"], s["diffusion_path"], s.get("vae_path"), s.get("text_encoders")),
             }
             for s in stacks
@@ -863,10 +864,32 @@ class MythicStudio:
             path = s["diffusion_path"]
             if run_blocker(s["architecture"], path, s.get("vae_path"), s.get("text_encoders")) is None:
                 fits = [
-                    {"path": x["path"], "name": x["name"], "note": lora_note(x["path"], path), "steps": distilled_steps([x["path"]])}
+                    {"path": x["path"], "name": x["name"], "note": lora_note(x["path"], path), "steps": distilled_steps([x["path"]]), "purpose": lora_purpose(x["name"])}
                     for x in loras if lora_blocker(x["path"], path) is None
                 ]
                 out[s["model_id"]] = sorted(fits, key=lambda x: (x["note"] is not None, x["name"].lower()))
+        return out
+
+    def quality_choices(self) -> dict[str, list[dict[str, Any]]]:
+        """The Quality buttons: tested settings for the best installed model, [] when it is not there.
+        seconds: measured on an RTX 4080 SUPER, for a photo or for a clip of 1 and of 5 seconds."""
+        ready = {c["architecture"]: c["model_id"] for c in reversed(self.model_choices()) if c["blocker"] is None}
+        loras = [m["path"] for m in self.db.list_models() if _classify_record(m)[0] == "lora"]
+        out: dict[str, list[dict[str, Any]]] = {"video": [], "photo": []}
+
+        def add(kind: str, arch: str, id: str, label: str, note: str, steps: int, seconds: list[int], lora: str = "") -> None:
+            speed = next((p for p in loras if lora and re.search(lora, Path(p).stem.lower())), None)
+            if arch in ready and (speed or not lora):
+                out[kind].append({
+                    "id": id, "label": label, "note": note, "model_id": ready[arch], "steps": steps,
+                    "lora_paths": [speed] if speed else [], "accel_profile": "quality", "seconds": seconds,
+                })
+
+        add("video", "minimax-h3", "preview", "Preview", "To check the idea. Faces and teeth can smear", 4, [29, 97], r"h3_fl2v_turbo_4step")
+        add("video", "minimax-h3", "good", "Good", "Real faces and sound", 14, [66, 233])
+        add("video", "minimax-h3", "best", "Best", "Most detail, for final clips", 20, [79, 274])
+        add("photo", "sensenova", "fast", "Fast", "Good for trying ideas", 8, [12], r"sensenova.*8step")
+        add("photo", "sensenova", "best", "Best", "Most detail, for start photos of videos", 50, [58])
         return out
 
     def _check_loras(self, refs: list[str], model_name: str | None, task: str) -> tuple[str | None, list[str]]:
@@ -908,7 +931,7 @@ class MythicStudio:
             if any(c["model_id"] == wanted for c in ready):
                 return wanted
         # SenseNova is picked by hand until the user makes it the default; the older SDXL files follow prompts least.
-        rank = {"z-image": 0, "sdxl": 2, "sensenova": 3}
+        rank = {"z-image": 0, "minimax-h3": 0, "sdxl": 2, "sensenova": 3}
         return next((c["model_id"] for c in sorted(ready, key=lambda c: rank.get(c["architecture"], 1))), None)
 
     def _resolve_start_image(self, ref: str) -> str:
@@ -2961,7 +2984,7 @@ def create_http_server(
             if p == "/api/models":
                 auto = {"photo": studio._auto_model("t2i"), "video": studio._auto_model("t2v")}
                 self._send_json(
-                    200, {"models": studio.db.list_models(), "choices": studio.model_choices(), "loras": studio.lora_choices(), "auto": auto}
+                    200, {"models": studio.db.list_models(), "choices": studio.model_choices(), "loras": studio.lora_choices(), "auto": auto, "quality": studio.quality_choices()}
                 )
                 return
             if p == "/api/models/starter-catalog":

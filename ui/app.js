@@ -24,7 +24,7 @@ const fmtTime = (ms) => {
   return s < 1 ? "under 1 s" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 };
 
-const MODEL_NAMES = [[/ltx-?_?2\.5/, "LTX 2.5"], [/minimax_?h3/, "MiniMax H3"], [/wan2?[._]2/, "Wan 2.2"], [/z-?_?image/, "Z-Image"], [/flux/, "FLUX"]];
+const MODEL_NAMES = [[/ltx-?_?2\.5/, "LTX 2.5"], [/minimax_?h3/, "MiniMax H3"], [/wan2?[._]2/, "Wan 2.2"], [/z-?_?image/, "Z-Image"], [/flux/, "FLUX"], [/sensenova/, "SenseNova"], [/dreamshaper/, "DreamShaper"], [/realvis/, "RealVis"]];
 
 // What made a take. ffmpeg_local renders a colour-bar test pattern, never AI output: say so wherever a take is shown.
 const friendlyModel = (file) => MODEL_NAMES.find(([re]) => re.test(file.toLowerCase()))?.[1] || file.replace(/\.(safetensors|gguf)$/, "");
@@ -148,6 +148,7 @@ document.querySelectorAll("#duration-pills .seg").forEach((btn) => {
     document.querySelectorAll("#duration-pills .seg").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     document.getElementById("quick-duration").value = btn.dataset.duration;
+    drawQuality("video");
   };
 });
 
@@ -193,12 +194,70 @@ const loraSummary = (picker) => (picker?.refs().length ? ` · ${picker.refs().le
 // Show the step count that will really be used; the slider only counts when nothing overrides it.
 function syncSteps(prefix, picker) {
   const slider = document.getElementById(`${prefix}-steps`);
+  slider.min = picker?.minSteps() || 4;
   const fixed = picker?.fixedSteps(Number(slider.value));
   const steps = fixed || Number(slider.value);
   slider.disabled = Boolean(fixed);
   slider.title = fixed ? "Set by the model or its speed-up LoRA" : "";
   document.getElementById(`${prefix}-steps-val`).textContent = fixed ? `${steps} (fixed)` : String(steps);
   return steps;
+}
+
+// Quality buttons: each one sets model, LoRA, steps and profile together. What is lit up is read from the panel, never stored apart.
+let qualityChoices = { video: [], photo: [] };
+const qualityPanel = (kind) => (kind === "video" ? { picker: videoLoras, accel: "quick-accel", pills: "accel-pills" } : { picker: photoLoras, accel: "photo-accel", pills: "photo-accel-pills" });
+
+function activeQuality(kind) {
+  const { picker, accel } = qualityPanel(kind);
+  const val = (id) => document.getElementById(id).value;
+  return qualityChoices[kind].find((q) =>
+    val(`${kind}-model`) === q.model_id && val(accel) === q.accel_profile && Number(val(`${kind}-steps`)) === q.steps &&
+    JSON.stringify(picker.refs()) === JSON.stringify(q.lora_paths));
+}
+
+function setQuality(kind, q) {
+  const { picker, accel, pills } = qualityPanel(kind);
+  const model = document.getElementById(`${kind}-model`);
+  if (model.value !== q.model_id) {
+    model.value = q.model_id;
+    model.dispatchEvent(new Event("change"));
+  }
+  document.getElementById(accel).value = q.accel_profile;
+  document.querySelectorAll(`#${pills} .seg`).forEach((b) => b.classList.toggle("active", b.dataset.accel === q.accel_profile));
+  picker.set(q.lora_paths);
+  document.getElementById(`${kind}-steps`).value = String(q.steps);
+  updateAdvSummaries();
+}
+
+function drawQuality(kind) {
+  const list = qualityChoices[kind];
+  document.getElementById(`${kind}-quality-group`).classList.toggle("hidden", !list.length);
+  if (!list.length) return;
+  const box = document.getElementById(`${kind}-quality`);
+  const active = activeQuality(kind);
+  if (box.children.length !== list.length) {
+    box.replaceChildren(...list.map((q) => {
+      const btn = document.createElement("button");
+      Object.assign(btn, { type: "button", className: "seg", textContent: q.label });
+      btn.dataset.quality = q.id;
+      btn.onclick = () => {
+        localStorage.setItem(`mf-quality-${kind}`, q.id);
+        setQuality(kind, q);
+      };
+      return btn;
+    }));
+  }
+  for (const btn of box.children) {
+    btn.classList.toggle("active", btn.dataset.quality === active?.id);
+    btn.setAttribute("aria-pressed", String(btn.dataset.quality === active?.id));
+  }
+  let note = "Your own settings from Advanced. Pick a button to go back to tested ones.";
+  if (active) {
+    const [one, five] = active.seconds;
+    const seconds = five ? one + ((five - one) / 4) * (Number(document.getElementById("quick-duration").value) - 1) : one;
+    note = `${active.note}. About ${seconds < 90 ? `${Math.ceil(seconds / 5) * 5} seconds` : `${Math.round(seconds / 30) / 2} minutes`} on an RTX 4080.`;
+  }
+  document.getElementById(`${kind}-quality-note`).textContent = note;
 }
 
 function updateAdvSummaries() {
@@ -220,6 +279,8 @@ function updateAdvSummaries() {
     const prof = document.getElementById("photo-accel")?.value || "balanced";
     ps.textContent = `${mName} · ${res} · ${steps} steps · ${prof}${loraSummary(photoLoras)}`;
   }
+  drawQuality("video");
+  drawQuality("photo");
 }
 
 document.getElementById("video-resolution").addEventListener("change", () => { updateVideoResUI(); updateAdvSummaries(); });
@@ -679,7 +740,9 @@ function createLoraPicker(boxId, selectId, kind, onChange = () => {}) {
     add.add(new Option(fits.length ? "+ Add LoRA…" : "No installed LoRA fits this model", ""));
     add.disabled = !fits.length;
     const used = new Set(refs().map((r) => splitLora(r)[0]));
-    for (const [title, list] of [["Fits this model", fits.filter((l) => !l.note)], ["May not suit it", fits.filter((l) => l.note)]]) {
+    const good = fits.filter((l) => !l.note);
+    const groups = [...new Set(good.map((l) => l.purpose))].sort((a, b) => (a === "Other") - (b === "Other") || a.localeCompare(b));
+    for (const [title, list] of [...groups.map((g) => [g, good.filter((l) => l.purpose === g)]), ["May not suit this model", fits.filter((l) => l.note)]]) {
       const free = list.filter((l) => !used.has(l.path));
       if (!free.length) continue;
       const og = document.createElement("optgroup");
@@ -707,21 +770,36 @@ function createLoraPicker(boxId, selectId, kind, onChange = () => {}) {
       const max = refs().map((r) => (Number(splitLora(r)[1]) < 0.9 ? null : fits.find((l) => l.path === splitLora(r)[0])?.steps)).find(Boolean);
       return max ? Math.min(max, wanted) : null;
     },
+    // H3 and Wan need this many steps when no speed-up LoRA is on; the engine raises lower numbers by itself.
+    minSteps: () => {
+      const speed = refs().some((r) => Number(splitLora(r)[1]) >= 0.9 && (loraChoices[modelId()] || []).find((l) => l.path === splitLora(r)[0])?.steps);
+      return !speed && ["minimax-h3", "wan"].includes(modelChoices.find((c) => c.model_id === modelId())?.architecture) ? 12 : 4;
+    },
   };
   loraPickers.push(picker);
   return picker;
 }
 
 async function refreshModels() {
-  const { models, choices, loras, auto } = await api("/api/models");
+  const { models, choices, loras, auto, quality } = await api("/api/models");
   modelChoices = choices;
   drawReferences();
   loraChoices = loras || {};
   autoModels = auto || {};
+  const first = !qualityChoices.video.length && !qualityChoices.photo.length;
+  qualityChoices = quality || qualityChoices;
   syncModelDropdown("video-model", "video", choices);
   syncModelDropdown("photo-model", "photo", choices);
   syncModelDropdown("asset-model", "photo", choices);
   syncModelDropdown("dir-model-select", "video", choices);
+  // Start on the button used last time, or the normal one. A panel that was already changed by hand is left alone.
+  if (first) {
+    for (const [kind, usual] of [["video", "good"], ["photo", "fast"]]) {
+      const saved = localStorage.getItem(`mf-quality-${kind}`);
+      const q = qualityChoices[kind].find((x) => x.id === saved) || qualityChoices[kind].find((x) => x.id === usual) || qualityChoices[kind][0];
+      if (q && document.getElementById(`${kind}-model`).value === "auto") setQuality(kind, q);
+    }
+  }
   if (typeof refreshPipeline === "function") refreshPipeline().catch(() => {});
   renderUsableModels();
   const el = document.getElementById("models-list");
@@ -4715,19 +4793,8 @@ function initPromptOptimizer() {
       famEl.textContent = `${res.family} · ${res.notes}`;
       textEl.textContent = res.compiled_prompt;
       preview.classList.remove("hidden");
-      let stepNote = "";
-      const recSteps = Number(res.sampling?.recommended_steps || 0);
-      if (recSteps > 0) {
-        const clamped = Math.max(4, Math.min(20, Math.round(recSteps)));
-        const vs = document.getElementById("video-steps");
-        const vv = document.getElementById("video-steps-val");
-        if (vs) vs.value = String(clamped);
-        if (vv) vv.textContent = String(clamped);
-        updateAdvSummaries();
-        stepNote = ` (${clamped} steps)`;
-      }
-      if (res.enhanced) showToast(`Compiled for ${res.family}${stepNote}`, "ok");
-      else showToast(`Prompt model unavailable or unreliable: used your own text for ${res.family}${stepNote}`, "info");
+      if (res.enhanced) showToast(`Compiled for ${res.family}`, "ok");
+      else showToast(`Prompt model unavailable or unreliable: used your own text for ${res.family}`, "info");
     } catch (err) {
       showToast(err.message, "error");
     } finally {
@@ -4872,18 +4939,7 @@ function initPromptOptimizer() {
         });
         inp.value = res.compiled_prompt;
         document.getElementById("photo-char-count").textContent = `${inp.value.length} chars`;
-        let stepNote = "";
-        const recSteps = Number(res.sampling?.recommended_steps || 0);
-        if (recSteps > 0) {
-          const clamped = Math.max(4, Math.min(20, Math.round(recSteps)));
-          const ps = document.getElementById("photo-steps");
-          const pv = document.getElementById("photo-steps-val");
-          if (ps) ps.value = String(clamped);
-          if (pv) pv.textContent = String(clamped);
-          updateAdvSummaries();
-          stepNote = ` (${clamped} steps)`;
-        }
-        showToast(`Optimized for ${res.family}${stepNote}`, "ok");
+        showToast(`Optimized for ${res.family}`, "ok");
       } catch (err) {
         showToast(err.message, "error");
       } finally {

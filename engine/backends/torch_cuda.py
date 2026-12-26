@@ -14,7 +14,7 @@ from typing import Callable
 
 from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult, GpuBusy
 from engine.backends.ffmpeg_local import build_contact_sheet
-from engine.pipeline import compute_turbo_hd_plan, distilled_steps, run_blocker
+from engine.pipeline import MIN_STEPS, compute_turbo_hd_plan, distilled_steps, run_blocker
 from engine.timeline import hires_upscale_media
 
 MIN_FREE_MIB = 5000  # below this even streaming spills into shared memory, which slows every program on the card
@@ -228,6 +228,14 @@ def _reference_photo(path: str):
     return ImageOps.fit(photo, (w, h))
 
 
+def level_sound(audio):
+    """H3 often makes very quiet sound (-33 dB). Raise it to about -20 dB, never above -1 dB peak, at most 15 dB; silence stays silent."""
+    loud, peak = float(audio.float().pow(2).mean().sqrt()), float(audio.abs().max())
+    if loud < 0.001:
+        return audio
+    return audio * max(1.0, min(0.1 / loud, 0.89 / peak, 5.6))
+
+
 def add_sound(video: Path, wav: Path, out: Path, duration: float) -> None:
     """Join picture and sound, fitting the sound to the picture. (-shortest with a copied picture drops the last frames.)"""
     import subprocess
@@ -424,14 +432,15 @@ class TorchCudaBackend(EngineBackend):
         gc.collect()
         torch.cuda.empty_cache()
         weight_stream.free_locked_memory()
+        audio = level_sound(out["audio"])
         silent, wav = output_dir / f"{req.job_id}_silent.mp4", output_dir / f"{req.job_id}.wav"
         media_path = output_dir / f"{req.job_id}.mp4"
         export_to_video(list(out["frames"]), str(silent), fps=engine.FPS)
         with wave.open(str(wav), "wb") as f:
-            f.setnchannels(out["audio"].shape[0])
+            f.setnchannels(audio.shape[0])
             f.setsampwidth(2)
             f.setframerate(out["sampling_rate"])
-            f.writeframes((out["audio"].clamp(-1, 1) * 32767).short().T.contiguous().numpy().tobytes())
+            f.writeframes((audio.clamp(-1, 1) * 32767).short().T.contiguous().numpy().tobytes())
         add_sound(silent, wav, media_path, len(out["frames"]) / engine.FPS)
         silent.unlink(missing_ok=True)
         wav.unlink(missing_ok=True)
@@ -535,8 +544,8 @@ class TorchCudaBackend(EngineBackend):
         speed_up = distilled_steps(req.lora_paths)
         if speed_up is not None:  # these LoRAs are trained for few steps without guidance; more makes it worse
             steps, eff_guidance = min(steps, speed_up), (1.0 if arch == "wan" else eff_guidance)
-        elif arch == "wan":
-            steps = max(steps, 12)  # 4 steps without the FastWan LoRA gave a nearly black clip
+        else:
+            steps = max(steps, MIN_STEPS.get(arch, 4))  # 4 steps without a speed-up LoRA gave a nearly black Wan clip and noisy H3
         if model_p.is_file() and arch in ("minimax-h3", "ltx"):
             return self._generate_with_sound(req, arch, output_dir, progress_cb, info, vcfg, steps, t0)
         if arch == "sensenova":

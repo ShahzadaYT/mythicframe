@@ -24,7 +24,7 @@ def _write_fake_safetensors(path: Path, keys: list[str], metadata: dict | None =
     if metadata:
         header["__metadata__"] = metadata
     for k in keys:
-        header[k] = {"dtype": "F16", "shape": [2, 2], "data_offsets": [0, 8]}
+        header[k] = {"dtype": "F16", "shape": [512, 16, 3, 3] if k == "decoder.conv_in.weight" else [2, 2], "data_offsets": [0, 8]}
     header_bytes = json.dumps(header).encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("wb") as f:
@@ -63,11 +63,11 @@ class TestUnifiedModelPipeline(unittest.TestCase):
             root = Path(tmp)
             flux_p = _write_fake_safetensors(root / "flux1-dev.safetensors", ["double_blocks.0.weight"])
             ltx_p = _write_fake_safetensors(root / "ltx_2.5_dev.safetensors", ["transformer_blocks.0.weight"])
-            flux_vae = _write_fake_safetensors(root / "flux_ae.safetensors", ["encoder.conv_in.weight"])
+            flux_vae = _write_fake_safetensors(root / "flux_ae.safetensors", ["encoder.conv_in.weight", "decoder.conv_in.weight"])
             ltx_vae = _write_fake_safetensors(root / "ltx_vae.safetensors", ["decoder.conv_out.weight"])
             t5_p = _write_fake_safetensors(root / "t5xxl_fp8.safetensors", ["encoder.block.0.weight"])
             clip_l_p = _write_fake_safetensors(root / "clip_l.safetensors", ["text_model.embeddings.weight"])
-            custom_vae = _write_fake_safetensors(root / "custom_vae.safetensors", ["encoder.conv_in.weight"])
+            custom_vae = _write_fake_safetensors(root / "custom_vae.safetensors", ["encoder.conv_in.weight", "decoder.conv_in.weight"])
 
             records = []
             for idx, p in enumerate([flux_p, ltx_p, flux_vae, ltx_vae, t5_p, clip_l_p, custom_vae]):

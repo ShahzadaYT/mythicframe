@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from engine.backends.base import GenerationResult, GpuBusy
 from engine.config import EngineConfig
-from engine.pipeline import distilled_steps, resolve_model_stacks
+from engine.pipeline import distilled_steps, resolve_model_stacks, run_blocker
 from engine.server import MythicStudio
 
 
@@ -41,8 +41,8 @@ class TestNativeEngine(unittest.TestCase):
         _fake(dm / "minimax_h3_int8.safetensors", {"blocks.0.attn.weight": ("I8", [8, 8])})
         _fake(dm / "Wan2_2-TI2V-5B_fp8.safetensors", {"patch_embedding.weight": ("F32", [3072, 48, 1, 2, 2])})
         _fake(m / "vae" / "ae.safetensors", {"decoder.conv_in.weight": ("F32", [512, 16, 3, 3])})
-        _fake(m / "vae" / "Wan2_1_VAE.safetensors", {"conv1.weight": ("F32", [32, 32, 1, 1, 1])})
-        _fake(m / "vae" / "Wan2_2_VAE.safetensors", {"conv1.weight": ("F32", [96, 96, 1, 1, 1])})
+        _fake(m / "vae" / "Wan2_1_VAE.safetensors", {"decoder.conv1.weight": ("F32", [384, 16, 3, 3, 3])})
+        _fake(m / "vae" / "Wan2_2_VAE.safetensors", {"decoder.conv1.weight": ("F32", [1024, 48, 3, 3, 3])})
         _fake(m / "text_encoders" / "qwen3vl_32b.safetensors", {"model.embed_tokens.weight": ("BF16", [1, 5120])})
         _fake(m / "text_encoders" / "qwen_3_4b.safetensors", {"model.embed_tokens.weight": ("BF16", [1, 2560])})
         _fake(m / "text_encoders" / "umt5_xxl.safetensors", {"shared.weight": ("F16", [256384, 4096])})
@@ -85,7 +85,7 @@ class TestNativeEngine(unittest.TestCase):
         for leaked in ("Accel", "Steps", "Avoid", "StartFrame", "Model:"):
             self.assertNotIn(leaked, req.prompt)
 
-    def test_h3_pairs_int8_encoder_and_turbo_lora_even_when_scanned_later(self) -> None:
+    def test_h3_pairs_int8_encoder_and_leaves_the_speed_lora_to_the_user(self) -> None:
         a, b = self.root / "a", self.root / "b"
         h3 = {"adaln_t_table": ("F32", [1025, 8]), "audio_patch_proj.weight": ("F32", [5376, 32]), "blocks.0.attn.out_proj.weight": ("I8", [1, 1])}
         _fake(a / "diffusion_models" / "minimax_h3_fl2va_int8.safetensors", h3)
@@ -104,11 +104,32 @@ class TestNativeEngine(unittest.TestCase):
         self.assertIsNone(blockers["minimax_h3_fl2va_int8"])
         self.assertIn("reference", blockers["minimax_h3_ref2va_int8"])
         stack = next(s for s in self.studio.get_pipeline_overview()["stacks"] if s["name"] == "minimax_h3_fl2va_int8")
-        self.assertIn("turbo_4step", stack["lora_paths"][0])
+        self.assertEqual(stack["lora_paths"], [])  # 4 steps smears faces: only the Preview button uses it
+        presets = {q["id"]: q for q in self.studio.quality_choices()["video"]}
+        self.assertEqual({k: (q["steps"], len(q["lora_paths"]), q["model_id"] == stack["model_id"]) for k, q in presets.items()},
+                         {"preview": (4, 1, True), "good": (14, 0, True), "best": (20, 0, True)})
+        self.assertEqual(self.studio.quality_choices()["photo"], [])
         self.assertIn("audio_vae", stack["audio_vae_path"])
         self.assertIn("video_vae", stack["vae_path"])
-        self.assertEqual(distilled_steps(stack["lora_paths"]), 4)
+        self.assertEqual(distilled_steps(presets["preview"]["lora_paths"]), 4)
         self.assertIsNone(distilled_steps(["C:/film_look.safetensors@0.8"]))
+
+    def test_a_vae_made_for_another_model_is_replaced_by_the_right_one(self) -> None:
+        choices = self._scan()
+        vae = self.root / "models" / "vae"
+        # Names that say nothing, or the wrong thing: only the file's insides tell.
+        _fake(vae / "ema_vae.safetensors", {"decoder.conv_in.weight": ("F32", [512, 16, 3, 3, 3])})
+        _fake(vae / "wan_mislabelled_vae.safetensors", {"decoder.conv_in.weight": ("F32", [512, 4, 3, 3])})
+        self.studio.scan_models_folder(str(self.root / "models"))
+        for model, right in (("Wan2_2-TI2V-5B_fp8", "Wan2_2_VAE"), ("z-image-turbo_fp8", "ae")):
+            mid = choices[model]["model_id"]
+            for wrong in ("Wan2_1_VAE", "ema_vae", "wan_mislabelled_vae"):
+                res = self.studio.set_model_override(mid, vae_path=str(vae / f"{wrong}.safetensors"), set_default=False)["validation"]
+                self.assertEqual(Path(res["effective_vae"]).stem, right, (model, wrong))
+                self.assertIn("not made for this model", res["compatibility"]["warnings"][0])
+            self.assertIsNone({c["name"]: c["blocker"] for c in self.studio.model_choices()}[model])
+        path = str(self.root / "models" / "diffusion_models" / "Wan2_2-TI2V-5B_fp8.safetensors")
+        self.assertIn("needs the Wan 2.2 VAE", run_blocker("wan", path, str(vae / "Wan2_1_VAE.safetensors"), {"umt5": "x"}))
 
     def test_wan_5b_starts_with_its_speed_up_lora(self) -> None:
         # Without it the Turbo button's 4 steps give a nearly black clip.
@@ -420,6 +441,20 @@ class TestNativeEngine(unittest.TestCase):
             self.assertTrue(torch.allclose(got[1].float() @ got[0].float(), want, atol=0.05), name)
 
 
+    @unittest.skipUnless(importlib.util.find_spec("torch"), "needs torch")
+    def test_quiet_sound_is_raised_without_clipping(self) -> None:
+        import torch
+        from engine.backends.torch_cuda import level_sound
+
+        wave = torch.sin(torch.arange(24000) / 10).repeat(2, 1)
+        level = lambda a: float(level_sound(a).pow(2).mean().sqrt())  # noqa: E731
+        self.assertAlmostEqual(level(wave * 0.03), 0.1, places=2)
+        self.assertTrue(torch.equal(level_sound(wave * 0.0005), wave * 0.0005))  # silence stays silent
+        self.assertTrue(torch.equal(level_sound(wave * 0.9), wave * 0.9))
+        spiky = wave * 0.02
+        spiky[:, 5] = 0.8
+        self.assertLessEqual(float(level_sound(spiky).abs().max()), 0.9)
+
     def test_quality_makes_real_720p_and_faster_profiles_stay_small(self) -> None:
         from types import SimpleNamespace
 
@@ -429,10 +464,13 @@ class TestNativeEngine(unittest.TestCase):
             plan = video_size_plan(SimpleNamespace(width=w, height=h, task="t2v", hires_fix=hires), "ltx", profile, VRAM_PROFILES[card])
             return plan["gen_width"], plan["gen_height"], plan["upscale_needed"]
 
-        self.assertEqual(size("quality", 1280, 720), (1280, 704, False))
-        self.assertEqual(size("quality", 1280, 720, hires=True), (1280, 704, False))
-        self.assertEqual(size("quality", 720, 1280), (704, 1280, False))
+        self.assertEqual(size("quality", 1280, 720), (1280, 704, True))
+        self.assertEqual(size("quality", 1280, 720, hires=True), (1280, 704, True))
+        self.assertEqual(size("quality", 720, 1280), (704, 1280, True))
         self.assertEqual(size("quality", 1920, 1080), (1280, 704, True))
+        self.assertEqual(size("quality", 1280, 704), (1280, 704, False))
+        plan = video_size_plan(SimpleNamespace(width=1280, height=720, task="t2v", hires_fix=False), "ltx", "quality", VRAM_PROFILES["16gb-rtx4080"])
+        self.assertEqual((plan["target_width"], plan["target_height"]), (1280, 720))
         for profile in ("turbo", "fast", "balanced"):
             self.assertEqual(size(profile, 1280, 720), (704, 384, True))
         self.assertEqual(size("quality", 1280, 720, card="8gb-low")[2], True)

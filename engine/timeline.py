@@ -14,6 +14,8 @@ RTX_OPERATIONS = {"rtx_1080p": 1080, "rtx_4k": 2160}
 # A mild film curve. FFmpeg's "vintage" preset, used before, turned dark scenes purple.
 _CINEMATIC = "eq=saturation=1.06,curves=all='0/0 0.25/0.22 0.75/0.79 1/1',colorbalance=rs=-0.02:bs=0.02:rh=0.04:bh=-0.04"
 
+EDIT_TIMEOUT_SEC = 900  # 60fps works on one processor core: about 6 s for each second of 720p, 14 s at 1080p
+
 EDIT_OPERATIONS: dict[str, dict[str, str]] = {
     "rtx_1080p": {"label": "RTX Upscale · 1080p"},
     "rtx_4k": {"label": "RTX Upscale · 4K"},
@@ -23,7 +25,8 @@ EDIT_OPERATIONS: dict[str, dict[str, str]] = {
     },
     "fps_boost": {
         "label": "60fps Boost",
-        "vf": "fps=60",
+        # Draws the in-between pictures from the movement; plain fps=60 only repeats frames.
+        "vf": "tpad=stop=2:stop_mode=clone,minterpolate=fps=60:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1",
     },
     "relight_golden": {
         "label": "Relight · Golden",
@@ -330,9 +333,9 @@ def process_edit_room_clip(
             ]
         )
         try:
-            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=EDIT_TIMEOUT_SEC)
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError(f"Editing Room '{operation}' timed out after 180s") from exc
+            raise RuntimeError(f"Editing Room '{operation}' timed out after 15 minutes") from exc
 
     res = _run(include_af=bool(spec.get("af")))
     # Fallback cleanly without audio filter if the clip has no audio stream.
@@ -368,7 +371,7 @@ def process_edit_room_chain(
             raise ValueError(f"Unsupported edit operation: {op}")
         labels.append(spec["label"])
         if spec.get("vf"):
-            vfs.append(spec["vf"])
+            vfs.insert(0 if op == "fps_boost" else len(vfs), spec["vf"])  # new frames first: far faster before enlarging
         if spec.get("af"):
             afs.append(spec["af"])
 
@@ -405,9 +408,9 @@ def process_edit_room_chain(
             ]
         )
         try:
-            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=180)
+            return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=EDIT_TIMEOUT_SEC)
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("Editing Room chain timed out after 180s") from exc
+            raise RuntimeError("Editing Room chain timed out after 15 minutes") from exc
 
     res = _run(include_af=bool(afs))
     if res.returncode != 0 and afs:

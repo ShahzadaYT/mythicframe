@@ -43,10 +43,11 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.8.11)
+## Highlights (v2.8.12)
 
 - **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed: blocks stay in ordinary memory between steps and the next one loads while the card computes. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
-- **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Model & Quality in Video and Photo Studio; only LoRAs that fit the chosen model are offered. Speed-up LoRAs set their own step count, so H3 uses its 4-step LoRA automatically when it is installed.
+- **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Advanced in Video and Photo Studio; only LoRAs that fit the chosen model are offered, grouped by purpose. Speed-up LoRAs set their own step count.
+- **Quality buttons** (Preview, Good, Best) set model, LoRA, steps and profile together, with the expected time. H3's 4-step LoRA is only used for Preview, because faces and teeth can smear.
 - **Shares the GPU politely:** free GPU memory is shown at the top, a render can be stopped at any step, a render waits while less than 5 GB is free and then starts by itself, and models are released after 3 idle minutes.
 - **Start and end photos:** pick your own photo for a clip to start on; with MiniMax H3 also one to end on, or both for a smooth move between two shots.
 - **Reference photos (MiniMax H3):** up to 4 photos keep a person or product the same in every clip. Works with MiniMax's own reference model and with Singularity V1.3.

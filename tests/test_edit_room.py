@@ -13,7 +13,7 @@ from urllib import request as urlrequest
 
 from engine.config import EngineConfig
 from engine.server import MythicStudio, create_http_server
-from engine.timeline import process_edit_room_chain, process_edit_room_clip
+from engine.timeline import EDIT_OPERATIONS, process_edit_room_chain, process_edit_room_clip
 
 
 class TestEditingRoom(unittest.TestCase):
@@ -69,6 +69,7 @@ class TestEditingRoom(unittest.TestCase):
                 )
                 with urlrequest.urlopen(req, timeout=30) as r:
                     out = json.loads(r.read().decode("utf-8"))
+                self.assertIn("minterpolate", EDIT_OPERATIONS["fps_boost"]["vf"])  # plain fps=60 only repeats frames
                 self.assertEqual(out["operation"], "relight_neon")
                 self.assertTrue(str(out["output_url"]).startswith("/media/edits/"))
 

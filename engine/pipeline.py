@@ -87,7 +87,7 @@ FAMILY_COMPAT: dict[str, dict[str, Any]] = {
         "blocked_encoders": {"music3", "clip_g"},
     },
     "minimax-h3": {
-        "latent_channels": 16,
+        "latent_channels": 24,
         "compatible_vaes": {"vae-h3"},
         "compatible_encoders": {"qwen": {"qwen"}},
         "blocked_encoders": {"music3"},
@@ -121,10 +121,38 @@ FAMILY_COMPAT: dict[str, dict[str, Any]] = {
 VAE_CHANNELS: dict[str, int] = {
     "vae-ltx": 128,
     "vae-wan": 16,
-    "vae-h3": 16,
+    "vae-h3": 24,
     "vae-flux": 16,
     "vae-sdxl": 4,
 }
+
+# What the right VAE looks like inside: its first decoder weight, that weight's leading sizes, its dimensions, and a name for messages.
+VAE_SHAPES: dict[str, tuple[str, tuple[int | None, int], int, str]] = {
+    "minimax-h3": ("decoder.x_embedder.weight", (2048, 24), 2, "the H3 video VAE (minimax_h3_video_vae)"),  # the H3 image VAE is 1024
+    "wan2.2-5b": ("decoder.conv1.weight", (None, 48), 5, "the Wan 2.2 VAE (Wan2_2_VAE)"),
+    "wan": ("decoder.conv1.weight", (None, 16), 5, "the Wan 2.1 VAE (Wan2_1_VAE)"),
+    "z-image": ("decoder.conv_in.weight", (None, 16), 4, "the FLUX.1 VAE (ae.safetensors)"),
+    "flux": ("decoder.conv_in.weight", (None, 16), 4, "the FLUX.1 VAE (ae.safetensors)"),
+    "sdxl": ("decoder.conv_in.weight", (None, 4), 4, "the SDXL VAE (sdxl_vae)"),
+}
+
+
+def _shape_key(arch: str, model_path: str) -> str:
+    return "wan2.2-5b" if arch == "wan" and "5b" in Path(model_path).stem.lower() else arch
+
+
+def vae_fits(arch: str, model_path: str, vae_path: str | None) -> bool | None:
+    """Whether this VAE file was made for this model, read from the file itself. None: cannot tell."""
+    wanted = VAE_SHAPES.get(_shape_key(arch, model_path))
+    path = Path(vae_path or "")
+    if wanted is None or path.suffix.lower() != ".safetensors" or not path.is_file():
+        return None
+    try:
+        shape = _header(str(path), path.stat().st_mtime).get(wanted[0], {}).get("shape") or []
+    except (OSError, ValueError, AttributeError):
+        return None
+    return len(shape) == wanted[2] and all(w in (None, s) for w, s in zip(wanted[1], shape))
+
 
 INFERENCE_PRESETS: dict[str, dict[str, Any]] = {
     "ltx": {"scheduler": "flow_match_euler", "guidance_scale": 3.0, "flow_shift": 3.0},
@@ -248,9 +276,8 @@ def _h3_blocker(path: Path, header: dict[str, Any], vae_path: str | None, encode
         return "only the INT8 version works so far"
     if not vae_path or not Path(vae_path).is_file():
         return "no H3 video VAE paired"
-    vae = _header(vae_path, Path(vae_path).stat().st_mtime)
-    if vae.get("decoder.x_embedder.weight", {}).get("shape") != [2048, 24]:  # the H3 image VAE is [1024, 24]
-        return "needs the H3 video VAE (minimax_h3_video_vae)"
+    if vae_fits("minimax-h3", str(path), vae_path) is False:
+        return f"needs {VAE_SHAPES['minimax-h3'][3]}"
     if not encoder_path or not Path(encoder_path).is_file():
         return "no Qwen3-VL 32B text encoder paired"
     encoder = _header(encoder_path, Path(encoder_path).stat().st_mtime)
@@ -384,6 +411,24 @@ def with_loras(stack: ResolvedStack, lora_paths: list[str]) -> ResolvedStack:
     return replace(stack, lora_paths=list(lora_paths), stack_key=key)
 
 
+# Fewest steps that give a usable picture without a speed-up LoRA.
+MIN_STEPS = {"wan": 12, "minimax-h3": 12}
+
+
+def lora_purpose(name: str) -> str:
+    """Group for the LoRA list, from the file name."""
+    low = name.lower()
+    if distilled_steps([f"{low}.safetensors"]):
+        return "Speed (fewer steps, less detail)"
+    if re.search(r"realis|detail|skin|texture|enhance", low):
+        return "Realism and detail"
+    if re.search(r"camera|motion|dolly|orbit|zoom|flf2v|pan_", low):
+        return "Camera and motion"
+    if re.search(r"style|film|cinema|tape|vhs|art|anime|look|\u7535\u5f71", low):
+        return "Look and style"
+    return "Other"
+
+
 def distilled_steps(lora_paths: list[str] | None) -> int | None:
     """Step count a speed-up LoRA was made for ("...turbo_4step..."), or None for ordinary LoRAs."""
     for ref in lora_paths or []:
@@ -436,10 +481,8 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
         return "not supported as a single file yet"
     if not vae_path:
         return "no VAE paired"
-    if arch == "z-image" and Path(vae_path).is_file():
-        conv = _header(vae_path, Path(vae_path).stat().st_mtime).get("decoder.conv_in.weight")
-        if conv and conv.get("shape", [0, 16])[1] != 16:
-            return "needs the FLUX.1 VAE (ae.safetensors), this one is for another model"
+    if vae_fits(arch, path, vae_path) is False:
+        return f"needs {VAE_SHAPES[_shape_key(arch, path)][3]}, this one is for another model"
     slot = MODEL_FAMILIES[arch]["text_encoders"][0]
     return None if (text_encoders or {}).get(slot) else f"no {slot} text encoder paired"
 
@@ -456,7 +499,7 @@ _FILE_HINTS: dict[str, tuple[str, ...]] = {
 
 def _prefer(items: list[dict[str, Any]], arch: str, model_path: str = "") -> list[dict[str, Any]]:
     """Stable sort: files whose name marks them as made for this model come first, best hint first."""
-    key = "wan2.2-5b" if arch == "wan" and "5b" in Path(model_path).stem.lower() else arch
+    key = _shape_key(arch, model_path)
     hints = _FILE_HINTS.get(key, ())
 
     def rank(item: dict[str, Any]) -> int:
@@ -466,13 +509,12 @@ def _prefer(items: list[dict[str, Any]], arch: str, model_path: str = "") -> lis
     return sorted(items, key=rank)
 
 
-def _pick_vae(target_sub: str, vaes: list[dict[str, Any]]) -> str | None:
-    for v in vaes:
-        if v.get("component_type") == target_sub:
-            return str(v["path"])
-    for v in vaes:
-        if v.get("component_type") == "vae-generic":
-            return str(v["path"])
+def _pick_vae(target_sub: str, vaes: list[dict[str, Any]], arch: str = "", model_path: str = "") -> str | None:
+    """First VAE of the right type whose insides do not say otherwise; a file with an unclear name only counts when it can fit."""
+    for wanted in (target_sub, "vae-generic"):
+        for v in vaes:
+            if v.get("component_type") == wanted and vae_fits(arch, model_path, str(v["path"])) is not False:
+                return str(v["path"])
     return None
 
 
@@ -530,6 +572,7 @@ def validate_and_adapt_stack(
     enc_map: dict[str, str],
     vaes: list[dict[str, Any]],
     text_encoders: list[dict[str, Any]],
+    model_path: str = "",
 ) -> tuple[str | None, dict[str, str], dict[str, Any]]:
     """Validate VAE & text encoder pairings; auto-adapt mismatches instead of crashing."""
     compat = FAMILY_COMPAT.get(arch)
@@ -546,11 +589,22 @@ def validate_and_adapt_stack(
             v_type = v_type or "vae-generic"
             target_ch = compat["latent_channels"]
             v_ch = VAE_CHANNELS.get(v_type)
-            if v_type in compat["compatible_vaes"]:
+            fits = vae_fits(arch, model_path, final_vae)  # the file itself knows better than its name
+            if fits is False:
+                needed = VAE_SHAPES[_shape_key(arch, model_path)][3]
+                fallback = _pick_vae(spec["vae"], vaes, arch, model_path)
+                note = f"{Path(final_vae).name} is not made for this model, which needs {needed}"
+                note += f"; using {Path(fallback).name}" if fallback else "; it was left out"
+                adaptations.append(note)
+                warnings.append(note)
+                final_vae = fallback
+            elif fits:
+                pass
+            elif v_type in compat["compatible_vaes"]:
                 if v_type != spec["vae"]:
                     adaptations.append(f"Adapted compatible {v_type} for {arch}")
             elif v_ch is not None and v_ch != target_ch:
-                fallback = _pick_vae(spec["vae"], vaes)
+                fallback = _pick_vae(spec["vae"], vaes, arch, model_path)
                 if fallback and fallback == final_vae:
                     fallback = None
                 if fallback:
@@ -672,7 +726,7 @@ def resolve_model_stacks(
         self_contained = arch == "sensenova" or (bool(diff_path) and Path(diff_path).is_dir() and (Path(diff_path) / "model_index.json").is_file())
 
         ov = ov_map.get(model_id) or {}
-        raw_vae = None if spec["vae"] is None else ov.get("vae_path") or _pick_vae(spec["vae"], _prefer(vaes, arch, diff_path))
+        raw_vae = None if spec["vae"] is None else ov.get("vae_path") or _pick_vae(spec["vae"], _prefer(vaes, arch, diff_path), arch, diff_path)
         raw_enc_ov = normalize_encoder_overrides(ov.get("text_encoders"), spec["text_encoders"])
 
         enc_map: dict[str, str] = {}
@@ -690,8 +744,9 @@ def resolve_model_stacks(
             self_contained=self_contained,
             vae_path=raw_vae,
             enc_map=enc_map,
-            vaes=vaes,
+            vaes=_prefer(vaes, arch, diff_path),
             text_encoders=text_encoders,
+            model_path=diff_path,
         )
         if spec["text_encoders"]:  # an encoder saved for a slot this family does not have is never loaded
             enc_map = {slot: ep for slot, ep in enc_map.items() if slot in spec["text_encoders"]}
@@ -711,9 +766,9 @@ def resolve_model_stacks(
 
         ov_loras = ov.get("lora_paths") if isinstance(ov.get("lora_paths"), list) else []
         lora_paths = [str(x) for x in ov_loras if x]
-        # Start with the model's own speed-up LoRA when it is installed.
+        # Start with the model's own speed-up LoRA when it is installed. Not for H3: at 4 steps its faces and teeth smear.
         wanted = {
-            "minimax-h3": r"h3_fl2v_turbo_4step", "sensenova": r"sensenova.*u1\.6.*8step",
+            "sensenova": r"sensenova.*u1\.6.*8step",
             "wan": r"5b.*fastwan" if "5b" in Path(diff_path).stem.lower() else "",
         }.get(arch)
         if wanted and not ov:
@@ -721,7 +776,8 @@ def resolve_model_stacks(
             lora_paths = [turbo] if turbo else []
 
         missing: list[str] = []
-        if not self_contained:
+        all_in_one = arch == "sdxl" and Path(diff_path).is_file() and run_blocker(arch, diff_path, vae_path, enc_map) is None
+        if not self_contained and not all_in_one:
             if not vae_path:
                 missing.append(spec["vae"])
             for slot in spec["text_encoders"]:
@@ -867,6 +923,7 @@ def compute_turbo_hd_plan(
     """Compute a fast native sweet-spot generation size + optional crisp HD upscale plan."""
     tw, th = snap_resolution_bucket(width, height, architecture)
     max_target = max(tw, th)
+    out_w, out_h = int(width) // 2 * 2, int(height) // 2 * 2  # only the model needs its multiples: 720p must be 720 lines
     exceeds_cap = native_cap is not None and int(native_cap) > 0 and max_target > int(native_cap)
     should_two_stage = (
         exceeds_cap
@@ -877,28 +934,27 @@ def compute_turbo_hd_plan(
         return {
             "gen_width": tw,
             "gen_height": th,
-            "target_width": tw,
-            "target_height": th,
-            "upscale_needed": False,
+            "target_width": out_w,
+            "target_height": out_h,
+            "upscale_needed": (tw, th) != (out_w, out_h),
         }
     sweet_long = int(native_cap) if exceeds_cap and native_cap else (1280 if task == "t2i" else 960)
     if max_target <= sweet_long:
         return {
             "gen_width": tw,
             "gen_height": th,
-            "target_width": tw,
-            "target_height": th,
-            "upscale_needed": False,
+            "target_width": out_w,
+            "target_height": out_h,
+            "upscale_needed": (tw, th) != (out_w, out_h),
         }
     scale = sweet_long / float(max_target)
     gw, gh = snap_resolution_bucket(round(tw * scale), round(th * scale), architecture)
-    tw, th = int(width) // 2 * 2, int(height) // 2 * 2  # only the model needs its multiples: 1080p must be 1080 lines
     return {
         "gen_width": gw,
         "gen_height": gh,
-        "target_width": tw,
-        "target_height": th,
-        "upscale_needed": (gw != tw or gh != th),
+        "target_width": out_w,
+        "target_height": out_h,
+        "upscale_needed": (gw, gh) != (out_w, out_h),
     }
 
 

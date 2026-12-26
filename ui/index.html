@@ -15,7 +15,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.8.11</span>
+        <span class="version-tag" id="app-version-tag">v2.8.12</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -191,7 +191,7 @@
               <div class="segmented full" id="video-mode-pills">
                 <button type="button" class="seg active" data-mode="t2v">Text to Video</button>
                 <button type="button" class="seg" data-mode="i2v">Image to Video</button>
-                <button type="button" class="seg" data-mode="swap">Character Swap</button>
+                <button type="button" class="seg" data-mode="swap">Swap (demo)</button>
               </div>
               <input type="hidden" id="video-mode" value="t2v" />
             </div>
@@ -211,6 +211,7 @@
 
             <!-- Character Swap / Long Video Auto-Chaining Panel -->
             <div id="swap-controls-panel" class="swap-panel hidden">
+              <div class="swap-demo-note" role="note"><strong>Demo only, no AI yet.</strong> This tests cutting and joining a long clip. It does not change the person in your video.</div>
               <div class="dock-group">
                 <div class="dock-label-row">
                   <label for="swap-source-path" class="dock-label">Source Video</label>
@@ -366,9 +367,15 @@
               </div>
             </div>
 
+            <div class="dock-group hidden" id="video-quality-group">
+              <div class="dock-label" id="video-quality-label">Quality</div>
+              <div class="segmented full" id="video-quality" role="group" aria-labelledby="video-quality-label"></div>
+              <div class="tiny muted quality-note" id="video-quality-note" aria-live="polite"></div>
+            </div>
+
             <details class="adv-drawer">
               <summary class="adv-summary">
-                <span>Model &amp; Quality</span>
+                <span>Advanced</span>
                 <span class="mono tiny muted" id="video-adv-summary">Auto · 360p · 12 steps · Balanced</span>
               </summary>
               <div class="adv-body">
@@ -404,7 +411,7 @@
                       <label for="video-steps" class="dock-label">Steps</label>
                       <span class="muted tiny mono" id="video-steps-val">12</span>
                     </div>
-                    <input id="video-steps" type="range" min="4" max="20" step="1" value="12" class="slider-input" />
+                    <input id="video-steps" type="range" min="4" max="30" step="1" value="12" class="slider-input" />
                   </div>
                 </div>
 
@@ -574,9 +581,15 @@
               <input type="hidden" id="photo-aspect" value="1:1" />
             </div>
 
+            <div class="dock-group hidden" id="photo-quality-group">
+              <div class="dock-label" id="photo-quality-label">Quality</div>
+              <div class="segmented full" id="photo-quality" role="group" aria-labelledby="photo-quality-label"></div>
+              <div class="tiny muted quality-note" id="photo-quality-note" aria-live="polite"></div>
+            </div>
+
             <details class="adv-drawer">
               <summary class="adv-summary">
-                <span>Model &amp; Quality</span>
+                <span>Advanced</span>
                 <span class="mono tiny muted" id="photo-adv-summary">Auto · 480p · 12 steps · Balanced</span>
               </summary>
               <div class="adv-body">
@@ -1392,7 +1405,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
                 <button type="button" class="edit-op-btn" data-edit-op="rtx_1080p"><div class="edit-op-swatch sw-upscale"></div><strong>RTX Upscale · 1080p</strong><span>Sharp NVIDIA AI enlarging</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="rtx_4k"><div class="edit-op-swatch sw-upscale"></div><strong>RTX Upscale · 4K</strong><span>For clips of 540p or more</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="upscale"><div class="edit-op-swatch sw-upscale"></div><strong>2× Basic Resize</strong><span>Works on any PC</span></button>
-                <button type="button" class="edit-op-btn" data-edit-op="fps_boost"><div class="edit-op-swatch sw-fps_boost"></div><strong>60fps Boost</strong><span>Smooth 60fps output</span></button>
+                <button type="button" class="edit-op-btn" data-edit-op="fps_boost"><div class="edit-op-swatch sw-fps_boost"></div><strong>60fps Boost</strong><span>Draws real in-between frames. Slow: about 15 s per second of 1080p</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="relight_golden"><div class="edit-op-swatch sw-relight_golden"></div><strong>Relight · Golden</strong><span>Warm sunlit grade</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="relight_neon"><div class="edit-op-swatch sw-relight_neon"></div><strong>Relight · Neon</strong><span>Cool cyan night bounce</span></button>
                 <button type="button" class="edit-op-btn" data-edit-op="relight_noir"><div class="edit-op-swatch sw-relight_noir"></div><strong>Relight · Noir</strong><span>High-contrast monochrome</span></button>
@@ -1407,7 +1420,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
                   <button type="button" id="edit-clear-chain-btn" class="btn-secondary btn-sm">Clear</button>
                 </div>
               </div>
-              <button type="button" id="edit-swap-jump-btn" class="btn-secondary btn-sm" style="margin-top:10px;width:100%">Character Swap (Video Studio) →</button>
+              <button type="button" id="edit-swap-jump-btn" class="btn-secondary btn-sm" style="margin-top:10px;width:100%">Character Swap (demo) →</button>
             </div>
           </div>
 
