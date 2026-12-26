@@ -546,7 +546,7 @@ class StudioDB:
         return dict(row) if row else None
 
     def update_shot(self, shot_id: str, **fields: object) -> dict | None:
-        allowed = {"title", "prompt", "duration_sec", "width", "height", "steps", "seed", "model_name", "sort_order"}
+        allowed = {"title", "prompt", "duration_sec", "width", "height", "steps", "seed", "model_name", "sort_order", "options_json"}
         updates: list[str] = []
         values: list[object] = []
         for k, v in fields.items():
@@ -1099,6 +1099,12 @@ class StudioDB:
         d = dict(row)
         d["items"] = self.list_dataset_items(persona_id)
         return d
+
+    def delete_persona(self, persona_id: str) -> bool:
+        """Its pictures stay on disk; a cast that used it falls back to a character with the same name."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM dataset_items WHERE persona_id = ?", (persona_id,))
+            return self._conn.execute("DELETE FROM personas WHERE id = ?", (persona_id,)).rowcount > 0
 
     def update_persona(self, persona_id: str, **fields: object) -> dict | None:
         allowed = {"name", "trigger_word", "traits", "marks", "body_preset", "wardrobe", "face_media", "body_media", "sheet_media"}

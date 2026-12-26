@@ -96,7 +96,7 @@ def _frame_grid_timecodes(duration_sec: float, fps: int, story: str) -> list[dic
     return blocks
 
 
-_SPEECH = re.compile(r'(?P<who>@?[\w\'-]+(?: \([^)]*\))?) (?P<how>says?|asks?|shouts?|whispers?|replies|sings?|yells?|calls out)[,:]? "(?P<line>[^"]+)"', re.I)
+_SPEECH = re.compile(r'(?P<who>@?[\w\'-]+(?: \([^)]*\))?) (?P<how>says?|asks?|shouts?|whispers?|replies|sings?|yells?|calls out)(?P<voice> in an? [^".<>]{2,60} voice)?[,:]? "(?P<line>[^"]+)"', re.I)
 _SOUND_LINE = re.compile(r"\b(hear|sounds?|audio|ambien\w+)\b", re.I)
 _MUSIC_LINE = re.compile(r"\b(background music|soundtrack|musical score|film score)\b", re.I)
 _SCRIPTS = (("Japanese", r"[\u3040-\u30ff]"), ("Korean", r"[\uac00-\ud7af]"), ("Chinese", r"[\u4e00-\u9fff]"), ("Russian", r"[\u0400-\u04ff]"), ("Arabic", r"[\u0600-\u06ff]"))
@@ -166,7 +166,7 @@ def format_h3_prompt(
     def speech(m: re.Match[str]) -> str:
         who = speakers.setdefault(m["who"].lower(), f"S{len(speakers) + 1}")
         language = next((name for name, chars in _SCRIPTS if re.search(chars, m["line"])), "English")
-        return f"{m['who']} ({who}) {m['how']}: <d>[{language}] {m['line']}</d>"
+        return f"{m['who']} ({who}) {m['how']}{m['voice'] or ''}: <d>[{language}] {m['line']}</d>"
 
     story, heard, scored = [], [sound.strip()] if sound.strip() else [], [music.strip()] if music.strip() else []
     # A quoted line can hold full stops, so sentences are only split outside quotes.

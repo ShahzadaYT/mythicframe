@@ -15,7 +15,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.8.12</span>
+        <span class="version-tag" id="app-version-tag">v2.9.0</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -25,7 +25,7 @@
         <span class="live-dot" id="backend-dot"></span>
         <span id="backend-label">backend: …</span>
       </span>
-      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">/mcp · 8 core / 42 full</button>
+      <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">AI agents</button>
       <button class="status-pill clickable" id="shortcuts-open-btn" type="button" title="Keyboard shortcuts (?)">?</button>
     </div>
 
@@ -39,77 +39,86 @@
   <div class="shell">
     <aside class="rail">
       <div class="rail-section">
-        <div class="rail-label">Create</div>
-        <button class="nav-btn active" data-view="quick" type="button">
+        <button class="nav-btn active" data-view="home" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>
+          <span>Home</span>
+        </button>
+      </div>
+
+      <div class="rail-divider"></div>
+
+      <div class="rail-section">
+        <div class="rail-label">Make</div>
+        <button class="nav-btn" data-view="quick" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="17 9 22 6 22 18 17 15 17 9"/></svg>
-          <span>Video Studio</span>
+          <span>Video</span>
         </button>
         <button class="nav-btn" data-view="photo" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-          <span>Photo Studio</span>
+          <span>Photo</span>
         </button>
         <button class="nav-btn" data-view="drama" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="10" y1="18" x2="14" y2="18"/><polygon points="10 8 15 11 10 14 10 8" fill="currentColor" stroke="none"/></svg>
           <span>Short Drama</span>
         </button>
+        <button class="nav-btn" data-view="bible" data-group="film" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20"/><path d="M8 4v4"/><path d="M16 4v4"/></svg>
+          <span>Film</span>
+        </button>
         <button class="nav-btn" data-view="creator" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none"/></svg>
-          <span>AI Creator</span>
+          <span>Social Creator</span>
+        </button>
+      </div>
+
+      <div class="rail-divider"></div>
+
+      <div class="rail-section">
+        <div class="rail-label">Library</div>
+        <button class="nav-btn" data-view="assets" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/></svg>
+          <span>Characters</span>
         </button>
         <button class="nav-btn" data-view="editing" type="button">
           <svg class="ico" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
-          <span>Editing Room</span>
+          <span>Edit a Clip</span>
         </button>
       </div>
 
       <div class="rail-divider"></div>
 
       <div class="rail-section">
-        <div class="rail-label">Build</div>
-        <button class="nav-btn" data-view="bible" data-group="film" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20"/><path d="M8 4v4"/><path d="M16 4v4"/></svg>
-          <span>Film Studio</span>
-        </button>
-        <button class="nav-btn" data-view="assets" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/><rect x="15" y="4" width="6" height="6" rx="1"/><rect x="15" y="14" width="6" height="6" rx="1"/></svg>
-          <span>Asset Builder</span>
-        </button>
-        <button class="nav-btn" data-view="playbooks" type="button">
-          <svg class="ico" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-          <span>Playbooks</span>
-        </button>
-      </div>
-
-      <div class="rail-divider"></div>
-
-      <div class="rail-section">
-        <div class="rail-label">Engine</div>
+        <div class="rail-label">Settings</div>
         <button class="nav-btn" data-view="drop" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-          <span>Drop &amp; Models</span>
+          <span>Models</span>
         </button>
         <button class="nav-btn" data-view="cloud" type="button">
           <svg class="ico" viewBox="0 0 24 24"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>
-          <span>Cloud APIs</span>
+          <span>Cloud</span>
         </button>
         <button class="nav-btn" data-view="agents" type="button">
           <svg class="ico" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
-          <span>Agents / MCP</span>
+          <span>AI Agents</span>
+        </button>
+        <button class="nav-btn" data-view="playbooks" type="button">
+          <svg class="ico" viewBox="0 0 24 24"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+          <span>Guides</span>
         </button>
       </div>
 
       <div class="rail-divider"></div>
 
-      <div class="rail-section rail-projects">
+      <div class="rail-section rail-projects hidden">
         <div class="rail-label-row">
-          <span class="rail-label">Projects</span>
+          <span class="rail-label">Film projects</span>
           <div class="row-gap" style="gap:5px">
             <button id="projects-show-all-btn" type="button" class="btn-link" style="font-size:10px" title="Show or hide auto-created internal buckets">All</button>
             <span class="rail-count" id="project-count">0</span>
           </div>
         </div>
         <div class="new-proj-row">
-          <input id="project-name-input" type="text" placeholder="New project…" aria-label="New project name" />
+          <input id="project-name-input" type="text" placeholder="New film…" aria-label="New project name" />
           <button id="create-project-btn" type="button" class="btn-icon accent" title="Create project" aria-label="Create project">
             <svg class="ico-sm" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           </button>
@@ -120,17 +129,50 @@
 
     <main class="workspace">
       <div id="film-stepper-bar" class="film-stepper-bar hidden" role="tablist" aria-label="Film Studio steps">
-        <button type="button" class="film-step-btn" data-film-view="bible">1. Pre-Prod (Blueprint &amp; Bible)</button>
-        <button type="button" class="film-step-btn" data-film-view="shots">2. Production (Shots &amp; Queue)</button>
-        <button type="button" class="film-step-btn" data-film-view="takes">3. Review &amp; QC (Takes &amp; Gates)</button>
-        <button type="button" class="film-step-btn" data-film-view="cut">4. Post &amp; Export (Cut &amp; Master)</button>
+        <button type="button" class="film-step-btn" data-film-view="bible">1. Story</button>
+        <button type="button" class="film-step-btn" data-film-view="shots">2. Shots</button>
+        <button type="button" class="film-step-btn" data-film-view="takes">3. Choose the best</button>
+        <button type="button" class="film-step-btn" data-film-view="cut">4. Finished film</button>
       </div>
+      <section class="view" id="view-home">
+        <div class="page-head"><div><h1>What do you want to make?</h1></div></div>
+        <button type="button" id="home-setup" class="home-setup hidden" data-goto="drop"><strong>No model is ready yet.</strong> Find or download one first →</button>
+        <div class="home-grid">
+          <button type="button" class="home-card" data-goto="quick">
+            <img src="/assets/playbooks/rain_alley.jpg" alt="" loading="lazy" decoding="async" />
+            <span class="home-card-text"><strong>Video</strong><span>One clip from your words, or from a photo</span></span>
+          </button>
+          <button type="button" class="home-card" data-goto="photo">
+            <img src="/assets/playbooks/product_still.jpg" alt="" loading="lazy" decoding="async" />
+            <span class="home-card-text"><strong>Photo</strong><span>A sharp picture, or change one you have</span></span>
+          </button>
+          <button type="button" class="home-card" data-goto="drama">
+            <img src="/assets/playbooks/vertical_thriller.jpg" alt="" loading="lazy" decoding="async" />
+            <span class="home-card-text"><strong>Short Drama</strong><span>Type who says what, get a vertical episode</span></span>
+          </button>
+          <button type="button" class="home-card" data-goto="bible">
+            <img src="/assets/playbooks/model_lab.jpg" alt="" loading="lazy" decoding="async" />
+            <span class="home-card-text"><strong>Film</strong><span>A story in several shots, joined into one video</span></span>
+          </button>
+          <button type="button" class="home-card" data-goto="creator">
+            <img src="/assets/playbooks/ig_creator.jpg" alt="" loading="lazy" decoding="async" />
+            <span class="home-card-text"><strong>Social Creator</strong><span>One person, a month of posts</span></span>
+          </button>
+          <button type="button" class="home-card" data-goto="assets">
+            <img src="/assets/playbooks/character_sheet.jpg" alt="" loading="lazy" decoding="async" />
+            <span class="home-card-text"><strong>Character</strong><span>A face you can use in all of these</span></span>
+          </button>
+        </div>
+        <div class="page-head home-recent-head"><h2>Made lately</h2></div>
+        <div id="home-recent" class="home-recent"></div>
+      </section>
+
       <!-- View 0: Video Studio (Standalone t2v / i2v) -->
-      <section class="view" id="view-quick">
+      <section class="view hidden" id="view-quick">
         <div class="page-head">
           <div>
-            <h1>Video Studio</h1>
-            <p class="subtitle">Generate standalone clips from text or animate any still frame from Photo Studio.</p>
+            <h1>Video</h1>
+            <p class="subtitle">Describe one moment. Put what a person says in quotes and they will say it.</p>
           </div>
           <span class="shortcut-hint mono">Ctrl + Enter to generate</span>
         </div>
@@ -147,8 +189,8 @@
                     <polygon points="20,18 32,24 20,30" fill="currentColor" stroke="none" opacity="0.85"/>
                   </svg>
                 </div>
-                <div class="stage-empty-title">Your monitor is ready</div>
-                <div class="stage-empty-sub">Pick a starter scene below or write your own prompt to render your first clip.</div>
+                <div class="stage-empty-title">Your video will show here</div>
+                <div class="stage-empty-sub">Write what happens, or try one of these.</div>
                 <div class="starter-cards">
                   <button type="button" class="starter-card" data-sample="Golden hour drone shot over misty pine forest, calm slow push-in">
                     <span class="starter-swatch swatch-forest"></span>
@@ -187,18 +229,13 @@
           <!-- Floating Studio Control Dock -->
           <div class="card dock-panel">
             <div class="dock-group">
-              <div class="dock-label">Mode</div>
+              <div class="dock-label">Start</div>
               <div class="segmented full" id="video-mode-pills">
-                <button type="button" class="seg active" data-mode="t2v">Text to Video</button>
-                <button type="button" class="seg" data-mode="i2v">Image to Video</button>
-                <button type="button" class="seg" data-mode="swap">Swap (demo)</button>
+                <button type="button" class="seg active" data-mode="t2v">From words</button>
+                <button type="button" class="seg" data-mode="i2v">From a photo</button>
+                <button type="button" class="seg hidden" data-mode="swap">Swap (demo)</button>
               </div>
               <input type="hidden" id="video-mode" value="t2v" />
-            </div>
-
-            <div class="dock-group" id="reference-group">
-              <div class="dock-label">Reference Photos <span class="muted">(optional, MiniMax H3)</span></div>
-              <div id="reference-list"></div>
             </div>
 
             <div class="dock-group hidden" id="start-frame-group">
@@ -290,16 +327,16 @@
 
             <div class="dock-group">
               <div class="dock-label-row">
-                <label for="quick-prompt-input" class="dock-label">Prompt</label>
+                <label for="quick-prompt-input" class="dock-label">What happens</label>
                 <div class="row-gap">
                   <div class="opt-smart-wrap">
-                    <button type="button" class="btn-link" id="video-compile-prompt-btn" title="Click to optimize or switch target model (H3 official layout, LTX, Wan, Hunyuan, FLUX)">Optimize for this model ▾</button>
+                    <button type="button" class="btn-link" id="video-compile-prompt-btn" title="Click to optimize or switch target model (H3 official layout, LTX, Wan, Hunyuan, FLUX)">Improve my text ▾</button>
                     <div class="opt-smart-menu hidden" id="video-optimize-menu" role="menu"></div>
                   </div>
                   <span class="muted tiny" id="prompt-char-count">0 chars</span>
                 </div>
               </div>
-              <textarea id="quick-prompt-input" rows="4" placeholder="Write plain story prose with @tags (e.g. @maya walks into @cafe)…"></textarea>
+              <textarea id="quick-prompt-input" rows="4" placeholder="A woman walks into a small café, shakes the rain off her coat and says &quot;You waited.&quot;"></textarea>
               <div class="director-chips-bar" data-target="quick-prompt-input" data-counter="prompt-char-count">
                 <select class="dir-chip-select" data-chip="camera" title="Insert Camera Move"><option value="">+ Camera</option></select>
                 <select class="dir-chip-select" data-chip="palette" title="Insert Color Palette"><option value="">+ Palette</option></select>
@@ -316,27 +353,14 @@
             </div>
 
             <div class="dock-group">
-              <div class="dock-label">Visual Style</div>
-              <div class="style-grid" id="style-cards">
-                <button type="button" class="style-card has-thumb active" data-style="Cinematic">
-                  <img src="/assets/playbooks/rain_alley.jpg" alt="Cinematic" loading="lazy" decoding="async" />
-                  <span class="style-card-label">Cinematic</span>
-                </button>
-                <button type="button" class="style-card has-thumb" data-style="Product Studio">
-                  <img src="/assets/playbooks/product_still.jpg" alt="Product" loading="lazy" decoding="async" />
-                  <span class="style-card-label">Product</span>
-                </button>
-                <button type="button" class="style-card has-thumb" data-style="Documentary">
-                  <img src="/assets/playbooks/ig_creator.jpg" alt="Docu" loading="lazy" decoding="async" />
-                  <span class="style-card-label">Docu</span>
-                </button>
-                <button type="button" class="style-card has-thumb" data-style="Social Energy">
-                  <img src="/assets/playbooks/vertical_thriller.jpg" alt="Social" loading="lazy" decoding="async" />
-                  <span class="style-card-label">Social</span>
-                </button>
-              </div>
-              <input type="hidden" id="quick-style" value="Cinematic" />
+              <div class="dock-label">Who is in it <span class="muted">(same face every time)</span></div>
+              <div id="quick-people" class="people-picker"></div>
             </div>
+
+            <label class="switch-row" id="photo-first-row" style="margin-top:0">
+              <input id="photo-first" type="checkbox" checked />
+              <span>Make a photo first, then move it <span class="muted">(much sharper faces)</span></span>
+            </label>
 
             <div class="dock-row-2">
               <div class="dock-group">
@@ -379,6 +403,33 @@
                 <span class="mono tiny muted" id="video-adv-summary">Auto · 360p · 12 steps · Balanced</span>
               </summary>
               <div class="adv-body">
+                <div class="dock-group">
+              <div class="dock-label">Look</div>
+              <div class="style-grid" id="style-cards">
+                <button type="button" class="style-card has-thumb active" data-style="Cinematic">
+                  <img src="/assets/playbooks/rain_alley.jpg" alt="Cinematic" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Cinematic</span>
+                </button>
+                <button type="button" class="style-card has-thumb" data-style="Product Studio">
+                  <img src="/assets/playbooks/product_still.jpg" alt="Product" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Product</span>
+                </button>
+                <button type="button" class="style-card has-thumb" data-style="Documentary">
+                  <img src="/assets/playbooks/ig_creator.jpg" alt="Docu" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Docu</span>
+                </button>
+                <button type="button" class="style-card has-thumb" data-style="Social Energy">
+                  <img src="/assets/playbooks/vertical_thriller.jpg" alt="Social" loading="lazy" decoding="async" />
+                  <span class="style-card-label">Social</span>
+                </button>
+              </div>
+              <input type="hidden" id="quick-style" value="Cinematic" />
+            </div>
+
+                <div class="dock-group" id="reference-group">
+              <div class="dock-label">Reference Photos <span class="muted">(optional, MiniMax H3)</span></div>
+              <div id="reference-list"></div>
+            </div>
                 <div class="dock-group">
                   <label for="video-model" class="dock-label">Video Model</label>
                   <select id="video-model"><option value="auto">Auto (Best Installed)</option>
@@ -465,8 +516,8 @@
       <section class="view hidden" id="view-photo">
         <div class="page-head">
           <div>
-            <h1>Photo Studio</h1>
-            <p class="subtitle">Generate high-resolution local stills and send any frame straight to Video Studio.</p>
+            <h1>Photo</h1>
+            <p class="subtitle">Say what is in the picture, or change a photo you have.</p>
           </div>
           <span class="shortcut-hint mono">Ctrl + Enter to generate</span>
         </div>
@@ -483,8 +534,8 @@
                     <path d="M9 35l10-10 7 7 5-5 8 8"/>
                   </svg>
                 </div>
-                <div class="stage-empty-title">Your photo stage is ready</div>
-                <div class="stage-empty-sub">Pick a starter prompt below or describe your still frame to generate a local PNG.</div>
+                <div class="stage-empty-title">Your photo will show here</div>
+                <div class="stage-empty-sub">Say what is in it, or try one of these.</div>
                 <div class="starter-cards">
                   <button type="button" class="starter-card photo-starter" data-sample="Editorial studio portrait in dramatic warm key light, crisp 85mm lens bokeh">
                     <span class="starter-swatch swatch-cine"></span>
@@ -522,18 +573,18 @@
 
           <div class="card dock-panel">
             <div class="dock-group">
-              <div class="dock-label">Photo to Change <span class="muted">(optional, SenseNova)</span></div>
+              <div class="dock-label">Photo to change <span class="muted">(optional)</span></div>
               <div class="start-frame-chip" id="edit-photo-chip"></div>
             </div>
             <div class="dock-group">
               <div class="dock-label-row">
-                <label for="photo-prompt-input" class="dock-label">Prompt</label>
+                <label for="photo-prompt-input" class="dock-label">What is in it</label>
                 <div class="row-gap">
-                  <button type="button" class="btn-link" id="photo-compile-prompt-btn" title="Compile story + @tags into clean photographic FLUX/Z-Image brief">Optimize (FLUX / Model)</button>
+                  <button type="button" class="btn-link" id="photo-compile-prompt-btn" title="Sorts your words the way the photo model reads them best">Improve my text</button>
                   <span class="muted tiny" id="photo-char-count">0 chars</span>
                 </div>
               </div>
-              <textarea id="photo-prompt-input" rows="4" placeholder="Describe subject, framing, lens, lighting, and texture…"></textarea>
+              <textarea id="photo-prompt-input" rows="4" placeholder="A baker holds a fresh loaf in a small warm kitchen, morning light"></textarea>
               <div class="director-chips-bar" data-target="photo-prompt-input" data-counter="photo-char-count">
                 <select class="dir-chip-select" data-chip="camera" title="Insert Camera Lens"><option value="">+ Camera</option></select>
                 <select class="dir-chip-select" data-chip="palette" title="Insert Color Palette"><option value="">+ Palette</option></select>
@@ -543,8 +594,8 @@
             </div>
 
             <div class="dock-group">
-              <label for="photo-neg-input" class="dock-label">Negative Prompt</label>
-              <input id="photo-neg-input" type="text" placeholder="blurry, watermark, low detail…" />
+              <div class="dock-label">Who is in it <span class="muted">(same face every time)</span></div>
+              <div id="photo-people" class="people-picker"></div>
             </div>
 
             <div class="dock-group">
@@ -593,6 +644,10 @@
                 <span class="mono tiny muted" id="photo-adv-summary">Auto · 480p · 12 steps · Balanced</span>
               </summary>
               <div class="adv-body">
+            <div class="dock-group">
+              <label for="photo-neg-input" class="dock-label">What it must not show</label>
+              <input id="photo-neg-input" type="text" placeholder="blurry, watermark, low detail…" />
+            </div>
                 <div class="dock-group">
                   <label for="photo-model" class="dock-label">Photo Model</label>
                   <select id="photo-model"><option value="auto">Auto (Best Installed)</option>
@@ -683,18 +738,36 @@
       <section class="view hidden" id="view-assets">
         <div class="page-head">
           <div>
-            <h1>Asset Builder</h1>
-            <p class="subtitle">Design multi-view Character Sheets, Location Sets, and Scene Keyframes — then lock them into your Story Bible.</p>
+            <h1>Characters</h1>
+            <p class="subtitle">Make a person once. Their face stays the same in photos, videos, dramas and films.</p>
           </div>
           <div class="segmented" id="asset-kind-pills">
-            <button type="button" class="seg active" data-kind="character">Character Sheet</button>
-            <button type="button" class="seg" data-kind="location">Location Sheet</button>
-            <button type="button" class="seg" data-kind="scene">Scene Builder</button>
-            <button type="button" class="seg" data-kind="persona">Persona &amp; Dataset</button>
+            <button type="button" class="seg active" data-kind="library">My characters</button>
+            <button type="button" class="seg" data-kind="character">Character sheet</button>
+            <button type="button" class="seg" data-kind="location">Place sheet</button>
+            <button type="button" class="seg" data-kind="scene">Scene picture</button>
+            <button type="button" class="seg" data-kind="persona">Training photos</button>
           </div>
         </div>
 
-        <div class="asset-grid" id="asset-sheet-layout">
+        <div id="character-library">
+          <form class="card character-form" id="character-form">
+            <h2 id="character-form-title">New character</h2>
+            <div class="character-fields">
+              <div class="dock-group"><label class="dock-label" for="character-name">Name</label><input id="character-name" type="text" maxlength="60" required placeholder="Maya" /></div>
+              <div class="dock-group"><label class="dock-label" for="character-look">Looks like</label><input id="character-look" type="text" maxlength="400" placeholder="30 years old, short black hair, brown eyes, small scar on the chin" /></div>
+              <div class="dock-group"><label class="dock-label" for="character-wear">Usually wears</label><input id="character-wear" type="text" maxlength="200" placeholder="brown leather jacket" /></div>
+            </div>
+            <div class="row-gap character-actions">
+              <button type="submit" class="btn-primary" id="character-save">Make this character</button>
+              <button type="button" class="btn-secondary" id="character-own-photo">Use my own photo instead</button>
+              <button type="button" class="btn-link hidden" id="character-cancel">Stop editing</button>
+            </div>
+          </form>
+          <div id="character-grid" class="character-grid" aria-live="polite"></div>
+        </div>
+
+        <div class="asset-grid hidden" id="asset-sheet-layout">
           <div class="card dock-panel">
             <div class="dock-group">
               <div class="dock-label-row">
@@ -835,8 +908,8 @@
                     <rect x="32" y="10" width="12" height="28" rx="2"/>
                   </svg>
                 </div>
-                <div class="stage-empty-title">Sheet Preview Stage</div>
-                <div class="stage-empty-sub">Select views, adjust panel size, and click Generate to build a consistent reference sheet or scene keyframe.</div>
+                <div class="stage-empty-title">Your picture will show here</div>
+                <div class="stage-empty-sub">Fill in the form, then press the button.</div>
               </div>
               <div id="asset-preview" class="stage-player hidden"></div>
               <div id="asset-rendering" class="stage-rendering hidden">
@@ -922,17 +995,16 @@
       <section class="view hidden" id="view-drama">
         <div class="page-head">
           <div>
-            <h1>Short Drama Studio</h1>
-            <p class="subtitle">Serialized 9:16 vertical micro-dramas with cast/voice locks, Shot/Reverse-Shot beats, safe-zone captions, and 1-click export.</p>
+            <h1>Short Drama</h1>
+            <p class="subtitle">Type who says what. You check a photo of every scene first, then make the video.</p>
           </div>
-          <label class="switch-row" style="margin-top:0">
-            <input id="drama-safezone-toggle" type="checkbox" checked />
-            <span>Safe-Zone Guides</span>
-          </label>
+          <div class="row-gap drama-pickers">
+            <select id="drama-series-select" aria-label="Series"></select>
+            <select id="drama-episode-select" aria-label="Episode"></select>
+          </div>
         </div>
 
         <div class="drama-grid">
-          <!-- Left: 9:16 Phone Monitor & Export -->
           <div class="drama-monitor-col">
             <div class="phone-stage" id="drama-phone-stage">
               <div id="drama-phone-empty" class="phone-empty">
@@ -940,108 +1012,66 @@
                   <rect x="12" y="4" width="24" height="40" rx="4"/>
                   <polygon points="21,19 30,24 21,29" fill="currentColor" stroke="none" opacity="0.85"/>
                 </svg>
-                <div class="tiny" style="font-weight:600">9:16 Vertical Monitor</div>
-                <div class="muted tiny">Plan beats or select a rendered beat to preview here.</div>
+                <div class="tiny" style="font-weight:600">Your episode shows here</div>
+                <div class="muted tiny">Press a scene to see it.</div>
               </div>
               <video id="drama-phone-video" class="hidden" controls playsinline loop></video>
-              <div id="drama-safezone-overlay" class="phone-safezone">
+              <div id="drama-safezone-overlay" class="phone-safezone hidden">
                 <div class="sz-right">
                   <span class="sz-dot">♥</span>
                   <span class="sz-dot">💬</span>
                   <span class="sz-dot">↗</span>
                 </div>
-                <div class="sz-caption-band">Safe Caption Zone</div>
-                <div class="sz-bottom">Platform UI Area</div>
+                <div class="sz-caption-band">Captions go here</div>
+                <div class="sz-bottom">Covered by the app</div>
               </div>
             </div>
-
-            <div class="card drama-export-card">
-              <h3>Export 9:16 Episode</h3>
-              <div class="dock-group">
-                <label for="drama-look" class="dock-label">Color Look</label>
-                <select id="drama-look">
-                  <option value="cinematic" selected>Cinematic</option>
-                  <option value="noir">Noir</option>
-                  <option value="vivid">Vivid</option>
-                  <option value="warm_film">Warm Film</option>
-                  <option value="none">None</option>
-                </select>
-              </div>
-              <label class="switch-row">
-                <input id="drama-burn-captions" type="checkbox" checked />
-                <span>Burn safe-zone captions (.srt)</span>
-              </label>
-              <label class="switch-row">
-                <input id="drama-lufs" type="checkbox" checked />
-                <span>Normalize audio to -14 LUFS</span>
-              </label>
-              <button id="drama-export-btn" type="button" class="btn-primary lg full" style="margin-top:10px">Export 9:16 Episode</button>
-              <div id="drama-export-links" class="drama-links hidden"></div>
-            </div>
+            <label class="switch-row" style="margin-top:0"><input id="drama-safezone-toggle" type="checkbox" /><span>Show what phone apps cover</span></label>
           </div>
 
-          <!-- Right: Tabbed Cast / Script / Storyboard Beats -->
           <div class="drama-work-col">
-            <div class="segmented" id="drama-subtab-pills" style="margin-bottom:10px;width:fit-content;max-width:100%;flex-wrap:wrap">
-              <button type="button" class="seg active" data-dtab="cast" style="white-space:nowrap">1. Cast &amp; Series</button>
-              <button type="button" class="seg" data-dtab="script" style="white-space:nowrap">2. Episode Script</button>
-              <button type="button" class="seg" data-dtab="beats" style="white-space:nowrap">3. Storyboard Beats</button>
+            <details class="card drama-step" id="drama-story" open>
+              <summary><h2>1. Story</h2><span class="muted tiny" id="drama-story-note"></span></summary>
+              <div class="drama-fields" id="drama-new-series">
+                <div class="dock-group"><label class="dock-label" for="drama-series-title">Series name</label><input id="drama-series-title" type="text" maxlength="80" placeholder="Rooftop Debt" /></div>
+                <div class="dock-group"><label class="dock-label" for="drama-series-genre">Kind</label><select id="drama-series-genre"><option>Thriller</option><option>Romance</option><option>Revenge</option><option>Mystery</option><option>Sci-Fi</option></select></div>
+              </div>
+              <div class="drama-fields">
+                <div class="dock-group"><label class="dock-label" for="drama-ep-title">Episode name</label><input id="drama-ep-title" type="text" maxlength="80" placeholder="The Ledger" /></div>
+                <div class="dock-group"><label class="dock-label" for="drama-ep-location">Where it happens</label><input id="drama-ep-location" type="text" maxlength="200" placeholder="rainy rooftop at night, neon signs" /></div>
+              </div>
+              <div class="dock-group">
+                <div class="dock-label-row"><label class="dock-label" for="drama-script-input">Who says what, one line per scene</label><button id="drama-sample-btn" type="button" class="btn-link">Show me an example</button></div>
+                <textarea id="drama-script-input" rows="6" placeholder="Maya [whisper]: Don't turn around.&#10;Kai [tense]: Only two people had the code."></textarea>
+              </div>
+              <div class="dock-group" id="drama-people-group">
+                <div class="dock-label">People in this story</div>
+                <div id="drama-people"></div>
+              </div>
+              <button id="drama-plan-btn" type="button" class="btn-primary lg">Make the storyboard</button>
+              <div class="muted tiny" id="drama-plan-note" aria-live="polite"></div>
+            </details>
+
+            <div class="card drama-step hidden" id="drama-board">
+              <div class="row-between"><h2>2. Scenes</h2><span class="muted tiny" id="drama-render-status" aria-live="polite"></span></div>
+              <div id="drama-beats-list" class="scene-grid"></div>
+              <div class="drama-make">
+                <div class="dock-group"><div class="dock-label" id="drama-quality-label">Quality</div><div class="segmented" id="drama-quality" role="group" aria-labelledby="drama-quality-label"></div></div>
+                <button id="drama-render-all-btn" type="button" class="btn-primary lg">Make the video</button>
+              </div>
+              <div class="muted tiny" id="drama-make-note"></div>
             </div>
 
-            <div class="card hidden" id="drama-pane-cast">
-              <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
-                <h3 style="margin:0">Series &amp; Cast Lock</h3>
-                <select id="drama-series-select" style="width:210px"><option value="">Select series…</option></select>
+            <div class="card drama-step hidden" id="drama-finish">
+              <h2>3. Finished episode</h2>
+              <div class="drama-make">
+                <div class="dock-group"><label for="drama-look" class="dock-label">Colour look</label>
+                  <select id="drama-look"><option value="none">As made</option><option value="cinematic" selected>Cinematic</option><option value="noir">Black and white</option><option value="vivid">Vivid</option><option value="warm_film">Warm film</option></select></div>
+                <label class="switch-row"><input id="drama-burn-captions" type="checkbox" checked /><span>Captions in the picture</span></label>
+                <label class="switch-row"><input id="drama-lufs" type="checkbox" checked /><span>Even loudness</span></label>
+                <button id="drama-export-btn" type="button" class="btn-primary lg">Join into one video</button>
               </div>
-              <div class="drama-inline-3">
-                <input id="drama-series-title" type="text" placeholder="New series title (e.g. Rooftop Debt)" />
-                <select id="drama-series-genre">
-                  <option value="Thriller">Thriller</option>
-                  <option value="Romance">Romance</option>
-                  <option value="Revenge">Revenge</option>
-                  <option value="Mystery">Mystery</option>
-                  <option value="Sci-Fi">Sci-Fi</option>
-                </select>
-                <button id="drama-create-series-btn" type="button" class="btn-secondary btn-sm">Create Series</button>
-              </div>
-              <div class="drama-inline-4" style="margin-top:10px">
-                <input id="drama-cast-name" type="text" placeholder="Character (e.g. Maya)" />
-                <select id="drama-cast-voice"></select>
-                <input id="drama-cast-traits" type="text" placeholder="Visual traits (leather coat, sharp bob…)" />
-                <button id="drama-add-cast-btn" type="button" class="btn-secondary btn-sm">Lock Cast</button>
-              </div>
-              <div id="drama-cast-list" class="cast-pills" style="margin-top:10px"></div>
-            </div>
-
-            <div class="card hidden" id="drama-pane-script">
-              <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
-                <h3 style="margin:0">Episode Script (9:16 Shot / Reverse-Shot)</h3>
-                <div class="row-gap">
-                  <select id="drama-episode-select" style="width:180px"><option value="">Select episode…</option></select>
-                  <button id="drama-sample-btn" type="button" class="btn-secondary btn-sm">Load Sample Thriller</button>
-                </div>
-              </div>
-              <div class="drama-ep-grid" style="margin-bottom:8px">
-                <div class="dock-group"><label class="dock-label" for="drama-ep-num">Ep #</label><input id="drama-ep-num" type="number" min="1" value="1" /></div>
-                <div class="dock-group"><label class="dock-label" for="drama-ep-title">Episode Title</label><input id="drama-ep-title" type="text" placeholder="The Ledger" /></div>
-                <div class="dock-group"><label class="dock-label" for="drama-ep-location">Location</label><input id="drama-ep-location" type="text" placeholder="Rain-slicked rooftop" /></div>
-              </div>
-              <textarea id="drama-script-input" rows="6" placeholder="Maya [whisper]: Don't turn around.&#10;Kai [tense]: Only two people had the code."></textarea>
-              <div class="row-between" style="margin-top:8px;flex-wrap:wrap;gap:8px">
-                <span class="muted tiny">Format: <code>Name [emotion]: dialogue</code> — 1 speaker per shot prevents merging.</span>
-                <button id="drama-plan-btn" type="button" class="btn-primary btn-sm">Plan 9:16 Beats</button>
-              </div>
-            </div>
-
-            <div class="card" id="drama-pane-beats">
-              <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
-                <div>
-                  <h3 style="margin:0">Storyboard Beats</h3>
-                  <span class="muted tiny mono" id="drama-render-status">No episode selected</span>
-                </div>
-                <button id="drama-render-all-btn" type="button" class="btn-primary btn-sm">Render All Beats</button>
-              </div>
-              <div id="drama-beats-list" class="list-compact"></div>
+              <div id="drama-export-links" class="drama-links hidden"></div>
             </div>
           </div>
         </div>
@@ -1051,13 +1081,13 @@
       <section class="view hidden" id="view-creator">
         <div class="page-head">
           <div>
-            <h1>AI Creator Studio</h1>
-            <p class="subtitle">Zero-prompt realistic Instagram persona builder, multi-shot carousel packs (4:5 / 1:1 / 9:16), and 30-day content calendar.</p>
+            <h1>Social Creator</h1>
+            <p class="subtitle">Make one person, then photo sets and a 30-day posting plan with the same face.</p>
           </div>
           <div class="segmented" id="creator-subtab-pills">
-            <button type="button" class="seg active" data-ctab="identity">1. Identity</button>
-            <button type="button" class="seg" data-ctab="studio">2. Studio</button>
-            <button type="button" class="seg" data-ctab="calendar">3. 30-Day Plan</button>
+            <button type="button" class="seg active" data-ctab="identity">1. Person</button>
+            <button type="button" class="seg" data-ctab="studio">2. Photo set</button>
+            <button type="button" class="seg" data-ctab="calendar">3. 30-day plan</button>
           </div>
         </div>
 
@@ -1065,10 +1095,10 @@
         <div id="creator-tab-identity" style="display:flex;flex-direction:column;gap:12px">
           <div class="card">
             <div class="row-between" style="margin-bottom:10px">
-              <h3>Persona Profile &amp; Persistent World</h3>
+              <h3>Who are they?</h3>
               <div class="row-gap">
                 <select id="creator-profile-select" style="width:200px"><option value="">Select creator…</option></select>
-                <button type="button" id="creator-randomize-btn" class="btn-secondary btn-sm">Randomize Story</button>
+                <button type="button" id="creator-randomize-btn" class="btn-secondary btn-sm">Surprise me</button>
               </div>
             </div>
             <div class="creator-form-grid">
@@ -1088,8 +1118,8 @@
               <div class="dock-group"><label class="dock-label" for="creator-rooms">Persistent Rooms</label><input id="creator-rooms" type="text" placeholder="comma-separated locations" /></div>
             </div>
             <div class="row-between" style="margin-top:10px">
-              <span class="muted tiny">Explicit clothing &amp; <code>no logos and no lettering</code> are appended automatically on every render.</span>
-              <button type="button" id="creator-save-btn" class="btn-primary btn-sm">Create Creator Profile</button>
+              <span class="muted tiny">Always fully dressed, no logos.</span>
+              <button type="button" id="creator-save-btn" class="btn-primary btn-sm">Save this person</button>
             </div>
           </div>
           <div id="creator-dossier-card" class="card creator-dossier"></div>
@@ -1099,27 +1129,27 @@
         <div id="creator-tab-studio" class="hidden" style="display:flex;flex-direction:column;gap:14px">
           <div class="card">
             <div class="row-between" style="margin-bottom:8px">
-              <h3>No-Prompt Multi-Shot Controls</h3>
-              <button type="button" id="creator-export-btn" class="btn-secondary btn-sm">Export Carousel .zip</button>
+              <h3>What to make</h3>
+              <button type="button" id="creator-export-btn" class="btn-secondary btn-sm">Download as .zip</button>
             </div>
             <div class="creator-form-grid">
               <div class="dock-group"><label class="dock-label" for="creator-format">Format</label><select id="creator-format"></select></div>
-              <div class="dock-group"><label class="dock-label" for="creator-pack">Multi-Shot Pack</label><select id="creator-pack"></select></div>
-              <div class="dock-group"><label class="dock-label" for="creator-camera">Camera Style</label><select id="creator-camera"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-pack">Set of photos</label><select id="creator-pack"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-camera">Camera</label><select id="creator-camera"></select></div>
               <div class="dock-group"><label class="dock-label" for="creator-lighting">Lighting</label><select id="creator-lighting"></select></div>
               <div class="dock-group"><label class="dock-label" for="creator-expression">Expression</label><select id="creator-expression"></select></div>
-              <div class="dock-group"><label class="dock-label" for="creator-studio-room">Room / Location</label><select id="creator-studio-room"></select></div>
+              <div class="dock-group"><label class="dock-label" for="creator-studio-room">Place</label><select id="creator-studio-room"></select></div>
             </div>
             <div class="row-between" style="margin-top:10px">
               <span id="creator-pack-status" class="muted tiny mono">Ready</span>
-              <button type="button" id="creator-generate-pack-btn" class="btn-primary btn-sm">Generate Multi-Shot Pack</button>
+              <button type="button" id="creator-generate-pack-btn" class="btn-primary btn-sm">Make the photos</button>
             </div>
           </div>
           <div id="creator-export-box" class="result-box hidden"></div>
           <div class="card">
             <div class="row-between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
               <div class="row-gap">
-                <h3 style="margin:0">Generated Shots (Keep / Drop QC)</h3>
+                <h3 style="margin:0">Your photos</h3>
                 <span id="creator-qc-summary" class="badge-status">0 kept</span>
               </div>
               <div class="segmented" id="creator-qc-filter">
@@ -1136,8 +1166,8 @@
         <div id="creator-tab-calendar" class="card hidden">
           <div class="row-between" style="margin-bottom:10px;flex-wrap:wrap;gap:10px">
             <div>
-              <h3 style="margin:0">30-Day Story Content Calendar</h3>
-              <span class="muted tiny">30 unique hooks across 4 weekly themes — Feed, Carousel, Story, and 9:16 Reels.</span>
+              <h3 style="margin:0">30 days of posts</h3>
+              <span class="muted tiny">One idea a day in four weekly themes.</span>
             </div>
             <div class="row-gap" style="flex-wrap:wrap">
               <select id="creator-pace" style="width:150px">
@@ -1146,7 +1176,7 @@
                 <option value="max-growth">Max Growth</option>
               </select>
               <button type="button" id="creator-export-csv-btn" class="btn-secondary btn-sm">Export CSV</button>
-              <button type="button" id="creator-calendar-btn" class="btn-primary btn-sm">Write First 30 Days</button>
+              <button type="button" id="creator-calendar-btn" class="btn-primary btn-sm">Plan 30 days</button>
             </div>
           </div>
           <div id="creator-autopilot-box" class="ap-compact-bar">
@@ -1206,26 +1236,13 @@
       <section class="view hidden" id="view-playbooks">
         <div class="pb-stack">
           <!-- Hero Banner -->
-          <div class="pb-hero">
-            <span class="pb-eyebrow">Studio Playbooks · 100% Local &amp; Interactive</span>
-            <h1>MASTER LOCAL AI FILMMAKING.</h1>
-            <p class="pb-hero-sub">6 hands-on local labs. Zero cloud credits required. Every recipe opens directly inside MythicFrame ready to render.</p>
-            <div class="pb-cta-row">
-              <button type="button" id="pb-start-lab-btn" class="btn-primary">Launch First Lab →</button>
-              <button type="button" id="pb-jump-recipes-btn" class="btn-secondary">Browse 6 Recipes</button>
-              <span id="pb-progress-pill" class="badge-status status-done">0 / 6 Labs Done</span>
-            </div>
-            <div class="pb-benefit-row">
-              <span class="pb-benefit-pill">Local GPU 1st · Zero Subscriptions</span>
-              <span class="pb-benefit-pill">Auto-Compiled Model Prompts</span>
-              <span class="pb-benefit-pill">Crash-Proof Module Guards</span>
-            </div>
-          </div>
+          <div class="page-head"><div><h1>Guides</h1><p class="subtitle">Six short exercises. Each opens the right screen with everything filled in.</p></div>
+            <div class="row-gap"><span id="pb-progress-pill" class="badge-status status-done">0 / 6 done</span><button type="button" id="pb-jump-recipes-btn" class="btn-secondary">See all six</button><button type="button" id="pb-start-lab-btn" class="btn-primary">Start the first</button></div></div>
 
           <!-- 3-Column Showcase & Prompt Portal -->
           <div>
             <div class="pb-section-head">
-              <h2>Showcase &amp; Prompt Portal.</h2>
+              <h2>Examples</h2>
               <span class="muted tiny">Pick a film · inspect shot-by-shot prompt · recreate in 1 click</span>
             </div>
             <div class="pb-portal" id="pb-portal">
@@ -1257,7 +1274,7 @@
           <!-- Interactive Before / After Comparison -->
           <div>
             <div class="pb-section-head">
-              <h2>See What MythicFrame Compiles.</h2>
+              <h2>What the app does with your words</h2>
               <div class="segmented pb-compare-tabs" id="pb-compare-tabs">
                 <button type="button" class="seg active" data-pbc="video">Video</button>
                 <button type="button" class="seg" data-pbc="characters">Characters</button>
@@ -1275,7 +1292,7 @@
           <!-- 3x2 Interactive Curriculum Bento Grid -->
           <div>
             <div class="pb-section-head">
-              <h2>Your Local Production Stack.</h2>
+              <h2>Your progress</h2>
               <span class="muted tiny">Everything runs in one self-contained app</span>
             </div>
             <div class="pb-bento">
@@ -1364,7 +1381,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
           <!-- 6 One-Click Runnable Recipes -->
           <div>
             <div class="pb-section-head">
-              <h2>One-Click Runnable Studio Recipes.</h2>
+              <h2>All six exercises</h2>
               <span class="muted tiny">Opens the target studio pre-filled with prompt &amp; model</span>
             </div>
             <div class="pb-recipes-grid" id="pb-recipes-grid"></div>
@@ -1376,16 +1393,15 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
       <section class="view hidden" id="view-editing">
         <div class="page-head">
           <div>
-            <h1>Editing Room</h1>
-            <p class="subtitle">Pick or upload any MP4 clip and apply 1-click local FFmpeg mastering — Upscale, 60fps Boost, Relight, Color Look, or -14 LUFS.</p>
+            <h1>Edit a Clip</h1>
+            <p class="subtitle">Choose a clip, press one button, get a new copy. The original stays as it is.</p>
           </div>
-          <span class="badge-status status-done">100% Local · Zero Credits</span>
         </div>
 
         <div class="edit-room-grid">
           <div class="card" style="display:flex;flex-direction:column;gap:12px">
             <div>
-              <h3 style="margin:0 0 6px">1. Source Clip</h3>
+              <h3 style="margin:0 0 6px">1. Choose a clip</h3>
               <select id="edit-recent-select"><option value="">Select recent rendered clip…</option></select>
               <div class="row-gap" style="margin-top:8px">
                 <input id="edit-upload-input" type="file" aria-label="Upload a video clip" accept="video/mp4,video/*" />
@@ -1395,10 +1411,10 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
 
             <div>
               <div class="row-between" style="margin-bottom:8px">
-                <h3 style="margin:0">2. One-Click Operations</h3>
+                <h3 style="margin:0">2. What to do</h3>
                 <label class="row-gap tiny muted" style="cursor:pointer;white-space:nowrap">
                   <input id="edit-chain-toggle" type="checkbox" />
-                  <span>Chain Mode</span>
+                  <span>Do several at once</span>
                 </label>
               </div>
               <div class="edit-ops-grid">
@@ -1414,24 +1430,24 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
                 <button type="button" class="edit-op-btn" data-edit-op="stabilize_lufs"><div class="edit-op-swatch sw-stabilize_lufs"></div><strong>Clean &amp; -14 LUFS</strong><span>Denoise + YouTube audio</span></button>
               </div>
               <div id="edit-chain-bar" class="edit-chain-bar hidden">
-                <div id="edit-chain-summary" class="tiny muted mono">Select 2+ operations to chain in one pass.</div>
+                <div id="edit-chain-summary" class="tiny muted mono">Choose two or more.</div>
                 <div class="row-gap">
-                  <button type="button" id="edit-run-chain-btn" class="btn-primary btn-sm">Run Chain (0)</button>
+                  <button type="button" id="edit-run-chain-btn" class="btn-primary btn-sm">Run (0)</button>
                   <button type="button" id="edit-clear-chain-btn" class="btn-secondary btn-sm">Clear</button>
                 </div>
               </div>
-              <button type="button" id="edit-swap-jump-btn" class="btn-secondary btn-sm" style="margin-top:10px;width:100%">Character Swap (demo) →</button>
+              <button type="button" id="edit-swap-jump-btn" class="btn-secondary btn-sm hidden" style="margin-top:10px;width:100%">Character Swap (demo) →</button>
             </div>
           </div>
 
           <div class="card" style="display:flex;flex-direction:column;gap:10px">
             <div class="row-between">
-              <h3 style="margin:0">Preview Stage</h3>
+              <h3 style="margin:0">Result</h3>
               <span id="edit-status-pill" class="badge-status">Idle</span>
             </div>
             <video id="edit-preview-video" controls style="width:100%;max-height:460px;border-radius:10px;background:#09090b;border:1px solid var(--border)"></video>
             <div class="row-between">
-              <span id="edit-meta-text" class="muted tiny mono">Select a clip and click any operation on the left.</span>
+              <span id="edit-meta-text" class="muted tiny mono">Nothing done yet.</span>
               <a id="edit-download-link" href="#" download class="btn-primary btn-sm hidden">Download MP4</a>
             </div>
           </div>
@@ -1442,25 +1458,30 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
       <section class="view hidden" id="view-drop">
         <div class="page-head">
           <div>
-            <h1>Drop &amp; Models</h1>
-            <p class="subtitle">Manage active presets, drop ComfyUI workflows, scan local weights, wire encoders, and download starter models.</p>
+            <h1>Models</h1>
+            <p class="subtitle">The AI files that make your pictures and videos.</p>
           </div>
           <div class="row-gap">
-            <span class="badge-status" id="pipeline-state-pill">Idle · VRAM Free</span>
-            <button id="run-benchmark-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap" title="Times FFmpeg encoding only; it does not use the GPU">Test FFmpeg Speed</button>
-            <button id="pipeline-unload-btn" type="button" class="btn-secondary btn-sm">Unload VRAM</button>
+            <span class="badge-status" id="pipeline-state-pill">Graphics card is free</span>
+            <button id="pipeline-unload-btn" type="button" class="btn-secondary btn-sm">Free the graphics card</button>
           </div>
         </div>
+        <div class="segmented" id="models-tabs" role="group" aria-label="Models page part">
+          <button type="button" class="seg active" data-mtab="mine">On this PC</button>
+          <button type="button" class="seg" data-mtab="get">Download</button>
+          <button type="button" class="seg" data-mtab="advanced">Advanced</button>
+        </div>
 
-        <div id="pipeline-gpu-banner" class="gpu-banner">
+        <div id="pipeline-gpu-banner" class="gpu-banner" data-mpart="advanced">
           <span class="muted tiny mono">Detecting GPU hardware &amp; optimal profile…</span>
         </div>
+        <div data-mpart="advanced" style="margin-bottom:10px"><button id="run-benchmark-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap" title="Times FFmpeg encoding only; it does not use the GPU">Test video saving speed</button></div>
         <div id="benchmark-result-bar" class="gpu-banner hidden" style="margin-top:6px;border-color:rgba(229,169,60,0.35)"></div>
 
         <!-- Section 1: 3-Column Top Row (Current Used Presets | Drop ComfyUI Workflow | Scan Existing Models) -->
-        <div class="drop-top-3">
+        <div class="two-col" data-mpart="advanced">
           <div class="card">
-            <h3>Current Used Presets</h3>
+            <h3>In use now</h3>
             <div class="list-compact" id="active-pairing-presets" style="margin-bottom:8px"></div>
             <div class="list-compact" id="recipes-list"></div>
           </div>
@@ -1475,14 +1496,16 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
                 <svg viewBox="0 0 24 24" width="20" height="20"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
               </div>
               <div class="tiny" style="font-weight:600">Drop a workflow <code>.json</code> here</div>
-              <div class="muted tiny">Zero ComfyUI server needed</div>
+              <div class="muted tiny">ComfyUI itself is not needed</div>
               <input type="file" id="workflow-file-input" accept=".json" class="hidden" />
               <button id="choose-workflow-btn" type="button" class="btn-secondary btn-sm" style="margin-top:4px">Choose .json</button>
             </div>
           </div>
 
-          <div class="card" style="display:flex;flex-direction:column;gap:8px">
-            <h3 style="margin:0">Scan Existing Models</h3>
+        </div>
+
+        <div class="card" data-mpart="mine" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+            <h3 style="margin:0">Find models on this PC</h3>
             <button id="scan-all-btn" type="button" class="btn-primary">Find my models</button>
             <div class="muted tiny">Checks ComfyUI folders on every drive, Downloads, and folders you scanned before.</div>
             <div class="scanner-row">
@@ -1496,9 +1519,8 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
               <button id="import-model-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Add File</button>
             </div>
           </div>
-        </div>
 
-        <div class="card" id="usable-card" style="margin-bottom:14px">
+        <div class="card" data-mpart="mine" id="usable-card" style="margin-bottom:14px">
           <div class="row-between" style="margin-bottom:8px">
             <h3 style="margin:0">Ready to Use <span class="muted tiny" id="usable-count"></span></h3>
             <button id="gather-btn" type="button" class="btn-secondary btn-sm" title="Same drive: linked, takes no extra space. Other drives: copied. Originals stay where they are.">Gather in one folder</button>
@@ -1511,7 +1533,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
           </details>
         </div>
 
-        <div id="compiled-card" class="card hidden">
+        <div id="compiled-card" class="card hidden" data-mpart="advanced">
           <div class="row-between">
             <h3>Compiled Recipe Inspector</h3>
             <div class="item-actions">
@@ -1524,10 +1546,27 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
         </div>
 
         <!-- Section 2: Big Split Box (Left: Component Selector Table | Right: Downloadable Models Table) -->
-        <div class="drop-split-box">
+        <div class="card" data-mpart="get">
+            <div class="row-between" style="margin-bottom:8px">
+              <h3 style="margin:0">Download a model</h3>
+              <span class="muted tiny mono">.\setup.ps1</span>
+            </div>
+            <table class="studio-table">
+              <thead>
+                <tr>
+                  <th>Model</th>
+                  <th style="width:64px">Type</th>
+                  <th style="width:105px">VRAM / Size</th>
+                  <th style="width:104px;text-align:right">Action</th>
+                </tr>
+              </thead>
+              <tbody id="starter-models-grid"></tbody>
+            </table>
+          </div>
+        <div data-mpart="advanced">
           <div class="card" id="pipeline-card">
             <div class="row-between" style="margin-bottom:8px">
-              <h3 style="margin:0">Model &amp; Component Selector</h3>
+              <h3 style="margin:0">Parts of a model</h3>
               <span class="muted tiny">VAE · Encoders · LoRA</span>
             </div>
             <table class="studio-table" id="stack-wiring-bar">
@@ -1570,39 +1609,22 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
             </table>
             <div id="wire-compat-banner" class="tiny muted hidden" style="margin-top:8px;padding:6px 10px;border-radius:8px;border:1px solid var(--border,#27272a);background:rgba(255,255,255,0.03)"></div>
             <div class="row-between" style="margin-top:10px">
-              <span class="muted tiny">Overrides persist per model in SQLite.</span>
+              <span class="muted tiny">Remembered for each model.</span>
               <div class="row-gap">
-                <button id="wire-save-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Save Pairing (Default)</button>
-                <button id="wire-load-btn" type="button" class="btn-primary btn-sm" style="white-space:nowrap">Load Stack</button>
+                <button id="wire-save-btn" type="button" class="btn-secondary btn-sm" style="white-space:nowrap">Save</button>
+                <button id="wire-load-btn" type="button" class="btn-primary btn-sm" style="white-space:nowrap">Load now</button>
               </div>
             </div>
             <div id="pipeline-stacks-list" class="list-compact" style="margin-top:10px"></div>
           </div>
 
-          <div class="card">
-            <div class="row-between" style="margin-bottom:8px">
-              <h3 style="margin:0">Downloadable Models (Apache-2.0)</h3>
-              <span class="muted tiny mono">.\setup.ps1</span>
-            </div>
-            <table class="studio-table">
-              <thead>
-                <tr>
-                  <th>Model</th>
-                  <th style="width:64px">Type</th>
-                  <th style="width:105px">VRAM / Size</th>
-                  <th style="width:104px;text-align:right">Action</th>
-                </tr>
-              </thead>
-              <tbody id="starter-models-grid"></tbody>
-            </table>
-          </div>
         </div>
 
         <!-- Section 3: Smart Prompt Compiler & Registered Local Models -->
-        <div class="two-col">
+        <div class="two-col" data-mpart="advanced" style="margin-top:14px">
           <div class="card" id="models-prompt-compiler-card">
             <div class="row-between" style="margin-bottom:8px">
-              <h3 style="margin:0">Smart Prompt Compiler</h3>
+              <h3 style="margin:0">Prompt writer</h3>
               <select id="models-compile-target" style="width:190px">
                 <option value="minimax-h3">MiniMax H3 (official layout)</option>
                 <option value="ltx-2.5">LTX 2.5 (Cinematic)</option>
@@ -1621,7 +1643,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
 
           <div class="card">
             <div class="row-between" style="margin-bottom:8px">
-              <h3 style="margin:0">Registered Local Models <span class="muted tiny" id="models-count"></span></h3>
+              <h3 style="margin:0">All files <span class="muted tiny" id="models-count"></span></h3>
               <input id="models-filter" type="search" placeholder="Filter by name or type…" aria-label="Filter models" style="max-width:220px" />
             </div>
             <div class="model-grid model-scroll" id="models-list"></div>
@@ -1633,48 +1655,40 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
       <section class="view hidden" id="view-bible">
         <div class="page-head">
           <div>
-            <h1>Pre-Production</h1>
-            <p class="subtitle">Pick a blueprint, lock your Story Bible, sequence beats, and shoot 480p drafts — zero LLM VRAM.</p>
+            <h1>Film: the story</h1>
+            <p class="subtitle">Choose a kind of film and write what happens. The app splits it into shots you can change.</p>
           </div>
-          <span class="status-pill mono" style="white-space:nowrap;flex-shrink:0">0 MB LLM VRAM</span>
         </div>
 
-        <div class="dir-step-strip" id="dir-progress-strip">
-          <span class="dir-step active" data-dir-step="1">1. Blueprint</span>
-          <span class="dir-step" data-dir-step="2">2. Bible Lock</span>
-          <span class="dir-step" data-dir-step="3">3. Beat Cards</span>
-          <span class="dir-step" data-dir-step="4">4. 480p Drafts</span>
-          <span class="dir-step" data-dir-step="5">5. Review Gates</span>
-          <span class="dir-step" data-dir-step="6">6. 1080p Cut</span>
-        </div>
+        
 
         <div class="two-col" style="align-items:start;margin-bottom:16px">
           <div class="card" style="display:flex;flex-direction:column;gap:12px">
             <div class="row-between">
-              <h3 style="margin:0">Cinematic Blueprint</h3>
-              <button type="button" class="btn-secondary btn-sm" id="dir-sample-btn">Load Sample</button>
+              <h3 style="margin:0">Kind of film</h3>
+              <button type="button" class="btn-secondary btn-sm" id="dir-sample-btn">Show me an example</button>
             </div>
             <div class="dir-bp-grid" id="dir-blueprint-grid"></div>
 
             <div>
-              <label for="dir-story-input" class="dock-label">Story Brief (@tags + optional dialogue)</label>
+              <label for="dir-story-input" class="dock-label">What happens</label>
               <textarea id="dir-story-input" rows="4" placeholder="@maya waits on a rain-slicked rooftop. Maya [whisper]: He knows we took it."></textarea>
             </div>
 
             <div class="two-col" style="gap:8px">
               <div>
-                <label for="dir-cast-input" class="dock-label">Cast (comma-separated)</label>
+                <label for="dir-cast-input" class="dock-label">People, with commas</label>
                 <input id="dir-cast-input" type="text" placeholder="Maya, Kai" />
               </div>
               <div>
-                <label for="dir-location-input" class="dock-label">Primary Location</label>
+                <label for="dir-location-input" class="dock-label">Where</label>
                 <input id="dir-location-input" type="text" placeholder="Rain-slicked rooftop" />
               </div>
             </div>
 
             <div style="display:grid;grid-template-columns:1fr 96px 96px;gap:8px">
               <div>
-                <label for="dir-model-select" class="dock-label">Target Model</label>
+                <label for="dir-model-select" class="dock-label">Model</label>
                 <select id="dir-model-select"><option value="auto">Auto (Best Installed)</option>
                 </select>
               </div>
@@ -1687,36 +1701,36 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
                 </select>
               </div>
               <div>
-                <label for="dir-res-select" class="dock-label">Draft Res</label>
+                <label for="dir-res-select" class="dock-label">Quality</label>
                 <select id="dir-res-select">
-                  <option value="480p">480p</option>
-                  <option value="360p">360p</option>
-                  <option value="720p">720p</option>
+                  <option value="preview">Preview</option>
+                  <option value="good" selected>Good</option>
+                  <option value="best">Best</option>
                 </select>
               </div>
             </div>
 
-            <button type="button" class="btn-primary" id="dir-plan-btn">Build Storyboard (0ms)</button>
+            <button type="button" class="btn-primary" id="dir-plan-btn">Split into shots</button>
           </div>
 
           <div class="card" style="display:flex;flex-direction:column;gap:12px">
             <div class="row-between">
               <div>
-                <h3 style="margin:0">Beat-Card Sequencer</h3>
-                <span class="tiny muted" id="dir-beats-summary">0 beats · 0.0s</span>
+                <h3 style="margin:0">Your shots</h3>
+                <span class="tiny muted" id="dir-beats-summary">Nothing yet</span>
               </div>
-              <button type="button" class="btn-secondary btn-sm" id="dir-add-beat-btn">+ Add Beat</button>
+              <button type="button" class="btn-secondary btn-sm" id="dir-add-beat-btn">+ Add shot</button>
             </div>
             <div id="dir-beats-list" style="display:flex;flex-direction:column;gap:10px"></div>
             <div class="row-gap" style="margin-top:4px">
-              <button type="button" class="btn-primary" id="dir-shoot-btn" style="flex:1">Lock Beats &amp; Shoot Drafts (480p)</button>
-              <button type="button" class="btn-secondary hidden" id="dir-open-film-btn">Open Shots &amp; Queue →</button>
+              <button type="button" class="btn-primary" id="dir-shoot-btn" style="flex:1">Make a photo of every shot</button>
+              <button type="button" class="btn-secondary hidden" id="dir-open-film-btn">Go to the shots →</button>
             </div>
           </div>
         </div>
 
         <div class="card" style="margin-bottom:12px">
-          <h3>Story Bible Entries</h3>
+          <h3>People, places and things to keep the same</h3>
           <div class="grid-bible">
             <select id="bible-kind-select">
               <option value="character">character</option>
@@ -1725,7 +1739,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
               <option value="style">style</option>
             </select>
             <input id="bible-name-input" type="text" placeholder="Name" />
-            <input id="bible-desc-input" type="text" placeholder="Visual traits merged into every shot…" />
+            <input id="bible-desc-input" type="text" placeholder="What it looks like, in every shot" />
             <button id="add-bible-btn" type="button" class="btn-secondary">Add Entry</button>
           </div>
           <div id="bible-list" class="bible-grid"></div>
@@ -1733,8 +1747,8 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
 
         <details class="adv-drawer">
           <summary class="adv-summary">
-            <span>Advanced: Raw Script-to-Bible Parser</span>
-            <span class="tiny muted">Optional legacy importer</span>
+            <span>Paste a whole script instead</span>
+            <span class="tiny muted">Optional</span>
           </summary>
           <div class="adv-body">
             <textarea id="script-input" rows="3" placeholder="Character: Sam - weathered explorer in dark coat&#10;&#10;Sam walks across a wet coastal bridge at dusk."></textarea>
@@ -1750,16 +1764,16 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
       <section class="view hidden" id="view-shots">
         <div class="page-head">
           <div>
-            <h1>Shots &amp; Queue</h1>
-            <p class="subtitle">Build your shot sequence manually or from a starter template, then batch-generate.</p>
+            <h1>Film: the shots</h1>
+            <p class="subtitle">Look at the photos first. Change what is wrong, then make all clips.</p>
           </div>
-          <button id="generate-all-btn" type="button" class="btn-primary">Generate All Pending</button>
+          <div class="row-gap"><button id="photos-all-btn" type="button" class="btn-secondary">Make missing photos</button><button id="generate-all-btn" type="button" class="btn-primary">Make all clips</button></div>
         </div>
 
         <details class="adv-drawer">
           <summary class="adv-summary">
             <span>Starter Templates</span>
-            <span class="tiny muted">Optional 3–4 shot presets</span>
+            <span class="tiny muted">Three or four ready-made shots</span>
           </summary>
           <div class="adv-body">
             <div id="templates-bar" class="template-grid"></div>
@@ -1767,7 +1781,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
         </details>
 
         <div class="card">
-          <h3>Storyboard Shots</h3>
+          <h3>Shots</h3>
           <div class="grid-form">
             <input id="shot-title-input" type="text" placeholder="Shot title" />
             <input id="shot-prompt-input" type="text" placeholder="Describe camera, subject, and motion…" />
@@ -1782,7 +1796,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
         </div>
 
         <div class="card">
-          <h3>Live Job Queue</h3>
+          <h3>Being made</h3>
           <div id="jobs-list" class="list-compact"></div>
         </div>
       </section>
@@ -1791,14 +1805,14 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
       <section class="view hidden" id="view-takes">
         <div class="page-head">
           <div>
-            <h1>Review &amp; QC</h1>
-            <p class="subtitle">Inspect takes, promote winners to 1080p Turbo-HD, and clear approval gates before final cut.</p>
+            <h1>Film: choose the best</h1>
+            <p class="subtitle">Approve the clips you want in the film. Reject one to make it again.</p>
           </div>
         </div>
         <div class="card" style="margin-bottom:14px">
           <div class="row-between">
-            <h3>Director Approval Gates</h3>
-            <span class="muted tiny">Mandatory checkpoints before final cut</span>
+            <h3>Your checks</h3>
+            <span class="muted tiny">Needed before the finished film</span>
           </div>
           <div id="director-list" class="gate-stepper"></div>
         </div>
@@ -1876,7 +1890,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
       <section class="view hidden" id="view-cloud">
         <div class="page-head">
           <div>
-            <h1>Cloud APIs &amp; LAN GPU</h1>
+            <h1>Cloud</h1>
             <p class="subtitle">Strictly opt-in cloud providers &amp; LAN offload. Keys stay local in <code>.mythicframe/api_providers.json</code> (gitignored).</p>
           </div>
           <span class="badge-status status-done">Local Models Always 1st</span>
@@ -1907,7 +1921,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
       <section class="view hidden" id="view-agents">
         <div class="page-head">
           <div>
-            <h1>Agents &amp; MCP</h1>
+            <h1>AI Agents</h1>
             <p class="subtitle">Connect Antigravity, Claude, ChatGPT, or local 7B–32B models via 8 core smart-router tools or all 42 studio tools, with OpenAPI, Resources, and Prompts.</p>
           </div>
           <div class="row-gap">
@@ -1977,16 +1991,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
           </div>
         </div>
 
-        <div class="two-col" style="margin-bottom:16px">
-          <div class="card">
-            <h3>Security Hardening</h3>
-            <p class="tiny muted">CSP · X-Frame-Options: DENY · X-Content-Type-Options: nosniff · DNS-Rebinding Host Guard · Same-Origin Mutation Guard · SSRF Metadata Block · Secret Redaction · Optional <span class="mono">--api-token</span> Bearer Auth.</p>
-          </div>
-          <div class="card">
-            <h3>Engine Squeeze (Speed &amp; Resolution)</h3>
-            <p class="tiny muted">FlowMatch <span class="mono">flow_shift</span> · <span class="mono">inference_mode()</span> · Resolution Bucket Snapping · Prompt Embed LRU Cache · 2-Stage Turbo-HD Lanczos+Unsharp · Optional <span class="mono">torchao</span> FP8 · <span class="mono">sd-cli --diffusion-fa</span>.</p>
-          </div>
-        </div>
+        
 
         <div class="card">
           <h3>Backends &amp; Hardware</h3>

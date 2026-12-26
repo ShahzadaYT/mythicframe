@@ -22,11 +22,11 @@ SAMPLE_THRILLER_SCRIPT = (
 )
 
 VOICE_PROFILES: list[dict[str, str]] = [
-    {"id": "female-warm", "label": "Female · Warm Lead"},
-    {"id": "female-sharp", "label": "Female · Sharp Thriller"},
-    {"id": "male-deep", "label": "Male · Deep Authority"},
-    {"id": "male-tense", "label": "Male · Tense Rival"},
-    {"id": "narrator-noir", "label": "Narrator · Noir"},
+    {"id": "female-warm", "label": "Woman, warm", "sound": "in a warm, calm female voice"},
+    {"id": "female-sharp", "label": "Woman, sharp", "sound": "in a cool, sharp female voice"},
+    {"id": "male-deep", "label": "Man, deep", "sound": "in a deep, steady male voice"},
+    {"id": "male-tense", "label": "Man, tense", "sound": "in a tense, low male voice"},
+    {"id": "narrator-noir", "label": "Storyteller", "sound": "in a slow, husky storyteller voice"},
 ]
 
 _LINE_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9 _'-]{0,28})(?:\s*\[([^\]]+)\])?\s*:\s*(.+?)\s*$")
@@ -83,7 +83,7 @@ def plan_drama_beats(
     for idx, (speaker, emotion, dialogue) in enumerate(parsed):
         if idx == 0:
             beat_type = "hook"
-            camera = "9:16 vertical extreme close-up, 3-second hook, subtle handheld tension"
+            camera = "9:16 vertical close-up of head and shoulders, 3-second hook, subtle handheld tension"
         elif total >= 3 and idx == total - 1:
             beat_type = "cliffhanger"
             camera = "9:16 vertical dramatic slow push-in close-up, cliffhanger freeze tension"
@@ -91,13 +91,16 @@ def plan_drama_beats(
             beat_type = "dialogue"
             side = "left" if side_toggle % 2 == 0 else "right"
             side_toggle += 1
-            camera = f"9:16 vertical over-the-shoulder close-up ({side} reverse-shot), single active speaker"
+            camera = f"9:16 vertical close-up seen slightly from the {side}, one person in frame, looking just past the camera"
         else:
             beat_type = "reaction"
             camera = "9:16 vertical medium reaction shot, shallow depth of field"
 
         member = cast_map.get(speaker.lower()) if speaker else None
         traits = str(member.get("visual_traits", "")).strip() if member else ""
+
+        sound = next((v["sound"] for v in VOICE_PROFILES if member and v["id"] == member.get("voice_profile")), "")
+        voice = f" {sound}" if sound else ""
 
         prompt_parts = [style, camera]
         if location.strip():
@@ -107,7 +110,7 @@ def plan_drama_beats(
             prompt_parts.append(f"Subject: {subj}, {emotion} expression")
         if dialogue:
             line = dialogue.replace('"', "'")
-            prompt_parts.append(f'{speaker} says "{line}"' if speaker else dialogue)
+            prompt_parts.append(f'{speaker} says{voice} "{line}"' if speaker else dialogue)
         prompt_parts.append("Vertical mobile framing, keep face in upper-middle safe zone, single speaker only")
 
         beats.append(
@@ -125,7 +128,7 @@ def plan_drama_beats(
     return beats
 
 
-def write_srt(beats: list[dict[str, Any]], out_srt: Path) -> Path:
+def write_srt(beats: list[dict[str, Any]], out_srt: Path, *, names: bool = True) -> Path:
     """Write a valid UTF-8 .srt caption track from ordered drama beats."""
     out = Path(out_srt)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -137,7 +140,7 @@ def write_srt(beats: list[dict[str, Any]], out_srt: Path) -> Path:
         text = str(b.get("dialogue") or "").strip()
         if text:
             speaker = str(b.get("speaker") or "").strip()
-            line = f"{speaker.upper()}: {text}" if speaker else text
+            line = f"{speaker.upper()}: {text}" if speaker and names else text
             blocks.append(f"{seq}\n{_format_srt_ts(cursor)} --> {_format_srt_ts(cursor + dur)}\n{line}\n")
             seq += 1
         cursor += dur
@@ -187,11 +190,13 @@ def export_drama_episode(
         ffmpeg = shutil.which("ffmpeg")
         if ffmpeg:
             captioned_mp4 = out_dir / f"{slug}_captioned.mp4"
+            burn_srt = write_srt(beat_clips, out_dir / f"{slug}_burn.srt", names=False)  # the viewer sees who speaks
             # Run with cwd=out_dir and bare filename to avoid Windows drive-letter escaping issues.
+            # Sizes count in libass's 288-line page, not in pixels: 62 is about a fifth up from the bottom.
             vf = (
-                f"subtitles={srt_path.name}:force_style="
-                "'FontName=Arial,FontSize=18,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
-                "BorderStyle=1,Outline=2,Alignment=2,MarginV=120'"
+                f"subtitles={burn_srt.name}:force_style="
+                "'FontName=Arial,FontSize=11,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
+                "BorderStyle=1,Outline=1,Alignment=2,MarginV=62'"
             )
             cmd = [
                 ffmpeg,

@@ -17,6 +17,13 @@ from engine.server import MythicStudio, create_http_server
 
 
 class TestShortDramaStudio(unittest.TestCase):
+    def test_the_chosen_voice_reaches_the_video_model(self) -> None:
+        from engine.prompt_compiler import format_h3_prompt
+
+        beat = plan_drama_beats("Omar [calm]: I never left.", cast=[{"name": "Omar", "voice_profile": "male-deep"}])[0]
+        self.assertIn("Omar (S1) says in a deep, steady male voice: <d>[English] I never left.</d>", format_h3_prompt(beat["prompt"]))
+        self.assertIn('Omar says "Hi."', plan_drama_beats("Omar: Hi.")[0]["prompt"])
+
     def test_plan_drama_beats_hook_shot_reverse_cliffhanger(self) -> None:
         cast = [
             {"name": "Maya", "visual_traits": "charcoal trench coat, dark bob"},

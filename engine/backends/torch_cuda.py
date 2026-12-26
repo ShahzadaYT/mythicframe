@@ -338,7 +338,9 @@ class TorchCudaBackend(EngineBackend):
             photo = ImageOps.exif_transpose(Image.open(req.start_image)).convert("RGBA")
             photos = [Image.alpha_composite(Image.new("RGBA", photo.size, "white"), photo).convert("RGB")]
             width, height = native_sensenova.size_like(photo.size, min(width * height, 2048**2))  # an edit keeps the photo's shape
-        plan = compute_turbo_hd_plan(width, height, "t2i", "sensenova", accel_profile, native_cap=None if photos else 2048)
+        elif req.reference_images:  # a new picture of the people in these photos, in the size asked for
+            photos = [_reference_photo(p) for p in req.reference_images]
+        plan = compute_turbo_hd_plan(width, height, "t2i", "sensenova", accel_profile, native_cap=None if req.start_image else 2048)
         gc.collect()
         torch.cuda.empty_cache()
         # Other apps use the same card; what does not fit is streamed from memory.
@@ -366,7 +368,7 @@ class TorchCudaBackend(EngineBackend):
                 "backend": self.name, "gpu_name": info["gpu_name"], "accel_profile": accel_profile, "seed": req.seed, "steps": steps,
                 "peak_vram_gib": round(torch.cuda.max_memory_allocated() / 2**30, 3), "model_path": req.model_path,
                 "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"], "guidance_scale": guidance,
-                "gen_size": [plan["gen_width"], plan["gen_height"]], "edited_photo": Path(req.start_image).name if photos else None,
+                "gen_size": [plan["gen_width"], plan["gen_height"]], "edited_photo": Path(req.start_image).name if req.start_image else None, "character_photos": [Path(p).name for p in req.reference_images or []],
             },
         )
 

@@ -67,6 +67,8 @@ let showAllProjects = false;
 
 function switchView(viewName) {
   if (viewName === "drop") refreshPipeline().catch(() => {});
+  if (viewName === "home") refreshHome().catch(console.error);
+  if (["quick", "photo", "assets"].includes(viewName)) refreshCharacters().catch(console.error);
   document.querySelectorAll(".view").forEach((v) => {
     v.querySelectorAll("video").forEach((vid) => {
       try {
@@ -83,6 +85,7 @@ function switchView(viewName) {
     const isFilmBtn = b.dataset.group === "film";
     b.classList.toggle("active", b.dataset.view === viewName || (isFilmBtn && FILM_VIEWS.has(viewName)));
   });
+  document.querySelector(".rail-projects").classList.toggle("hidden", !FILM_VIEWS.has(viewName)); // they are films
   const stepper = document.getElementById("film-stepper-bar");
   if (stepper) {
     stepper.classList.toggle("hidden", !FILM_VIEWS.has(viewName));
@@ -115,7 +118,7 @@ const showAllBtn = document.getElementById("projects-show-all-btn");
 if (showAllBtn) {
   showAllBtn.onclick = () => {
     showAllProjects = !showAllProjects;
-    showAllBtn.textContent = showAllProjects ? "Hide sys" : "All";
+    showAllBtn.textContent = showAllProjects ? "Fewer" : "All";
     refreshProjects().catch(console.error);
   };
 }
@@ -254,7 +257,9 @@ function drawQuality(kind) {
   let note = "Your own settings from Advanced. Pick a button to go back to tested ones.";
   if (active) {
     const [one, five] = active.seconds;
-    const seconds = five ? one + ((five - one) / 4) * (Number(document.getElementById("quick-duration").value) - 1) : one;
+    let seconds = five ? one + ((five - one) / 4) * (Number(document.getElementById("quick-duration").value) - 1) : one;
+    const photo = kind === "video" && qualityChoices.photo.find((q) => q.id === photoFirst());
+    if (photo) seconds += photo.seconds[0] + 30; // the card also has to swap the photo model for the video one
     note = `${active.note}. About ${seconds < 90 ? `${Math.ceil(seconds / 5) * 5} seconds` : `${Math.round(seconds / 30) / 2} minutes`} on an RTX 4080.`;
   }
   document.getElementById(`${kind}-quality-note`).textContent = note;
@@ -337,7 +342,9 @@ function setVideoMode(mode) {
   document.querySelectorAll("#video-mode-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   document.getElementById("video-mode").value = mode;
   document.getElementById("start-frame-group").classList.toggle("hidden", mode !== "i2v");
-  document.getElementById("reference-group").classList.toggle("hidden", mode !== "t2v");
+  for (const id of ["reference-group", "photo-first-row"]) document.getElementById(id).classList.toggle("hidden", mode !== "t2v");
+  document.getElementById("quick-people").parentElement.classList.toggle("hidden", mode !== "t2v");
+  drawQuality("video");
   const swapPanel = document.getElementById("swap-controls-panel");
   const stdPanel = document.getElementById("standard-video-controls");
   if (swapPanel) swapPanel.classList.toggle("hidden", mode !== "swap");
@@ -349,7 +356,7 @@ function setVideoMode(mode) {
 
 // Start and end photo of a clip: your own file, or one sent over from Photo Studio.
 const framePhotos = {
-  start: { chip: "start-frame-chip", empty: "Choose a photo, or use “Animate” in Photo Studio.", get: () => selectedStartFrame, set: (url) => (selectedStartFrame = url) },
+  start: { chip: "start-frame-chip", empty: "Choose a photo, or press “Animate” on one you made.", get: () => selectedStartFrame, set: (url) => (selectedStartFrame = url) },
   end: { chip: "end-frame-chip", empty: "The clip ends on this photo.", get: () => selectedEndFrame, set: (url) => (selectedEndFrame = url) },
   edit: { chip: "edit-photo-chip", empty: "Pick a photo, then describe what to change.", full: "Say what to change and what to keep.", get: () => selectedEditPhoto, set: (url) => (selectedEditPhoto = url) },
 };
@@ -574,7 +581,7 @@ document.addEventListener("keydown", (e) => {
     document.getElementById("shortcuts-modal").classList.toggle("hidden");
     return;
   }
-  const views = ["quick", "photo", "drama", "creator", "assets", "bible", "drop", "cloud", "agents"];
+  const views = ["home", "quick", "photo", "drama", "bible", "creator", "assets", "editing", "drop"];
   const idx = Number(e.key) - 1;
   if (idx >= 0 && idx < views.length && e.key.length === 1) {
     switchView(views[idx]);
@@ -842,6 +849,7 @@ function renderUsableModels() {
     return div;
   };
   const ready = modelChoices.filter((c) => !c.blocker);
+  document.getElementById("home-setup").classList.toggle("hidden", ready.length > 0);
   const blocked = modelChoices.filter((c) => c.blocker);
   document.getElementById("usable-count").textContent = ready.length ? `${ready.length} model${ready.length > 1 ? "s" : ""}` : "";
   const list = document.getElementById("usable-list");
@@ -852,7 +860,7 @@ function renderUsableModels() {
       const div = row(c.name, `${family} · ${c.kind} · ${fits ? `${fits} LoRA${fits > 1 ? "s" : ""} fit` : "no LoRAs for it yet"}`);
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "btn-primary btn-sm";
+      btn.className = "btn-secondary btn-sm";
       btn.style.whiteSpace = "nowrap";
       btn.textContent = c.kind === "photo" ? "Use for photos" : "Use for videos";
       btn.setAttribute("aria-label", `${btn.textContent}: ${c.name}`);
@@ -1057,6 +1065,7 @@ let lastCompiledName = "";
 function showCompiledRecipe(recipe, label = "Compiled workflow") {
   lastCompiledRecipe = recipe;
   lastCompiledName = label.replace(/\.json$/i, "");
+  setModelsTab("advanced");
   document.getElementById("compiled-card").classList.remove("hidden");
   const chips = document.getElementById("recipe-chips");
   chips.innerHTML = [
@@ -1110,6 +1119,8 @@ function isInternalProject(name) {
     n === "Asset Sheets" ||
     n === "Quick Creates" ||
     n.startsWith("IG · ") ||
+    n.startsWith("Persona: ") ||
+    / Ep \d+$/.test(n) ||
     n.startsWith("Vertical Drama ")
   );
 }
@@ -1118,7 +1129,7 @@ function isInternalProject(name) {
 async function refreshProjects() {
   const { projects } = await api("/api/projects");
   const filtered = showAllProjects ? projects : projects.filter((p) => !isInternalProject(p.name));
-  const displayList = filtered.length ? filtered : projects;
+  const displayList = filtered; // clips, dramas and characters have their own pages
   document.getElementById("project-count").textContent = String(displayList.length);
   const el = document.getElementById("projects-list");
   el.innerHTML = "";
@@ -1149,8 +1160,8 @@ async function refreshProjects() {
     row.append(btn, del);
     el.appendChild(row);
   }
-  if (!activeProjectId && projects.length) {
-    await selectProject(projects[0].id);
+  if (!activeProjectId && displayList.length) {
+    await selectProject(displayList[0].id);
   }
 }
 
@@ -1170,6 +1181,7 @@ function updateGlobalProgress(jobs) {
 }
 
 let lastJobStates = "";
+const shotTitles = new Map();
 async function refreshJobs() {
   const { jobs } = await api("/api/jobs");
   updateGlobalProgress(jobs);
@@ -1179,13 +1191,16 @@ async function refreshJobs() {
   lastJobStates = states;
   el.innerHTML = "";
   if (!jobs.length) {
-    el.innerHTML = `<div class="muted tiny">No jobs queued yet.</div>`;
+    el.innerHTML = `<div class="muted tiny">Nothing is being made.</div>`;
   } else {
-    for (const j of jobs.slice(0, 15)) {
+    // Finished ones show on the page itself; what is left is in work, or needs a decision.
+    const open = jobs.filter((j) => shotTitles.has(j.shot_id) && ["queued", "running", "failed"].includes(j.state)).slice(0, 15);
+    if (!open.length) el.innerHTML = `<div class="muted tiny">Nothing is being made.</div>`;
+    for (const j of open) {
       const row = document.createElement("div");
       row.className = "item-row";
       const leftSpan = document.createElement("span");
-      leftSpan.innerHTML = `<strong class="mono">${j.id}</strong> · <span class="badge-status status-${j.state}">${j.state}</span> · ${Math.round(
+      leftSpan.innerHTML = `<strong>${esc(shotTitles.get(j.shot_id))}</strong> · <span class="badge-status status-${j.state}">${j.state}</span> · ${Math.round(
         j.progress * 100
       )}% <span class="muted">· ${takeLabel(j.backend)}</span>`;
       if (j.state === "failed" && j.error) {
@@ -1314,7 +1329,7 @@ function showPhotoOnStage(take, promptHint = "") {
   const emptyEl = document.getElementById("photo-empty");
   const preview = document.getElementById("photo-preview");
   emptyEl.classList.add("hidden");
-  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="edit-photo-btn">Change this photo</button><button type="button" class="btn-link" id="animate-photo-btn">Animate in Video Studio →</button></span></div>`;
+  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="edit-photo-btn">Change this photo</button><button type="button" class="btn-link" id="animate-photo-btn">Animate it →</button></span></div>`;
   preview.querySelector("img").onclick = () => openLightbox(url);
   preview.querySelector("#edit-photo-btn").onclick = (e) => {
     e.stopPropagation();
@@ -1359,7 +1374,7 @@ function renderFilmstrip(takes) {
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "film-thumb";
-    btn.innerHTML = `${t.contact_sheet_url ? `<img src="${t.contact_sheet_url}" alt="Take thumbnail"/>` : ""}<div class="film-thumb-cap">${esc(takeLabel(t.backend, t.provenance))} · ${fmtTime(t.render_ms)}</div>`;
+    btn.innerHTML = `${t.poster_url || t.contact_sheet_url ? `<img src="${t.poster_url || t.contact_sheet_url}" alt=""/>` : ""}<div class="film-thumb-cap">${esc(takeLabel(t.backend, t.provenance))} · ${fmtTime(t.render_ms)}</div>`;
     btn.onclick = () => showVideoOnStage(t);
     track.appendChild(btn);
   }
@@ -1372,12 +1387,16 @@ async function selectProject(id) {
   document.getElementById("render-cut-btn").disabled = !proj.takes.some((t) => t.status === "approved");
   renderFilmstrip(proj.takes);
 
+  shotTitles.clear();
+  for (const s of proj.shots) shotTitles.set(s.id, s.title);
+  lastJobStates = "";
+
   // Story Bible
   syncSceneBibleDropdowns(proj.bible || []);
   const bibleEl = document.getElementById("bible-list");
   bibleEl.innerHTML = "";
   if (!(proj.bible || []).length) {
-    bibleEl.innerHTML = `<div class="muted tiny">No Story Bible entries yet.</div>`;
+    bibleEl.innerHTML = `<div class="muted tiny">Nothing here yet.</div>`;
   } else {
     for (const e of proj.bible) {
       const card = document.createElement("div");
@@ -1400,7 +1419,7 @@ async function selectProject(id) {
   const dirEl = document.getElementById("director-list");
   dirEl.innerHTML = "";
   if (!(proj.director_tasks || []).length) {
-    dirEl.innerHTML = `<div class="muted tiny">Plan a film from a script below to generate the 3 mandatory approval gates.</div>`;
+    dirEl.innerHTML = `<div class="muted tiny">Nothing to check yet.</div>`;
   } else {
     for (const t of proj.director_tasks) {
       const card = document.createElement("div");
@@ -1439,9 +1458,12 @@ async function selectProject(id) {
     proj.shots.forEach((s, i) => {
       const row = document.createElement("div");
       row.className = "item-row";
-      row.innerHTML = `<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1"><span class="shot-index">${String(
+      const shotTake = proj.takes.find((x) => x.shot_id === s.id);
+      const shotPic = s.photo_url || shotTake?.poster_url || ((shotTake?.media_url || "").endsWith(".png") ? shotTake.media_url : "");
+      row.innerHTML = `<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">${shotPic ? `<button type="button" class="shot-pic" aria-label="See shot ${i + 1} large"><img src="${shotPic}" alt="" loading="lazy" /></button>` : ""}<span class="shot-index">${String(
         i + 1
-      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${esc(s.title)}</strong> <span class="muted">(${s.task === "t2i" || !Number(s.duration_sec) ? "still" : `${s.duration_sec}s`} · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.prompt)}</div></div></div>`;
+      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${esc(s.title)}</strong> <span class="muted">(${s.task === "t2i" || !Number(s.duration_sec) ? "still" : `${s.duration_sec}s`} · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(plainPrompt(s.prompt))}</div></div></div>`;
+      row.querySelector(".shot-pic")?.addEventListener("click", () => openLightbox(shotPic));
       const acts = document.createElement("div");
       acts.className = "item-actions";
       const editBtn = document.createElement("button");
@@ -1500,11 +1522,23 @@ async function selectProject(id) {
       };
       const gen = document.createElement("button");
       gen.className = "btn-secondary btn-sm";
-      gen.innerHTML = `${ICO.play} Generate`;
+      gen.innerHTML = `${ICO.play} ${shotTake ? "New clip" : s.task === "t2i" ? "Make photo" : "Make clip"}`;
       gen.onclick = async () => {
         await api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: s.id }) });
         showToast(`Queued ${s.title}`, "info");
         await refreshJobs();
+      };
+      const photo = document.createElement("button");
+      photo.className = "btn-secondary btn-sm";
+      photo.textContent = s.photo_url ? "New photo" : "Make photo";
+      photo.classList.toggle("hidden", s.task === "t2i");
+      photo.onclick = async () => {
+        try {
+          await api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: s.id, backend: "scene-photo", fresh: Boolean(s.photo_url) }) });
+          await refreshJobs();
+        } catch (err) {
+          showToast(err.message, "error");
+        }
       };
       const del = document.createElement("button");
       del.className = "btn-icon danger";
@@ -1515,7 +1549,7 @@ async function selectProject(id) {
         await selectProject(id);
         await refreshProjects();
       };
-      acts.append(editBtn, up, dn, gen, del);
+      acts.append(editBtn, up, dn, photo, gen, del);
       row.appendChild(acts);
       shotsEl.appendChild(row);
     });
@@ -1525,7 +1559,7 @@ async function selectProject(id) {
   const takesEl = document.getElementById("takes-list");
   takesEl.innerHTML = "";
   if (!proj.takes.length) {
-    takesEl.innerHTML = `<div class="card muted tiny">No takes rendered yet for this project.</div>`;
+    takesEl.innerHTML = `<div class="card muted tiny">No clips yet. Make them in step 2.</div>`;
   } else {
     for (const t of proj.takes) {
       const card = document.createElement("div");
@@ -1560,7 +1594,7 @@ async function selectProject(id) {
         bVid.textContent = "Video";
         bVid.className = "active";
         const bSheet = document.createElement("button");
-        bSheet.textContent = "4×3 Sheet";
+        bSheet.textContent = "Frames";
         bVid.onclick = () => {
           vid.classList.remove("hidden");
           img.classList.add("hidden");
@@ -1598,7 +1632,7 @@ async function selectProject(id) {
       badBtn.innerHTML = `${ICO.x} Reject`;
       const hdBtn = document.createElement("button");
       hdBtn.className = "btn-secondary btn-sm";
-      hdBtn.textContent = "Promote 1080p";
+      hdBtn.textContent = "Make in 1080p";
       hdBtn.title = "Render this shot again with the same seed: up to 1280 px for real, then enlarged to 1080p";
       hdBtn.onclick = async () => {
         hdBtn.disabled = true;
@@ -1627,7 +1661,7 @@ async function selectProject(id) {
   const tl = document.getElementById("timeline-track");
   const approved = proj.takes.filter((t) => t.status === "approved");
   if (!approved.length) {
-    tl.innerHTML = `<div class="muted tiny" style="align-self:center">Approve takes in Takes &amp; QC to populate the timeline.</div>`;
+    tl.innerHTML = `<div class="muted tiny" style="align-self:center">Approve clips in step 3 first.</div>`;
   } else {
     tl.innerHTML = approved
       .map(
@@ -1696,6 +1730,7 @@ function videoPayload() {
     reference_images: task === "t2v" && referencePhotos.length ? referencePhotos : null,
     reference_model: task === "t2v" && referencePhotos.length ? referenceModel : "",
     lora_paths: videoLoras.value(),
+    characters: task === "t2v" ? [...chosenPeople.quick] : null, photo_first: photoFirst(),
   };
 }
 
@@ -1709,6 +1744,7 @@ function photoPayload() {
     negative_prompt: val("photo-neg-input").trim(), style: val("photo-style"), aspect: val("photo-aspect"), resolution: val("photo-resolution"),
     steps: Number(val("photo-steps")), model_name: val("photo-model"), accel_profile: val("photo-accel"),
     seed: seed ? Number(seed) : null, recipe_id: val("photo-recipe") || null, lora_paths: photoLoras.value(),
+    characters: selectedEditPhoto ? null : [...chosenPeople.photo],
   };
 }
 
@@ -1983,12 +2019,18 @@ document.getElementById("add-shot-btn").onclick = async () => {
   await refreshProjects();
 };
 
-document.getElementById("generate-all-btn").onclick = async () => {
-  if (!activeProjectId) return;
-  const res = await api(`/api/projects/${activeProjectId}/generate-all`, { method: "POST", body: "{}" });
-  showToast(`Queued ${res.queued_count} shot(s)`, "info");
-  await refreshJobs();
-};
+for (const [id, body, none] of [["generate-all-btn", "{}", "Every shot has a clip. Reject one to make it again."], ["photos-all-btn", '{"backend":"scene-photo"}', "Every shot has a photo."]]) {
+  document.getElementById(id).onclick = async () => {
+    if (!activeProjectId) return;
+    try {
+      const { queued_count: n } = await api(`/api/projects/${activeProjectId}/generate-all`, { method: "POST", body });
+      showToast(n ? `${n} being made` : none, "info");
+      await refreshJobs();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+}
 
 document.getElementById("render-cut-btn").onclick = async () => {
   if (!activeProjectId) return;
@@ -2202,12 +2244,15 @@ async function initAssetBuilder() {
       btn.classList.add("active");
       assetKind = btn.dataset.kind;
       const isPersona = assetKind === "persona";
-      document.getElementById("asset-sheet-layout").classList.toggle("hidden", isPersona);
+      const isLibrary = assetKind === "library";
+      document.getElementById("character-library").classList.toggle("hidden", !isLibrary);
+      document.getElementById("asset-sheet-layout").classList.toggle("hidden", isPersona || isLibrary);
       document.getElementById("persona-studio-panel").classList.toggle("hidden", !isPersona);
       if (isPersona) {
         refreshPersonas().catch(console.error);
         return;
       }
+      if (isLibrary) return;
       const isScene = assetKind === "scene";
       document.getElementById("sheet-designer-controls").classList.toggle("hidden", isScene);
       document.getElementById("scene-builder-controls").classList.toggle("hidden", !isScene);
@@ -2316,7 +2361,7 @@ async function initAssetBuilder() {
           if (take && take.media_url) {
             lastAssetMediaUrl = take.media_url;
             const saveLabel = assetKind === "scene" ? "Add as Shot" : "Save to Story Bible";
-            previewEl.innerHTML = `<img src="${take.media_url}" alt="Generated sheet"/><div class="stage-meta-bar"><span class="stage-meta-pill">${res.compiled.width}×${res.compiled.height} · ${res.compiled.megapixels} MP</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${take.media_url}" download>Download PNG</a><button type="button" class="btn-link" id="asset-save-bible-btn">${saveLabel}</button><button type="button" class="btn-link" id="asset-animate-btn">Animate in Video Studio →</button></span></div>`;
+            previewEl.innerHTML = `<img src="${take.media_url}" alt="Generated sheet"/><div class="stage-meta-bar"><span class="stage-meta-pill">${res.compiled.width}×${res.compiled.height} · ${res.compiled.megapixels} MP</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${take.media_url}" download>Download PNG</a><button type="button" class="btn-link" id="asset-save-bible-btn">${saveLabel}</button><button type="button" class="btn-link" id="asset-animate-btn">Animate it →</button></span></div>`;
             previewEl.querySelector("img").onclick = () => openLightbox(take.media_url);
             previewEl.querySelector("#asset-animate-btn").onclick = (e) => {
               e.stopPropagation();
@@ -2844,7 +2889,9 @@ document.addEventListener("DOMContentLoaded", () => {
   initPlaybooks();
   initDirectorChips();
   initEditingRoom();
-  initShortDrama();
+  initCharacters();
+  initShortDrama().catch(console.error);
+  refreshHome().catch(console.error);
   initPromptOptimizer();
   initCreatorStudio();
   initDirectorStudio();
@@ -3082,7 +3129,7 @@ function initPlaybooks() {
     const count = doneSet.size;
     const pill = document.getElementById("pb-progress-pill");
     const badge = document.getElementById("pb-path-badge");
-    if (pill) pill.textContent = `${count} / ${PB_LABS.length} Labs Done`;
+    if (pill) pill.textContent = `${count} / ${PB_LABS.length} done`;
     if (badge) badge.textContent = count >= PB_LABS.length ? "All Complete ✓" : `Step ${count + 1} of ${PB_LABS.length}`;
     const nextLbl = document.getElementById("pb-next-label");
     if (nextLbl) {
@@ -3398,7 +3445,7 @@ function initEditingRoom() {
   const chainOps = [];
   const updateChainUI = () => {
     if (chainBar) chainBar.classList.toggle("hidden", !chainToggle?.checked);
-    if (runChainBtn) runChainBtn.textContent = `Run Chain (${chainOps.length})`;
+    if (runChainBtn) runChainBtn.textContent = `Run (${chainOps.length})`;
     if (chainSummary) {
       chainSummary.textContent = chainOps.length
         ? chainOps.map((k) => document.querySelector(`[data-edit-op="${k}"] strong`)?.textContent || k).join(" → ")
@@ -3727,7 +3774,7 @@ async function refreshPipeline() {
       pill.textContent = `Loaded · ${mgr.active_model} · ${mgr.switch_count || 0} switches`;
       pill.className = "badge-status status-done";
     } else {
-      pill.textContent = `Idle · VRAM Free`;
+      pill.textContent = "Graphics card is free";
       pill.className = "badge-status";
     }
 
@@ -4152,343 +4199,490 @@ function initPipelineUI() {
   refreshPipeline();
 }
 
-// --- Standalone Short Drama Studio (9:16) ---
-let activeDramaSeriesId = null;
-let activeDramaEpisodeId = null;
-let dramaPollTimer = null;
-let dramaSampleScript = "";
+// --- Home, characters and Short Drama ---
+let characters = [];
+const chosenPeople = { quick: new Set(), photo: new Set() };
+const MAX_PEOPLE = 3;
 
-function showDramaPhoneVideo(url) {
-  const empty = document.getElementById("drama-phone-empty");
-  const vid = document.getElementById("drama-phone-video");
-  if (!empty || !vid) return;
-  if (!url) {
-    vid.classList.add("hidden");
-    empty.classList.remove("hidden");
+document.addEventListener("click", (e) => {
+  const go = e.target.closest?.("[data-goto]");
+  if (go) switchView(go.dataset.goto);
+});
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children);
+  return node;
+}
+
+async function refreshHome() {
+  const { takes } = await api("/api/recent");
+  const box = document.getElementById("home-recent");
+  if (!takes.length) {
+    box.replaceChildren(el("p", { className: "muted", textContent: "Your photos and videos show up here." }));
     return;
   }
-  empty.classList.add("hidden");
-  vid.classList.remove("hidden");
-  if (vid.getAttribute("src") !== url) {
-    vid.src = url;
+  box.replaceChildren(...takes.map((t) => {
+    const video = t.media_url.split("?")[0].endsWith(".mp4");
+    const still = video ? t.poster_url || t.contact_sheet_url : t.media_url;
+    const words = t.prompt?.match(/ says[^"]*"([^"]+)"/)?.[1] || plainPrompt(t.prompt) || (video ? "Video" : "Photo");
+    const btn = el("button", { type: "button", className: "home-take", title: words });
+    if (still) btn.append(el("img", { src: still, alt: "", loading: "lazy" }));
+    btn.append(el("span", { className: "home-take-text", textContent: `${video ? "▶ " : ""}${words}` }));
+    btn.onclick = () => {
+      switchView(video ? "quick" : "photo");
+      if (video) showVideoOnStage(t);
+      else showPhotoOnStage(t, words);
+    };
+    return btn;
+  }));
+}
+
+// The user's own words out of a prompt that was put into a model's layout.
+function plainPrompt(text) {
+  const body = String(text || "").split("integrated_multimodal_description:").pop().split("overall_soundscape:")[0];
+  return body.replace(/\[[^\]]*\]|<\/?d>/g, "").replace(/\s+/g, " ").trim();
+}
+
+const facePicture = (c, cls) =>
+  c.face_url ? el("img", { src: c.face_url, alt: "", className: cls, loading: "lazy" }) : el("span", { className: `${cls} face-empty`, textContent: c.name.slice(0, 1).toUpperCase() });
+
+async function refreshCharacters() {
+  characters = (await api("/api/personas")).personas;
+  drawPeoplePicker("quick");
+  drawPeoplePicker("photo");
+  drawCharacterLibrary();
+}
+
+function drawPeoplePicker(kind) {
+  const chosen = chosenPeople[kind];
+  for (const id of chosen) if (!characters.some((c) => c.id === id)) chosen.delete(id);
+  const chips = characters.map((c) => {
+    const on = chosen.has(c.id);
+    const chip = el("button", { type: "button", className: `person-chip${on ? " active" : ""}`, title: c.traits || c.name }, facePicture(c, "person-face"), el("span", { textContent: c.name }));
+    chip.setAttribute("aria-pressed", String(on));
+    chip.disabled = !on && chosen.size >= MAX_PEOPLE;
+    chip.onclick = () => {
+      on ? chosen.delete(c.id) : chosen.add(c.id);
+      drawPeoplePicker(kind);
+      document.querySelectorAll(`#${kind}-people .person-chip`)[characters.indexOf(c)]?.focus();
+    };
+    return chip;
+  });
+  const add = el("button", { type: "button", className: "person-chip", textContent: "+ New" });
+  add.onclick = () => {
+    switchView("assets");
+    document.querySelector('#asset-kind-pills [data-kind="library"]').click();
+    document.getElementById("character-name").focus();
+  };
+  document.getElementById(`${kind}-people`).replaceChildren(...chips, add);
+  if (kind === "quick") drawQuality("video");
+}
+
+// A new clip starts from a photo of its scene, unless that is switched off or own reference photos are used.
+function photoFirst() {
+  const can = qualityChoices.photo.length && document.getElementById("video-mode").value === "t2v" && !referencePhotos.length;
+  if (!can || !(document.getElementById("photo-first").checked || chosenPeople.quick.size)) return "";
+  return activeQuality("video")?.id === "preview" ? "fast" : "best";
+}
+
+async function waitForJob(id) {
+  for (;;) {
+    const j = await api(`/api/jobs/${id}`).catch(() => null); // one missed answer is not a failed render
+    if (j && !["queued", "running"].includes(j.state)) {
+      if (j.state === "failed") throw new Error(j.error || "That did not work");
+      return j;
+    }
+    await new Promise((done) => setTimeout(done, 1500));
+  }
+}
+
+let editedCharacter = null;
+const portraitsInWork = new Set();
+
+async function makePortrait(c) {
+  portraitsInWork.add(c.id);
+  drawCharacterLibrary();
+  try {
+    const { job_id } = await api(`/api/personas/${c.id}/step`, { method: "POST", body: JSON.stringify({ step: "face", quality: "best" }) });
+    await refreshJobs();
+    await waitForJob(job_id);
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    portraitsInWork.delete(c.id);
+    await refreshCharacters();
+  }
+}
+
+function editCharacter(c) {
+  editedCharacter = c;
+  document.getElementById("character-form-title").textContent = c ? `Change ${c.name}` : "New character";
+  document.getElementById("character-name").value = c?.name || "";
+  document.getElementById("character-look").value = [c?.traits, c?.marks].filter(Boolean).join(", ");
+  document.getElementById("character-wear").value = c?.wardrobe || "";
+  document.getElementById("character-save").textContent = c ? "Save" : "Make this character";
+  document.getElementById("character-own-photo").textContent = c ? "Use another photo" : "Use my own photo instead";
+  document.getElementById("character-cancel").classList.toggle("hidden", !c);
+  if (c) document.getElementById("character-name").focus();
+}
+
+function drawCharacterLibrary() {
+  const grid = document.getElementById("character-grid");
+  if (!characters.length) {
+    grid.replaceChildren(el("p", { className: "muted", textContent: "No characters yet. Give one a name and say what they look like." }));
+    return;
+  }
+  grid.replaceChildren(...characters.map((c) => {
+    const making = portraitsInWork.has(c.id);
+    const photo = el("div", { className: "character-photo" });
+    if (making) photo.append(el("span", { className: "spinner" }), el("span", { className: "muted tiny", textContent: "Making the photo…" }));
+    else if (c.face_url) {
+      const open = el("button", { type: "button", ariaLabel: `See ${c.name} large` }, facePicture(c, "character-img"));
+      open.onclick = () => openLightbox(c.face_url);
+      photo.append(open);
+    } else photo.append(el("span", { className: "muted tiny", textContent: "No photo yet" }));
+    const use = el("button", { type: "button", className: "btn-primary btn-sm", textContent: "Use in a video" });
+    use.onclick = () => {
+      chosenPeople.quick = new Set([c.id]);
+      setVideoMode("t2v");
+      drawPeoplePicker("quick");
+      switchView("quick");
+      document.getElementById("quick-prompt-input").focus();
+    };
+    const again = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: c.face_url ? "New photo" : "Make photo", disabled: making });
+    again.onclick = () => {
+      if (!c.face_url || confirm(`Make a new photo of ${c.name}? The face will be different from now on.`)) makePortrait(c);
+    };
+    const edit = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: "Edit" });
+    edit.onclick = () => editCharacter(c);
+    const del = el("button", { type: "button", className: "btn-icon danger", innerHTML: ICO.trash, title: `Delete ${c.name}`, ariaLabel: `Delete ${c.name}` });
+    del.onclick = async () => {
+      if (!confirm(`Delete ${c.name}? Photos and videos already made stay.`)) return;
+      try {
+        await api(`/api/personas/${c.id}`, { method: "DELETE" });
+        if (editedCharacter?.id === c.id) editCharacter(null);
+        await refreshCharacters();
+      } catch (err) {
+        showToast(err.message, "error");
+      }
+    };
+    return el("article", { className: "card character-card" }, photo,
+      el("div", { className: "character-text" }, el("h3", { textContent: c.name }), el("p", { className: "muted tiny", textContent: [c.traits, c.marks, c.wardrobe].filter(Boolean).join(", ") || "No description" })),
+      el("div", { className: "row-gap" }, use, again, edit, del));
+  }));
+}
+
+function initCharacters() {
+  const val = (id) => document.getElementById(id).value.trim();
+  const fields = () => ({ name: val("character-name"), traits: val("character-look"), marks: "", wardrobe: val("character-wear") });
+  const save = () => api(editedCharacter ? `/api/personas/${editedCharacter.id}` : "/api/personas", { method: "POST", body: JSON.stringify(fields()) });
+  document.getElementById("character-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const isNew = !editedCharacter;
+    const button = document.getElementById("character-save");
+    button.disabled = true;
+    try {
+      const c = await save();
+      editCharacter(null);
+      await refreshCharacters();
+      if (isNew) makePortrait(c);
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      button.disabled = false;
+    }
+  };
+  document.getElementById("character-own-photo").onclick = () => {
+    if (!document.getElementById("character-form").reportValidity()) return;
+    pickPhoto(async (url) => {
+      const c = await save();
+      await api(`/api/personas/${c.id}/photo`, { method: "POST", body: JSON.stringify({ url }) });
+      editCharacter(null);
+      await refreshCharacters();
+    });
+  };
+  document.getElementById("character-cancel").onclick = () => editCharacter(null);
+  refreshCharacters().catch(console.error);
+}
+
+// Short Drama: 1. story, 2. a photo of every scene and then the clips, 3. one finished episode.
+let drama = { series: null, episode: null, voices: [], sample: "", people: {}, timer: null, drawn: "", quality: localStorage.getItem("mf-quality-drama") || "good" };
+const $id = (id) => document.getElementById(id);
+
+function showDramaPhone({ video, photo }) {
+  const vid = $id("drama-phone-video");
+  $id("drama-phone-empty").classList.toggle("hidden", Boolean(video || photo));
+  vid.classList.toggle("hidden", !video && !photo);
+  vid.controls = Boolean(video);
+  vid.poster = photo || "";
+  if (video) {
+    if (vid.getAttribute("src") !== video) vid.src = video;
+  } else {
+    vid.removeAttribute("src");
     vid.load();
   }
 }
 
 async function refreshDramaSeries() {
-  const sel = document.getElementById("drama-series-select");
-  if (!sel) return;
   const { series } = await api("/api/drama/series");
-  sel.innerHTML =
-    `<option value="">Select series…</option>` +
-    (series || []).map((s) => `<option value="${s.id}">${esc(s.title)} (${s.episode_count || 0} ep)</option>`).join("");
-  if (activeDramaSeriesId && (series || []).some((s) => s.id === activeDramaSeriesId)) {
-    sel.value = activeDramaSeriesId;
-    await loadDramaSeries(activeDramaSeriesId);
-  } else if ((series || []).length) {
-    activeDramaSeriesId = series[0].id;
-    sel.value = activeDramaSeriesId;
-    await loadDramaSeries(activeDramaSeriesId);
-  }
+  const sel = $id("drama-series-select");
+  sel.replaceChildren(new Option("New series", ""), ...series.map((s) => new Option(s.title, s.id)));
+  if (drama.series === null && series.length) drama.series = series[0].id;
+  if (!series.some((s) => s.id === drama.series)) drama.series = "";
+  await loadDramaSeries(drama.series);
 }
 
-async function loadDramaSeries(seriesId) {
-  activeDramaSeriesId = seriesId;
-  const ser = await api(`/api/drama/series/${seriesId}`);
-  const castBox = document.getElementById("drama-cast-list");
-  if (castBox) {
-    const cast = ser.cast || [];
-    castBox.innerHTML = cast.length
-      ? cast.map((c) => `<span class="cast-pill"><span class="cast-avatar">${String(c.name || "?").slice(0, 1).toUpperCase()}</span><strong>${esc(c.name)}</strong> · ${esc(c.voice_profile)}</span>`).join("")
-      : `<span class="muted tiny">No cast locked yet. Add characters above so their look &amp; voice carry across episodes.</span>`;
-  }
-  const epSel = document.getElementById("drama-episode-select");
-  const eps = ser.episodes || [];
-  if (epSel) {
-    epSel.innerHTML =
-      `<option value="">Select episode…</option>` +
-      eps.map((e) => `<option value="${e.id}">Ep ${e.episode_number}: ${esc(e.title)}</option>`).join("");
-    if (activeDramaEpisodeId && eps.some((e) => e.id === activeDramaEpisodeId)) {
-      epSel.value = activeDramaEpisodeId;
-      await loadDramaEpisode(activeDramaEpisodeId);
-    } else if (eps.length) {
-      activeDramaEpisodeId = eps[eps.length - 1].id;
-      epSel.value = activeDramaEpisodeId;
-      await loadDramaEpisode(activeDramaEpisodeId);
-    } else {
-      document.getElementById("drama-beats-list").innerHTML = `<div class="muted tiny">No episodes yet. Write or load a script above and click Plan 9:16 Beats.</div>`;
-    }
-  }
+async function loadDramaSeries(id, episodeId) {
+  if (id !== drama.series) Object.assign(drama, { episode: null, people: {} });
+  drama.series = id;
+  $id("drama-series-select").value = id;
+  $id("drama-new-series").classList.toggle("hidden", Boolean(id));
+  const data = id ? await api(`/api/drama/series/${id}`) : { cast: [], episodes: [] };
+  if (id !== drama.series) return; // another series was picked while this one loaded
+  drama.data = data;
+  const eps = drama.data.episodes || [];
+  const epSel = $id("drama-episode-select");
+  epSel.classList.toggle("hidden", !id);
+  epSel.replaceChildren(new Option("New episode", ""), ...eps.map((e) => new Option(`${e.episode_number}. ${e.title}`, e.id)));
+  const wanted = episodeId ?? drama.episode ?? eps[eps.length - 1]?.id ?? "";
+  drawDramaPeople();
+  await loadDramaEpisode(eps.some((e) => e.id === wanted) ? wanted : "");
 }
 
-async function loadDramaEpisode(epId) {
-  activeDramaEpisodeId = epId;
-  const ep = await api(`/api/drama/episodes/${epId}`);
+async function loadDramaEpisode(id) {
+  const changed = drama.episode !== id;
+  drama.episode = id;
+  $id("drama-episode-select").value = id;
+  $id("drama-board").classList.toggle("hidden", !id);
+  if (changed) {
+    $id("drama-story").open = !id;
+    $id("drama-export-links").classList.add("hidden");
+    drama.drawn = "";
+    showDramaPhone({});
+  }
+  if (!id) {
+    $id("drama-finish").classList.add("hidden");
+    $id("drama-story-note").textContent = "";
+    return;
+  }
+  await drawDramaBoard();
+}
+
+async function drawDramaBoard() {
+  const id = drama.episode;
+  clearTimeout(drama.timer);
+  if (!id) return; // "New series" or "New episode" is open
+  const [ep, { jobs }] = await Promise.all([api(`/api/drama/episodes/${id}`), api("/api/jobs")]);
+  if (id !== drama.episode) return; // another episode was opened meanwhile
   const beats = ep.beats || [];
-  const renderedCount = beats.filter((b) => b.rendered).length;
-  const statusEl = document.getElementById("drama-render-status");
-  if (statusEl) {
-    statusEl.textContent = `Ep ${ep.episode_number}: ${ep.title} · ${renderedCount}/${beats.length} beats rendered (${ep.status})`;
-  }
+  const jobOf = (b) => jobs.find((j) => j.shot_id === b.shot_id);
+  const working = beats.some((b) => ["queued", "running"].includes(jobOf(b)?.state));
+  const photos = beats.filter((b) => b.photo_url).length;
+  const clips = beats.filter((b) => b.media_url).length;
+  $id("drama-story-note").textContent = `${ep.title}. Open to write a new version.`;
+  $id("drama-render-status").textContent = `${photos} of ${beats.length} photos, ${clips} of ${beats.length} clips`;
+  $id("drama-finish").classList.toggle("hidden", !beats.length || clips < beats.length);
+  drama.beats = beats;
+  drawDramaMake(clips === beats.length, working);
 
-  const list = document.getElementById("drama-beats-list");
-  if (list) {
-    list.innerHTML = "";
-    for (const b of beats) {
-      const card = document.createElement("div");
-      card.className = "beat-card drama-beat-visual";
-      const bt = String(b.beat_type || "dialogue").toLowerCase();
-      const thumbCls = bt === "hook" ? "bt-hook" : bt === "cliffhanger" ? "bt-cliffhanger" : "";
-      const tagShort = bt === "hook" ? "HOOK" : bt === "cliffhanger" ? "END" : "SHOT";
-      card.innerHTML =
-        `<div class="drama-beat-thumb ${thumbCls}">${tagShort}</div>` +
-        `<div style="min-width:0">` +
-        `<div class="stack-meta"><strong class="tiny">${b.speaker || "Narrator"}</strong><span class="muted tiny">${b.duration_sec}s</span></div>` +
-        `<div class="tiny" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#d4d4d8">${esc(b.dialogue || b.camera)}</div>` +
-        `</div>` +
-        `<span class="badge-status ${b.rendered ? "status-done" : "status-pending_review"}">${b.rendered ? "ready" : "pending"}</span>`;
-      if (b.media_url) {
-        card.onclick = () => showDramaPhoneVideo(b.media_url);
-      }
-      list.appendChild(card);
-    }
+  const drawn = JSON.stringify(beats.map((b) => [b.photo_url, b.media_url, jobOf(b)?.state, jobOf(b)?.error, Math.round((jobOf(b)?.progress || 0) * 10)]));
+  if (drawn !== drama.drawn) { // only when something changed, so a playing clip is not restarted
+    drama.drawn = drawn;
+    $id("drama-beats-list").replaceChildren(...beats.map((b, i) => sceneCard(b, i, jobOf(b))));
+    const newest = [...beats].reverse().find((b) => b.media_url) || beats.find((b) => b.photo_url);
+    if (ep.output_mp4_url) showDramaPhone({ video: ep.output_mp4_url });
+    else if (newest && !$id("drama-phone-video").getAttribute("src")) showDramaPhone({ video: newest.media_url, photo: newest.photo_url });
   }
-
   if (ep.output_mp4_url) {
-    showDramaPhoneVideo(ep.output_mp4_url);
-    const links = document.getElementById("drama-export-links");
-    if (links) {
-      links.classList.remove("hidden");
-      links.innerHTML =
-        `<a href="${ep.output_mp4_url}" download>Download MP4</a>` +
-        (ep.output_srt_url ? `<a href="${ep.output_srt_url}" download>Download .srt</a>` : "") +
-        (ep.output_fcpxml_url ? `<a href="${ep.output_fcpxml_url}" download>Download FCPXML</a>` : "");
-    }
-  } else {
-    const firstMedia = beats.find((b) => b.media_url);
-    if (firstMedia) showDramaPhoneVideo(firstMedia.media_url);
+    const link = (href, text) => el("a", { href, textContent: text, download: "" });
+    const links = $id("drama-export-links");
+    links.classList.remove("hidden");
+    links.replaceChildren(link(ep.output_mp4_url, "Download the video"), ...(ep.output_srt_url ? [link(ep.output_srt_url, "Captions file")] : []), ...(ep.output_fcpxml_url ? [link(ep.output_fcpxml_url, "Timeline for DaVinci Resolve")] : []));
   }
-  return ep;
+  clearTimeout(drama.timer);
+  if (working) drama.timer = setTimeout(() => drawDramaBoard().catch(() => (drama.timer = setTimeout(drawDramaBoard, 5000))), 2500);
 }
 
-function pollDramaEpisode(epId) {
-  if (dramaPollTimer) clearInterval(dramaPollTimer);
-  let tries = 0;
-  dramaPollTimer = setInterval(async () => {
-    tries += 1;
-    try {
-      const ep = await loadDramaEpisode(epId);
-      const { jobs } = await api("/api/jobs");
-      const active = jobs.some((j) => j.state === "queued" || j.state === "running");
-      if (!active || tries > 80) {
-        clearInterval(dramaPollTimer);
-        dramaPollTimer = null;
-        if (!active) showToast(`All ${ep.beats.length} drama beats ready`, "ok");
-      }
-    } catch {
-      clearInterval(dramaPollTimer);
-      dramaPollTimer = null;
+function sceneCard(b, i, job) {
+  const busy = ["queued", "running"].includes(job?.state);
+  const pic = el("button", { type: "button", className: "scene-pic", ariaLabel: `Show scene ${i + 1}` });
+  if (b.photo_url) pic.append(el("img", { src: b.photo_url, alt: "" }));
+  else pic.append(el("span", { className: "muted tiny", textContent: busy ? "" : "No photo yet" }));
+  if (b.media_url) pic.append(el("span", { className: "scene-play", textContent: "▶" }));
+  if (busy) {
+    pic.append(el("span", { className: "scene-busy" }, el("span", { className: "spinner" }),
+      job.admission?.status === "waiting" ? "Waiting for the graphics card" : job.state === "queued" ? "In line" : `Making ${Math.round(job.progress * 100)}%`));
+  }
+  pic.onclick = () => (b.media_url || b.photo_url) && showDramaPhone({ video: b.media_url, photo: b.photo_url });
+  const act = (text, body) => {
+    const btn = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: text, disabled: busy });
+    btn.onclick = () => dramaWork(btn, () => api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: b.shot_id, quality: drama.quality, ...body }) }));
+    return btn;
+  };
+  const card = el("article", { className: "scene" }, pic,
+    el("p", { className: "scene-line" }, el("strong", { textContent: b.speaker || `Scene ${i + 1}` }), ` ${b.dialogue || b.camera}`));
+  if (job?.state === "failed") card.append(el("p", { className: "tiny status-failed", textContent: job.error || "That did not work" }));
+  if (busy) {
+    const stop = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: "Stop" });
+    stop.onclick = async () => {
+      await stopJob(job.id);
+      await drawDramaBoard();
+    };
+    card.append(el("div", { className: "row-gap" }, stop));
+  } else card.append(el("div", { className: "row-gap" }, act(b.photo_url ? "New photo" : "Make photo", { backend: "scene-photo", fresh: Boolean(b.photo_url) }), act(b.media_url ? "New clip" : "Make clip", {})));
+  return card;
+}
+
+async function dramaWork(button, work) {
+  button.disabled = true;
+  try {
+    await work();
+    await refreshJobs();
+    if (drama.episode) await drawDramaBoard();
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function drawDramaMake(allMade, working) {
+  const list = qualityChoices.video;
+  $id("drama-quality").replaceChildren(...list.map((q) => {
+    const btn = el("button", { type: "button", className: `seg${q.id === drama.quality ? " active" : ""}`, textContent: q.label });
+    btn.setAttribute("aria-pressed", String(q.id === drama.quality));
+    btn.onclick = () => {
+      localStorage.setItem("mf-quality-drama", (drama.quality = q.id));
+      drawDramaMake(allMade, working);
+      document.querySelectorAll("#drama-quality .seg")[list.indexOf(q)].focus();
+    };
+    return btn;
+  }));
+  $id("drama-quality").parentElement.classList.toggle("hidden", !list.length);
+  const q = list.find((x) => x.id === drama.quality);
+  const todo = (drama.beats || []).filter((b) => allMade || !b.media_url);
+  const btn = $id("drama-render-all-btn");
+  btn.textContent = allMade ? "Make all clips again" : todo.length === (drama.beats || []).length ? "Make the video" : "Make the missing clips";
+  btn.className = allMade ? "btn-secondary" : "btn-primary lg";
+  btn.dataset.again = allMade ? "1" : "";
+  btn.disabled = working;
+  const secs = q ? todo.reduce((sum, b) => sum + q.seconds[0] + ((q.seconds[1] - q.seconds[0]) / 4) * (b.duration_sec - 1), 0) : 0;
+  $id("drama-make-note").textContent = working ? "Working. You can leave this page, it goes on by itself." : q ? `${q.note}. About ${Math.max(1, Math.round(secs / 60))} min on an RTX 4080.` : "";
+}
+
+// Who speaks, read from the script; each one is a saved character or a new one with a look.
+function drawDramaPeople() {
+  const names = [];
+  for (const line of $id("drama-script-input").value.split("\n")) {
+    const name = line.match(/^\s*([A-Za-z][A-Za-z0-9 _'-]{0,28})(?:\s*\[[^\]]+\])?\s*:\s*\S/)?.[1].trim();
+    if (name && !names.some((n) => n.toLowerCase() === name.toLowerCase())) names.push(name);
+  }
+  $id("drama-people-group").classList.toggle("hidden", !names.length);
+  $id("drama-people").replaceChildren(...names.map((name) => {
+    const key = name.toLowerCase();
+    const known = (drama.data?.cast || []).find((c) => c.name.toLowerCase() === key);
+    if (known) {
+      const c = characters.find((x) => x.id === known.persona_id) || { name };
+      return el("div", { className: "drama-person" }, facePicture(c, "person-face"), el("strong", { textContent: name }), el("span", { className: "muted tiny", textContent: "Already in this series" }));
     }
-  }, 500);
+    const p = (drama.people[key] ??= { name, persona: characters.find((c) => c.name.toLowerCase() === key)?.id || "", look: "", voice: "" });
+    const looks = characters.find((c) => c.id === p.persona);
+    p.voice ||= /\b(man|male|boy|he|his|father|beard|moustache|mustache)\b/i.test(`${looks?.traits} ${looks?.marks} ${p.look}`) ? "male-deep" : "";
+    const who = el("select", { ariaLabel: `Who plays ${name}` }, new Option("New person", ""), ...characters.map((c) => new Option(c.name, c.id)));
+    who.value = p.persona;
+    const look = el("input", { type: "text", value: p.look, maxLength: 400, placeholder: "Looks like: age, hair, clothes", ariaLabel: `What ${name} looks like` });
+    look.classList.toggle("hidden", Boolean(p.persona));
+    look.oninput = () => (p.look = look.value.trim());
+    const face = el("span", { className: "person-slot" }, facePicture(characters.find((c) => c.id === p.persona) || { name }, "person-face"));
+    who.onchange = () => {
+      p.persona = who.value;
+      p.voice = "";
+      drawDramaPeople();
+    };
+    const voice = el("select", { ariaLabel: `Voice of ${name}` }, ...drama.voices.map((v) => new Option(v.label, v.id)));
+    if (p.voice) voice.value = p.voice;
+    p.voice = voice.value;
+    voice.onchange = () => (p.voice = voice.value);
+    return el("div", { className: "drama-person" }, face, el("strong", { textContent: name }), who, voice, look);
+  }));
+  return names;
+}
+
+async function planDrama() {
+  const script = $id("drama-script-input").value.trim();
+  if (!script) {
+    $id("drama-script-input").focus();
+    throw new Error("Write at least one line first, like: Maya: Hello.");
+  }
+  const post = (url, body) => api(url, { method: "POST", body: JSON.stringify(body) });
+  const names = drawDramaPeople();
+  if (!drama.series) {
+    const s = await post("/api/drama/series", { title: $id("drama-series-title").value.trim() || "My drama", genre: $id("drama-series-genre").value });
+    drama.series = s.id;
+    drama.data = { cast: [], episodes: [] };
+  }
+  for (const name of names) {
+    if (drama.data.cast.some((c) => c.name.toLowerCase() === name.toLowerCase())) continue;
+    const p = drama.people[name.toLowerCase()];
+    drama.data.cast.push(await post(`/api/drama/series/${drama.series}/cast`, { name, persona_id: p.persona || null, visual_traits: p.persona ? "" : p.look, voice_profile: p.voice }));
+  }
+  const number = Math.max(0, ...drama.data.episodes.map((e) => e.episode_number)) + 1;
+  const ep = await post(`/api/drama/series/${drama.series}/episodes`, {
+    episode_number: number, title: $id("drama-ep-title").value.trim() || `Episode ${number}`, location: $id("drama-ep-location").value.trim(), script,
+  });
+  await refreshCharacters();
+  const { series } = await api("/api/drama/series");
+  $id("drama-series-select").replaceChildren(new Option("New series", ""), ...series.map((s) => new Option(s.title, s.id)));
+  await loadDramaSeries(drama.series, ep.id);
+  if (qualityChoices.photo.length) await post(`/api/drama/episodes/${ep.id}/render-all`, { backend: "scene-photo", quality: drama.quality });
+  else showToast("No photo model for the scene photos. You can still make the clips.", "info");
 }
 
 async function initShortDrama() {
-  const setDramaSubtab = (tab) => {
-    document.querySelectorAll("#drama-subtab-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.dtab === tab));
-    ["cast", "script", "beats"].forEach((t) => {
-      document.getElementById(`drama-pane-${t}`)?.classList.toggle("hidden", t !== tab);
-    });
+  $id("drama-safezone-toggle").onchange = (e) => $id("drama-safezone-overlay").classList.toggle("hidden", !e.target.checked);
+  const change = (load) => (e) => load(e.target.value).catch((err) => showToast(err.message, "error"));
+  $id("drama-series-select").onchange = change((id) => loadDramaSeries(id));
+  $id("drama-episode-select").onchange = change(loadDramaEpisode);
+  $id("drama-script-input").oninput = drawDramaPeople;
+  $id("drama-sample-btn").onclick = () => {
+    const box = $id("drama-script-input");
+    if (box.value.trim() && !confirm("Replace your text with the example?")) return;
+    box.value = drama.sample;
+    $id("drama-ep-title").value ||= "The Ledger";
+    $id("drama-ep-location").value ||= "rainy rooftop at night, neon signs";
+    drawDramaPeople();
   };
-  document.querySelectorAll("#drama-subtab-pills .seg").forEach((b) => {
-    b.onclick = () => setDramaSubtab(b.dataset.dtab);
+  $id("drama-plan-btn").onclick = (e) => dramaWork(e.currentTarget, planDrama);
+  $id("drama-render-all-btn").onclick = (e) => {
+    const again = Boolean(e.currentTarget.dataset.again);
+    if (again && !confirm("Make every clip again? The ones you have stay in the project.")) return;
+    dramaWork(e.currentTarget, () => api(`/api/drama/episodes/${drama.episode}/render-all`, { method: "POST", body: JSON.stringify({ quality: drama.quality, missing_only: !again }) }));
+  };
+  $id("drama-export-btn").onclick = (e) => dramaWork(e.currentTarget, async () => {
+    await api(`/api/drama/episodes/${drama.episode}/export`, {
+      method: "POST", body: JSON.stringify({ look: $id("drama-look").value, burn_captions: $id("drama-burn-captions").checked, normalize_lufs: $id("drama-lufs").checked }),
+    });
+    drama.drawn = "";
+    showToast("Episode ready", "ok");
   });
-  window._setDramaSubtab = setDramaSubtab;
-  setDramaSubtab("cast"); // step 1 first; loading an episode jumps to its beats
-
-  const safeToggle = document.getElementById("drama-safezone-toggle");
-  const overlay = document.getElementById("drama-safezone-overlay");
-  if (safeToggle && overlay) {
-    safeToggle.onchange = () => overlay.classList.toggle("hidden", !safeToggle.checked);
-  }
-
-  try {
-    const meta = await api("/api/drama/meta");
-    dramaSampleScript = meta.sample_script || "";
-    const voiceSel = document.getElementById("drama-cast-voice");
-    if (voiceSel) {
-      voiceSel.innerHTML = (meta.voice_profiles || [])
-        .map((v) => `<option value="${v.id}">${esc(v.label)}</option>`)
-        .join("");
-    }
-  } catch {
-    // ignore
-  }
-
-  const seriesSel = document.getElementById("drama-series-select");
-  if (seriesSel) {
-    seriesSel.onchange = () => {
-      if (seriesSel.value) loadDramaSeries(seriesSel.value).catch(console.error);
-    };
-  }
-  const epSel = document.getElementById("drama-episode-select");
-  if (epSel) {
-    epSel.onchange = () => {
-      if (epSel.value) loadDramaEpisode(epSel.value).catch(console.error);
-    };
-  }
-
-  const createSeriesBtn = document.getElementById("drama-create-series-btn");
-  if (createSeriesBtn) {
-    createSeriesBtn.onclick = async () => {
-      const title = document.getElementById("drama-series-title").value.trim();
-      if (!title) {
-        showToast("Enter a series title", "error");
-        return;
-      }
-      const ser = await api("/api/drama/series", {
-        method: "POST",
-        body: JSON.stringify({
-          title,
-          genre: document.getElementById("drama-series-genre").value,
-        }),
-      });
-      activeDramaSeriesId = ser.id;
-      activeDramaEpisodeId = null;
-      document.getElementById("drama-series-title").value = "";
-      await refreshDramaSeries();
-      showToast(`Created series "${ser.title}"`, "ok");
-    };
-  }
-
-  const addCastBtn = document.getElementById("drama-add-cast-btn");
-  if (addCastBtn) {
-    addCastBtn.onclick = async () => {
-      if (!activeDramaSeriesId) {
-        showToast("Create or select a series first", "error");
-        return;
-      }
-      const name = document.getElementById("drama-cast-name").value.trim();
-      if (!name) {
-        showToast("Enter a character name", "error");
-        return;
-      }
-      await api(`/api/drama/series/${activeDramaSeriesId}/cast`, {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          voice_profile: document.getElementById("drama-cast-voice").value,
-          visual_traits: document.getElementById("drama-cast-traits").value.trim(),
-        }),
-      });
-      document.getElementById("drama-cast-name").value = "";
-      document.getElementById("drama-cast-traits").value = "";
-      await loadDramaSeries(activeDramaSeriesId);
-      showToast(`Locked cast member ${name}`, "ok");
-    };
-  }
-
-  const sampleBtn = document.getElementById("drama-sample-btn");
-  if (sampleBtn) {
-    sampleBtn.onclick = () => {
-      document.getElementById("drama-script-input").value = dramaSampleScript;
-      if (!document.getElementById("drama-ep-title").value.trim()) {
-        document.getElementById("drama-ep-title").value = "The Ledger";
-      }
-      if (!document.getElementById("drama-ep-location").value.trim()) {
-        document.getElementById("drama-ep-location").value = "rain-slicked neon rooftop at midnight";
-      }
-      showToast("Sample thriller script loaded", "info");
-    };
-  }
-
-  const planBtn = document.getElementById("drama-plan-btn");
-  if (planBtn) {
-    planBtn.onclick = async () => {
-      const script = document.getElementById("drama-script-input").value.trim();
-      if (!script) {
-        showToast("Write a dialogue script or click Load Sample Thriller", "error");
-        return;
-      }
-      if (!activeDramaSeriesId) {
-        const ser = await api("/api/drama/series", {
-          method: "POST",
-          body: JSON.stringify({ title: "Vertical Drama Series", genre: "Thriller" }),
-        });
-        activeDramaSeriesId = ser.id;
-      }
-      try {
-        const ep = await api(`/api/drama/series/${activeDramaSeriesId}/episodes`, {
-          method: "POST",
-          body: JSON.stringify({
-            episode_number: Number(document.getElementById("drama-ep-num").value || 1),
-            title: document.getElementById("drama-ep-title").value.trim() || "Episode 1",
-            location: document.getElementById("drama-ep-location").value.trim(),
-            script,
-            resolution: "480p",
-          }),
-        });
-        activeDramaEpisodeId = ep.id;
-        await refreshDramaSeries();
-        if (window._setDramaSubtab) window._setDramaSubtab("beats");
-        showToast(`Planned ${ep.beats.length} 9:16 beats`, "ok");
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    };
-  }
-
-  const renderAllBtn = document.getElementById("drama-render-all-btn");
-  if (renderAllBtn) {
-    renderAllBtn.onclick = async () => {
-      if (!activeDramaEpisodeId) {
-        showToast("Plan or select an episode first", "error");
-        return;
-      }
-      try {
-        const res = await api(`/api/drama/episodes/${activeDramaEpisodeId}/render-all`, {
-          method: "POST",
-          body: "{}",
-        });
-        showToast(`Queued ${res.queued_count} vertical beats`, "info");
-        pollDramaEpisode(activeDramaEpisodeId);
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    };
-  }
-
-  const exportBtn = document.getElementById("drama-export-btn");
-  if (exportBtn) {
-    exportBtn.onclick = async () => {
-      if (!activeDramaEpisodeId) {
-        showToast("Select and render an episode first", "error");
-        return;
-      }
-      exportBtn.disabled = true;
-      try {
-        const res = await api(`/api/drama/episodes/${activeDramaEpisodeId}/export`, {
-          method: "POST",
-          body: JSON.stringify({
-            look: document.getElementById("drama-look").value,
-            burn_captions: Boolean(document.getElementById("drama-burn-captions").checked),
-            normalize_lufs: Boolean(document.getElementById("drama-lufs").checked),
-          }),
-        });
-        await loadDramaEpisode(activeDramaEpisodeId);
-        const cap = res.export.captions_burned ? "captions burned" : ".srt exported";
-        showToast(`9:16 episode ready (${cap})`, "ok");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        exportBtn.disabled = false;
-      }
-    };
-  }
-
-  refreshDramaSeries().catch(() => {});
+  const meta = await api("/api/drama/meta");
+  drama.sample = meta.sample_script || "";
+  drama.voices = meta.voice_profiles || [];
+  await refreshDramaSeries();
 }
 
-// --- Zero-LLM Blueprint & Beat-Card Director ---
+function setModelsTab(tab) {
+  document.querySelectorAll("#models-tabs .seg").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mtab === tab);
+    b.setAttribute("aria-pressed", String(b.dataset.mtab === tab));
+  });
+  document.querySelectorAll("[data-mpart]").forEach((part) => part.classList.toggle("mpart-off", part.dataset.mpart !== tab));
+}
+document.querySelectorAll("#models-tabs .seg").forEach((b) => (b.onclick = () => setModelsTab(b.dataset.mtab)));
+setModelsTab("mine");
+
+// --- Film: story to shots ---
 function initDirectorStudio() {
   const bpGrid = document.getElementById("dir-blueprint-grid");
   const storyEl = document.getElementById("dir-story-input");
@@ -4511,14 +4705,6 @@ function initDirectorStudio() {
   let beats = [];
   let lastProjectId = null;
 
-  const setProgress = (step) => {
-    document.querySelectorAll("#dir-progress-strip .dir-step").forEach((el) => {
-      const n = Number(el.getAttribute("data-dir-step") || 0);
-      el.classList.toggle("done", n < step);
-      el.classList.toggle("active", n === step);
-    });
-  };
-
   const renderBlueprints = () => {
     bpGrid.textContent = "";
     for (const bp of meta.blueprints || []) {
@@ -4536,7 +4722,6 @@ function initDirectorStudio() {
         activeBpId = bp.id;
         if (aspectEl && bp.default_aspect) aspectEl.value = bp.default_aspect;
         renderBlueprints();
-        setProgress(1);
       };
       bpGrid.appendChild(card);
     }
@@ -4545,11 +4730,13 @@ function initDirectorStudio() {
   const renderBeats = () => {
     beatsList.textContent = "";
     const totalDur = beats.reduce((acc, b) => acc + Number(b.duration_sec || 0), 0);
-    if (summaryEl) summaryEl.textContent = `${beats.length} beat${beats.length === 1 ? "" : "s"} · ${totalDur.toFixed(1)}s`;
+    if (summaryEl) summaryEl.textContent = beats.length ? `${beats.length} shot${beats.length === 1 ? "" : "s"}, ${Math.round(totalDur)} seconds` : "Nothing yet";
+    shootBtn.classList.toggle("hidden", !beats.length);
+    planBtn.className = beats.length ? "btn-secondary" : "btn-primary";
     if (!beats.length) {
       const empty = document.createElement("div");
       empty.className = "tiny muted";
-      empty.textContent = "Pick a blueprint, click Load Sample or write a brief, then hit Build Storyboard (0ms).";
+      empty.textContent = "Write what happens on the left, then press Split into shots.";
       beatsList.appendChild(empty);
       return;
     }
@@ -4625,7 +4812,7 @@ function initDirectorStudio() {
       const actIn = document.createElement("input");
       actIn.type = "text";
       actIn.value = b.action || "";
-      actIn.placeholder = "Beat action / shot description…";
+      actIn.placeholder = "What happens in this shot";
       actIn.oninput = () => { b.action = actIn.value; };
 
       const grid = document.createElement("div");
@@ -4665,7 +4852,6 @@ function initDirectorStudio() {
       if (!bp) return;
       if (storyEl) storyEl.value = bp.sample_story || "";
       if (aspectEl && bp.default_aspect) aspectEl.value = bp.default_aspect;
-      setProgress(2);
       showToast(`Loaded ${bp.name} sample brief`, "info");
     };
   }
@@ -4688,8 +4874,7 @@ function initDirectorStudio() {
         beats = res.beats || [];
         if (castEl && !castEl.value.trim() && res.cast_list?.length) castEl.value = res.cast_list.join(", ");
         renderBeats();
-        setProgress(3);
-        showToast(`Built ${beats.length}-beat storyboard (${res.total_duration_sec}s)`, "ok");
+        showToast(`Split into ${beats.length} shots`, "ok");
       } catch (err) {
         showToast(err.message, "error");
       } finally {
@@ -4702,8 +4887,8 @@ function initDirectorStudio() {
     addBeatBtn.onclick = () => {
       beats.push({
         role: "ACTION",
-        title: `Beat ${beats.length + 1}`,
-        action: "New cinematic shot beat",
+        title: `Shot ${beats.length + 1}`,
+        action: "",
         camera: meta.cameras?.[0] || "slow dolly push-in",
         lens: meta.lenses?.[1] || "35mm cinema",
         lighting: meta.lighting?.[0] || "soft overcast window light",
@@ -4711,7 +4896,6 @@ function initDirectorStudio() {
         duration_sec: 3.0,
       });
       renderBeats();
-      setProgress(3);
     };
   }
 
@@ -4730,15 +4914,18 @@ function initDirectorStudio() {
             cast: castEl?.value.trim() || "",
             location: locEl?.value.trim() || "",
             aspect: aspectEl?.value || "16:9",
-            resolution: resEl?.value || "480p",
-            auto_queue: true,
+            auto_queue: false,
           }),
         });
         lastProjectId = res.project_id;
-        setProgress(5);
+        const quality = resEl?.value || "good";
+        const { queued_count } = await api(`/api/projects/${res.project_id}/generate-all`, { method: "POST", body: JSON.stringify({ backend: qualityChoices.photo.length ? "scene-photo" : "auto", quality }) });
         if (openFilmBtn) openFilmBtn.classList.remove("hidden");
         if (typeof refreshProjects === "function") await refreshProjects();
-        showToast(`Queued ${res.queued_count} draft shots + Approval Gate`, "ok");
+        await selectProject(res.project_id);
+        await refreshJobs();
+        switchView("shots");
+        showToast(`${queued_count} shots are being made`, "ok");
       } catch (err) {
         showToast(err.message, "error");
       } finally {
@@ -5061,7 +5248,7 @@ function renderCalendarInspector(prof, item) {
   qBtn.className = "btn-primary btn-sm";
   qBtn.textContent = item.media_url ? "Re-render" : "Queue Shot";
   qBtn.onclick = async () => {
-    await api(`/api/creator/items/${item.id}/queue`, { method: "POST", body: "{}" });
+    await api(`/api/creator/items/${item.id}/queue`, { method: "POST", body: JSON.stringify({ quality: "good" }) });
     showToast(`Queued Day ${item.day_num}`, "info");
     pollCreatorProfile(prof.id);
   };
@@ -5116,6 +5303,7 @@ function renderCreatorDossier(prof) {
     wardrobe: (document.getElementById("creator-wardrobe")?.value || "").split(",").map((s) => s.trim()).filter(Boolean),
     rooms: (document.getElementById("creator-rooms")?.value || "").split(",").map((s) => s.trim()).filter(Boolean),
   };
+  const face = characters.find((c) => c.id === p.persona_id)?.face_url;
   const initials = String(p.name || "C").trim().slice(0, 2).toUpperCase();
   const traits = [p.look?.hair, p.look?.eyes, p.look?.skin, p.look?.marks].filter(Boolean);
   const outfits = Array.isArray(p.wardrobe) ? p.wardrobe : [];
@@ -5126,11 +5314,11 @@ function renderCreatorDossier(prof) {
   const left = document.createElement("div");
   left.className = "row-gap";
   left.style.gap = "12px";
-  left.innerHTML = `<div class="creator-avatar">${initials}</div><div><strong style="font-size:15px">${esc(p.name || "Untitled Creator")}</strong> <span class="muted tiny">· ${p.age || 25} · ${esc(p.city || "Any city")}</span><div class="tiny muted">${esc(p.niche || "")}${p.personality ? ` — ${p.personality}` : ""}</div></div>`;
+  left.innerHTML = `${face ? `<img class="creator-avatar" src="${face}" alt="" />` : `<div class="creator-avatar">${initials}</div>`}<div><strong style="font-size:15px">${esc(p.name || "Untitled Creator")}</strong> <span class="muted tiny">· ${p.age || 25} · ${esc(p.city || "Any city")}</span><div class="tiny muted">${esc(p.niche || "")}${p.personality ? ` — ${p.personality}` : ""}</div></div>`;
   const goBtn = document.createElement("button");
   goBtn.type = "button";
   goBtn.className = "btn-secondary btn-sm";
-  goBtn.textContent = "Open Instagram Studio →";
+  goBtn.textContent = "Make photos of them →";
   goBtn.onclick = () => setCreatorSubtab("studio");
   head.appendChild(left);
   head.appendChild(goBtn);
@@ -5159,7 +5347,7 @@ function renderCreatorDossier(prof) {
   if (!chipRow.children.length) {
     const c = document.createElement("span");
     c.className = "muted tiny";
-    c.textContent = "Click Randomize Story or fill out the form above to preview your live Persona Blueprint.";
+    c.textContent = "Fill in the form, or press Surprise me.";
     chipRow.appendChild(c);
   }
   card.appendChild(chipRow);
@@ -5432,6 +5620,7 @@ async function initCreatorStudio() {
           lighting: document.getElementById("creator-lighting").value,
           expression: document.getElementById("creator-expression").value,
           location: document.getElementById("creator-studio-room").value,
+          quality: "good",
         }),
       });
       document.getElementById("creator-pack-status").textContent = `Queued ${res.queued_count} shots…`;

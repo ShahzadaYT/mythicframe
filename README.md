@@ -43,10 +43,12 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.8.12)
+## Highlights (v2.9.0)
 
 - **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed: blocks stay in ordinary memory between steps and the next one loads while the card computes. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
-- **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Advanced in Video and Photo Studio; only LoRAs that fit the chosen model are offered, grouped by purpose. Speed-up LoRAs set their own step count.
+- **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Advanced in Video and Photo; only LoRAs that fit the chosen model are offered, grouped by purpose. Speed-up LoRAs set their own step count.
+- **Home, and one way to work:** Home shows what you can make and what you made lately. Characters keep one face in videos, photos, dramas and films. Clips start from a sharp photo of the scene, so faces stay clean.
+- **Short Drama in three steps:** type who says what, check a photo of every scene, then make the clips and join them. The chosen voice is described to the video model.
 - **Quality buttons** (Preview, Good, Best) set model, LoRA, steps and profile together, with the expected time. H3's 4-step LoRA is only used for Preview, because faces and teeth can smear.
 - **Shares the GPU politely:** free GPU memory is shown at the top, a render can be stopped at any step, a render waits while less than 5 GB is free and then starts by itself, and models are released after 3 idle minutes.
 - **Start and end photos:** pick your own photo for a clip to start on; with MiniMax H3 also one to end on, or both for a smooth move between two shots.
@@ -56,7 +58,7 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 - **Opens normal ComfyUI workflow files**, matches the model and LoRAs with what you have, and saves them as one-click presets.
 - **Quality renders 720p for real** on 16 GB and larger NVIDIA cards; the faster profiles render smaller and enlarge.
 - **Not supported yet:** INT8 LoRAs, LTX 2.3 and older single files, the LTX upscalers, H3 image models, NVFP4 H3 text encoder.
-- **Unified 4-Stage Film Studio (`BUILD → Film Studio`):**
+- **Film in four steps (`Make → Film`):**
   1. **Pre-Prod (Blueprint & Bible):** 6 zero-LLM Cinematic Blueprints (*Noir Thriller*, *Product Commercial*, *Sci-Fi Trailer*, *Mini-Doc*, *Music Video*, *Vertical Short Drama*), editable Beat-Card Sequencer, and Story Bible (0 MB extra LLM VRAM).
   2. **Production (Shots & Queue):** Locked storyboard sequence, prompt preview, batch shoot, and live queue (optional Starter Templates drawer).
   3. **Review & QC (Takes & Gates):** Video / `4×3 Sheet`, **`Approve`/`Reject`**, 1-click **`Promote 1080p`**, WebP poster thumbnails (`preload="none"`), local RGB32 consistency QC scorer, and mandatory **Director Approval Gates**.

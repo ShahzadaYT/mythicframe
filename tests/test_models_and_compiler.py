@@ -172,6 +172,13 @@ class TestSavedWorkflowFiles(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No model loader"):
             compile_comfy_workflow({"nodes": [self._node("Note", ["hello"])]})
 
+    def test_a_resized_control_picture_does_not_set_the_size(self) -> None:
+        model, picture = self._node("UNETLoader", ["a.safetensors"]), self._node("EmptyLatentImage", [1024, 768, 1])
+        control = self._node("ImageResize", [512, 512], ["width", "height"])
+        for nodes in ([model, picture, control], [model, control, picture]):
+            r = compile_comfy_workflow({"nodes": nodes})
+            self.assertEqual((r.width, r.height), (1024, 768))
+
     def test_blended_speed_lora_leaves_the_steps_alone(self) -> None:
         from engine.pipeline import distilled_steps
 

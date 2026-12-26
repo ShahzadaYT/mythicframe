@@ -132,7 +132,7 @@ def _read_saved_file(workflow: dict) -> MythicRecipe:
     recipe = MythicRecipe(task="t2i", node_count=len(active), cfg=1.0)
     models: list[str] = []
     texts: list[str] = []
-    video = photo = False
+    video = photo = size_known = False
     for n in active:
         kind = str(n.get("type") or "")
         w = _widgets(n)
@@ -146,7 +146,11 @@ def _read_saved_file(workflow: dict) -> MythicRecipe:
         if _PROMPT_NODES.search(kind):
             texts += [v.strip() for k, v in w.items() if isinstance(v, str) and len(v.strip()) > 12 and k in ("text", "prompt", "value", "positive_prompt")]
         if num("width") and num("height") and num("width") >= 64 and re.search("latent|video|size|resolution|image", kind, re.I):
-            recipe.width, recipe.height = int(num("width")), int(num("height"))
+            # The node that makes the picture sets the size; one that only resizes a control picture does not.
+            makes = bool(re.search("latent|ToVideo", kind, re.I)) and not re.search("control|resize|scale|crop", kind, re.I)
+            if makes or not size_known:
+                recipe.width, recipe.height = int(num("width")), int(num("height"))
+                size_known = makes
         length = num("length") or num("num_frames") or num("frames")
         if length and length > 1 and re.search("video|latent", kind, re.I):
             recipe.frames, video = int(length), True

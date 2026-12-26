@@ -325,8 +325,12 @@ def compile_beat_cards(
         prose_parts = [action.rstrip(". ")]
         if spoken and family != "wan":  # Wan makes silent video
             prose_parts.append(f'{spoken[1].strip()} says "{spoken[2].strip().replace(chr(34), chr(39))}"')
-        if cast.strip():
-            prose_parts.append(f"Cast: {cast.strip()}")
+        people = [c.strip() for c in cast.split(",") if c.strip()]
+        said = f"{action} {dialogue}".lower()
+        if people and not any(re.search(rf"\b{re.escape(p.lower())}\b", said) for p in people):
+            # Naming everybody would put them all in the picture; "she checks the ledger" is about the lead.
+            group = re.search(r"\b(they|both|two|each other)\b", said)
+            prose_parts.append("Cast: " + ", ".join(people if group else people[:1]))
         if location.strip():
             prose_parts.append(f"Setting: {location.strip()}")
         prose_parts.append(f"{lens}, {mood} mood")

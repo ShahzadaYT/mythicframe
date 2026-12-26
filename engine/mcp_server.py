@@ -23,7 +23,7 @@ CORE_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mf_create",
-        "description": "Generate a photo (t2i), video (t2v/i2v), or 4-seed batch (batch_4x) from one prompt.",
+        "description": "Generate a photo (t2i), video (t2v/i2v), or 4-seed batch (batch_4x) from one prompt. @Name puts a saved character in it with the same face.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -47,6 +47,8 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 },
                 "reference_model": {"type": "string", "description": "Part of the file name of the H3 reference model to use, e.g. singularity. Default: MiniMax's own"},
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
+                "quality": {"type": "string", "enum": ["preview", "good", "best", "fast"], "description": "Tested model and settings; use good unless told otherwise. Photos: fast or best"},
+                "photo_first": {"type": "string", "enum": ["fast", "best"], "description": "Task t2v: make a photo of the scene and animate it. Much sharper faces"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},
                 "recipe_id": {"type": "string", "description": "A saved preset: sets model and LoRAs unless given here"},
@@ -141,9 +143,10 @@ CORE_TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["plan_drama", "export_drama", "edit_clip", "edit_chain"]},
+                "action": {"type": "string", "enum": ["plan_drama", "drama_photos", "render_drama", "export_drama", "edit_clip", "edit_chain"], "description": "Drama order: plan_drama, drama_photos (a photo of every scene, look at them), render_drama, export_drama"},
                 "series_id": {"type": "string"},
                 "episode_id": {"type": "string"},
+                "quality": {"type": "string", "enum": ["preview", "good", "best"]},
                 "script": {"type": "string"},
                 "title": {"type": "string"},
                 "input_path": {"type": "string"},
@@ -476,6 +479,8 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "reference_model": {"type": "string", "description": "Part of the file name of the H3 reference model to use, e.g. singularity. Default: MiniMax's own"},
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
+                "quality": {"type": "string", "enum": ["preview", "good", "best", "fast"], "description": "Tested model and settings; use good unless told otherwise. Photos: fast or best"},
+                "photo_first": {"type": "string", "enum": ["fast", "best"], "description": "Task t2v: make a photo of the scene and animate it. Much sharper faces"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},
                 "recipe_id": {"type": "string", "description": "A saved preset: sets model and LoRAs unless given here"},
