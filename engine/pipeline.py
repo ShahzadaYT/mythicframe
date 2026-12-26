@@ -71,6 +71,7 @@ MODEL_FAMILIES: dict[str, dict[str, Any]] = {
     },
     # One file that reads the prompt and paints pixels itself.
     "sensenova": {"kind": "photo", "vae": None, "text_encoders": [], "optional": ["lora"], "diffusers_class": "SenseNovaU1"},
+    "qwen-image": {"kind": "photo", "vae": "vae-qwen", "text_encoders": ["qwen"], "optional": ["lora"], "diffusers_class": "QwenImage21Pipeline"},
 }
 
 FAMILY_COMPAT: dict[str, dict[str, Any]] = {
@@ -110,6 +111,12 @@ FAMILY_COMPAT: dict[str, dict[str, Any]] = {
         "compatible_encoders": {"qwen": {"qwen"}},
         "blocked_encoders": {"music3"},
     },
+    "qwen-image": {
+        "latent_channels": 64,
+        "compatible_vaes": {"vae-qwen"},
+        "compatible_encoders": {"qwen": {"qwen"}},
+        "blocked_encoders": {"music3"},
+    },
     "sdxl": {
         "latent_channels": 4,
         "compatible_vaes": {"vae-sdxl", "vae-generic"},
@@ -124,6 +131,7 @@ VAE_CHANNELS: dict[str, int] = {
     "vae-h3": 24,
     "vae-flux": 16,
     "vae-sdxl": 4,
+    "vae-qwen": 64,
 }
 
 # What the right VAE looks like inside: its first decoder weight, that weight's leading sizes, its dimensions, and a name for messages.
@@ -132,6 +140,7 @@ VAE_SHAPES: dict[str, tuple[str, tuple[int | None, int], int, str]] = {
     "wan2.2-5b": ("decoder.conv1.weight", (None, 48), 5, "the Wan 2.2 VAE (Wan2_2_VAE)"),
     "wan": ("decoder.conv1.weight", (None, 16), 5, "the Wan 2.1 VAE (Wan2_1_VAE)"),
     "z-image": ("decoder.conv_in.weight", (None, 16), 4, "the FLUX.1 VAE (ae.safetensors)"),
+    "qwen-image": ("decoder.conv1.weight", (None, 64), 5, "the Qwen-Image 2.1 VAE (qwen_image_2.1_vae)"),
     "flux": ("decoder.conv_in.weight", (None, 16), 4, "the FLUX.1 VAE (ae.safetensors)"),
     "sdxl": ("decoder.conv_in.weight", (None, 4), 4, "the SDXL VAE (sdxl_vae)"),
 }
@@ -162,6 +171,7 @@ INFERENCE_PRESETS: dict[str, dict[str, Any]] = {
     "flux": {"scheduler": "flow_match_euler", "guidance_scale": 3.5, "flow_shift": 3.0},
     "z-image": {"scheduler": "flow_match_euler", "guidance_scale": 0.0, "flow_shift": 3.0},
     "sensenova": {"scheduler": "flow_match_euler", "guidance_scale": 4.0, "flow_shift": 3.0},
+    "qwen-image": {"scheduler": "flow_match_euler", "guidance_scale": 5.0, "flow_shift": None},
     "sdxl": {"scheduler": "dpm_multistep", "guidance_scale": 7.0, "flow_shift": None},
 }
 
@@ -324,7 +334,7 @@ _LORA_KINDS = {"lora_A": "down", "lora_down": "down", "lora_B": "up", "lora_up":
 
 def lora_layer(key: str) -> tuple[str, str] | None:
     """LoRA tensor name -> (layer name with underscores, down/up/alpha/diff/diff_b); None for other tensors."""
-    m = _LORA_KEY.fullmatch(key.replace(".default.", "."))
+    m = _LORA_KEY.fullmatch(key.replace(".default.", ".").replace(".lora.down.", ".lora_down.").replace(".lora.up.", ".lora_up."))
     if m is None:
         return None
     base, kind = (m[1], m[2]) if m[1] else (m[3], m[4])
@@ -412,7 +422,28 @@ def with_loras(stack: ResolvedStack, lora_paths: list[str]) -> ResolvedStack:
 
 
 # Fewest steps that give a usable picture without a speed-up LoRA.
-MIN_STEPS = {"wan": 12, "minimax-h3": 12}
+MIN_STEPS = {"wan": 12, "minimax-h3": 12, "qwen-image": 20}
+
+
+_HELPERS = re.compile(r"upscaler|controlnet|rt_detr|sdpose|relayvsr|steppe", re.IGNORECASE)
+
+
+def plain_blocker(name: str, blocker: str | None) -> tuple[str | None, bool]:
+    """(the reason in plain words, True for a file that never makes pictures by itself)."""
+    if blocker is None:
+        return None, False
+    if blocker == H3_REFERENCE_BLOCKER:
+        return blocker, True
+    if _HELPERS.search(name):
+        return "a helper file, not a model that draws by itself", True
+    for pattern, reason in (
+        (r"ace_step|yue\d", "makes music. MythicFrame makes photos and videos"),
+        (r"krea_?2", "a Krea 2 photo model. MythicFrame cannot run that kind yet"),
+        (r"h3_image", "the photo version of H3. Only the video version works so far"),
+    ):
+        if re.search(pattern, name, re.IGNORECASE):
+            return reason, False
+    return blocker, False
 
 
 def lora_purpose(name: str) -> str:
@@ -466,6 +497,20 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
     if arch == "sensenova":
         ours = header.get("language_model.model.layers.0.self_attn.q_proj_mot_gen.weight", {}).get("dtype") == "I8" and "fm_modules.fm_head.conv2.weight" in header
         return None if ours else "only the INT8 version of SenseNova-U1 works so far"
+    if arch == "qwen-image":
+        if header.get("transformer_blocks.0.attn.to_q.weight", {}).get("dtype") != "I8" or "transformer_blocks.0.attn.to_q.comfy_quant" not in header:
+            return "only the INT8 version of Qwen-Image 2.1 works so far"
+        if vae_path is None or vae_fits(arch, path, vae_path) is False:
+            return f"needs {VAE_SHAPES[arch][3]}"
+        encoder = Path((text_encoders or {}).get("qwen") or "")
+        try:
+            reader = _header(str(encoder), encoder.stat().st_mtime) if encoder.is_file() else {}
+        except (OSError, ValueError):
+            reader = {}
+        fits = reader.get("model.embed_tokens.weight", {}).get("shape", [0, 0])[1] == 4096 and "model.visual.pos_embed.weight" in reader
+        if not fits or any(v.get("dtype") in ("I8", "I4") for v in reader.values()):
+            return "needs the Qwen3-VL 8B text encoder (qwen3vl_8b), FP8 or NVFP4"
+        return None
     if any(v.get("dtype") in ("I8", "I4") for v in header.values()):
         return "INT8/INT4 weights, needs the FP8, BF16 or FP16 version"
     if arch == "sdxl":
@@ -491,6 +536,7 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
 _FILE_HINTS: dict[str, tuple[str, ...]] = {
     "z-image": ("qwen_3_4b", "qwen3_4b", "qwen3-4b", "qwen-3-4b"),
     "minimax-h3": ("minimax_h3_int8", "minimax_h3_video_vae_int8", "minimax_h3_video_vae", "minimax_h3", "minimax-h3", "qwen3vl_32b"),
+    "qwen-image": ("qwen3vl_8b_nvfp4", "qwen3vl_8b_fp8", "qwen3vl_8b", "qwen_image_2.1"),
     "ltx": ("ltx-2.5", "ltx_2.5", "ltx2.5", "ltx25", "gemma4"),
     "wan2.2-5b": ("wan2_2", "wan2.2", "wan22"),
     "wan": ("wan_2.1", "wan2_1", "wan2.1", "wan21"),
@@ -769,6 +815,7 @@ def resolve_model_stacks(
         # Start with the model's own speed-up LoRA when it is installed. Not for H3: at 4 steps its faces and teeth smear.
         wanted = {
             "sensenova": r"sensenova.*u1\.6.*8step",
+            "qwen-image": r"(omni|qwen.*2\.1).*turbo.*8step",
             "wan": r"5b.*fastwan" if "5b" in Path(diff_path).stem.lower() else "",
         }.get(arch)
         if wanted and not ov:
@@ -865,6 +912,10 @@ def validate_override_pairing(
     }
 
 
+# Models made for adult pictures: the user picks them by name; Auto and family names take one only if nothing else can run.
+ADULT_ONLY = re.compile(r"nsfw|uncensored|pinkcherry|qwen-image-2\.1-omni", re.IGNORECASE)
+
+
 def resolve_stack_for_request(
     model_ref: str | None,
     models: list[dict[str, Any]],
@@ -883,10 +934,11 @@ def resolve_stack_for_request(
             or item["diffusion_path"] == ref
         ):
             return ResolvedStack(**item)
-    for item in resolved:
-        if item["architecture"].lower() == ref_low or ref_low.startswith(item["architecture"].lower()):
-            return ResolvedStack(**item)
-    return None
+    family = sorted((i for i in resolved if ref_low.startswith(i["architecture"].lower())), key=lambda i: bool(ADULT_ONLY.search(i["name"])))
+    # A family has files that cannot run by themselves (H3 reference model, half-downloads); take one that can.
+    usable = (i for i in family if run_blocker(i["architecture"], i["diffusion_path"], i.get("vae_path"), i.get("text_encoders")) is None)
+    item = next(usable, family[0] if family else None)
+    return ResolvedStack(**item) if item else None
 
 
 _ARCH_STRIDE: dict[str, int] = {
@@ -897,6 +949,7 @@ _ARCH_STRIDE: dict[str, int] = {
     "flux": 16,
     "z-image": 16,
     "sensenova": 32,
+    "qwen-image": 32,
     "sdxl": 8,
 }
 

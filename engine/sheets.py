@@ -239,7 +239,7 @@ def compile_asset_sheet(
     for idx, vid in enumerate(selected_views, start=1):
         meta = lookup.get(vid, {"label": vid.replace("_", " ").title(), "prompt": vid})
         desc = str(overrides.get(vid) or meta["prompt"]).strip()
-        panel_lines.append(f"Panel {idx} ({meta['label']}): {desc}")
+        panel_lines.append(f"{'First' if idx == 1 else 'Then'}, {desc}")
 
     bg_note = (
         "Neutral matte studio grey background, consistent lighting, identical proportions, clothing, face, and colors across every panel."
@@ -249,7 +249,7 @@ def compile_asset_sheet(
     prompt = (
         f"Clean {layout['panel_count']}-panel {sheet_title} ({layout['cols']}x{layout['rows']} layout) of: {clean_subject}. "
         + " ".join(f"{line}." for line in panel_lines)
-        + f" {bg_note}"
+        + f" {bg_note} Pictures only: no writing, no titles, no captions, no numbers, no names anywhere."
     )
 
     return {

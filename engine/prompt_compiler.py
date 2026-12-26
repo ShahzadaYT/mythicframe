@@ -21,6 +21,7 @@ MODEL_SAMPLING_DEFAULTS: dict[str, dict[str, Any]] = {
     "flux": {"recommended_steps": 16, "recommended_cfg": 3.5, "recommended_fps": 1},
     "z-image": {"recommended_steps": 6, "recommended_cfg": 1.5, "recommended_fps": 1},
     "sensenova": {"recommended_steps": 8, "recommended_cfg": 1.0, "recommended_fps": 1},
+    "qwen-image": {"recommended_steps": 8, "recommended_cfg": 1.0, "recommended_fps": 1},
     "sdxl": {"recommended_steps": 20, "recommended_cfg": 5.5, "recommended_fps": 1},
 }
 
@@ -54,6 +55,8 @@ def _infer_family(model: str, task: str) -> str:
         return "z-image"
     if "sensenova" in m:
         return "sensenova"
+    if "qwen" in m:
+        return "qwen-image"
     if "sdxl" in m:
         return "sdxl"
     if task == "t2i":
@@ -161,6 +164,9 @@ def format_h3_prompt(
     """
     if is_h3_prompt(text):
         return text
+    shared = re.search(r"\s*Style — (?:Look: )?([^.\n]+)\.?", text)
+    if shared and not style:  # the film's own look (compile_shot_prompt) goes first, instead of "Live-action, cinematic"
+        style, text = shared[1], text[: shared.start()] + text[shared.end() :]
     speakers: dict[str, str] = {}
 
     def speech(m: re.Match[str]) -> str:
@@ -286,12 +292,12 @@ def compile_model_prompt(
         negative = "static frame, warped hands, morphed face, oversaturated, text, logos, watermarks, compression artifacts"
         notes = "Compiled to motion-first Wan 2.2 visual brief."
 
-    elif family == "sensenova":
+    elif family in ("sensenova", "qwen-image"):
         # Follows plain wording closely and writes text well, so only what was asked for is added.
         parts = [_expand_tags_inline(clean_story).rstrip(".") + "."]
         parts += [f"{x[0].upper()}{x[1:]}." for x in (camera.strip().rstrip("."), lighting.strip().rstrip("."), clean_style.rstrip(".")) if x]
         compiled = " ".join(parts)
-        notes = "Plain description for SenseNova. Naming composition, light and texture gives better pictures; put text for signs in quotes."
+        notes = f"Plain description for {'SenseNova' if family == 'sensenova' else 'Qwen-Image'}. Naming composition, light and texture gives better pictures; put text for signs in quotes."
 
     else:
         # FLUX / Z-Image / SDXL: natural photographic brief, zero tag spam, no logos/lettering

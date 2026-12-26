@@ -203,6 +203,21 @@ _PERSONALITIES = [
     "observant, artistic, dry humor",
     "energetic, encouraging, community-first",
 ]
+# Where a post is set when the user named no place.
+_PLACE_BY_NICHE: dict[str, str] = {
+    "Fitness / Gym": "Bright boutique gym",
+    "Lifestyle / Travel": "Coastal boardwalk overlook",
+    "Street Editorial": "City street with old brick walls",
+    "Tech / Founder": "Minimalist home studio",
+    "Minimalist Fashion": "Concrete art gallery atrium",
+    "Cozy / Gamer": "Cozy desk corner with warm lamps",
+    "Culinary": "Modern sunlit kitchen island",
+    "Photography / Film": "City rooftop at golden hour",
+    "Music / DJ": "Warm vinyl listening lounge",
+    "Architecture / Design": "Concrete art gallery atrium",
+    "Outdoor / Adventure": "Mountain trail above a valley",
+    "Beauty / Skincare": "Bright bathroom with a large mirror",
+}
 _INTERESTS_BY_NICHE: dict[str, str] = {
     "Fitness / Gym": "morning strength training, iced matcha, trail runs, meal prep, mobility work",
     "Lifestyle / Travel": "boutique cafes, coastal road trips, film photography, Sunday markets, hidden courtyards",
@@ -300,12 +315,24 @@ def randomize_creator_story(niche: str = "Lifestyle / Travel") -> dict[str, Any]
     }
 
 
+MAX_OWN_PHOTOS = 12
+# Plain phone wording: "photorealistic", "editorial" and "perfect" are what make faces look like plastic.
+REAL_PHOTO = (
+    "An unedited photo straight from a phone: real skin with visible pores and fine hairs, natural colours, slight sensor noise. "
+    "No beauty filter, no retouching, no studio light. Everyone is explicitly clothed, no logos and no lettering."
+)
+
+
+def _finish(prompt: str) -> str:
+    mirror = "The camera sees only the reflection in the mirror, so the person is in the picture once, phone in hand. " if "mirror" in prompt.lower() else ""
+    return f"{prompt}{mirror}{REAL_PHOTO}"
+
+
 def _describe_look(profile: dict[str, Any]) -> str:
     look = profile.get("look") if isinstance(profile.get("look"), dict) else {}
-    parts = [
-        f"{profile.get('age', 25)}-year-old",
-        str(profile.get("name") or "creator"),
-    ]
+    parts = [str(profile.get("name") or "creator")]
+    if not profile.get("persona_id"):  # a saved face already shows the age; other words would change it
+        parts.append(f"{profile.get('age', 25)} years old")
     for k in ("hair", "eyes", "skin", "marks"):
         v = str(look.get(k) or "").strip()
         if v:
@@ -322,14 +349,17 @@ def build_instagram_shot_prompts(
     wardrobe: str = "",
     lighting: str = "",
     expression: str = "",
+    ideas: list[str] | None = None,
 ) -> list[dict[str, str]]:
-    """Build cohesive multi-shot Instagram prompts locked to a creator profile."""
+    """Build cohesive multi-shot Instagram prompts locked to a creator profile. ideas: your own photos in your own words, one each."""
+    if ideas is not None:
+        return _own_shot_prompts(profile, ideas, camera, location, wardrobe, lighting, expression)
     pack = INSTA_SHOT_PACKS.get(pack_id) or INSTA_SHOT_PACKS["carousel-4"]
     look_desc = _describe_look(profile)
     wardrobe_list = profile.get("wardrobe") if isinstance(profile.get("wardrobe"), list) else []
     rooms_list = profile.get("rooms") if isinstance(profile.get("rooms"), list) else []
 
-    chosen_room = location.strip() or (str(rooms_list[0]) if rooms_list else ROOM_PRESETS[0])
+    chosen_room = location.strip() or (str(rooms_list[0]) if rooms_list else _PLACE_BY_NICHE.get(str(profile.get("niche")), ROOM_PRESETS[0]))
     chosen_outfit = wardrobe.strip() or (str(wardrobe_list[0]) if wardrobe_list else WARDROBE_PRESETS[0])
     name = str(profile.get("name") or "creator")
     city = str(profile.get("city") or "")
@@ -339,14 +369,12 @@ def build_instagram_shot_prompts(
         cam = camera.strip() or def_cam
         lgt = lighting.strip() or def_light
         expr = expression.strip() or def_expr
-        prompt = (
+        prompt = _finish(
             f"{cam} of {look_desc}. "
             f"Wearing {chosen_outfit}. "
             f"Setting: {chosen_room}. "
             f"Expression: {expr}. "
             f"Lighting: {lgt}. "
-            "Authentic photorealistic natural skin texture, pores, subtle imperfections, candid camera optics, "
-            "explicitly clothed, no logos and no lettering."
         )
         caption = f"{label} · {chosen_room.lower()}" + (f" ({city})" if city else "") + f" — {name} #{profile.get('niche', 'lifestyle').lower().split('/')[0].strip()}"
         reel_motion = (
@@ -366,13 +394,36 @@ def build_instagram_shot_prompts(
     return out
 
 
+def _own_shot_prompts(profile: dict[str, Any], ideas: list[str], camera: str, location: str, wardrobe: str, lighting: str, expression: str) -> list[dict[str, str]]:
+    ideas = [" ".join(str(x).split()).rstrip(" .") for x in ideas]
+    ideas = [x for x in ideas if x]
+    if not ideas:
+        raise ValueError("Describe at least one photo")
+    if len(ideas) > MAX_OWN_PHOTOS:
+        raise ValueError(f"At most {MAX_OWN_PHOTOS} photos at a time")
+    name = str(profile.get("name") or "creator")
+    # Only what was chosen is added, so nothing argues with the user's own words.
+    extra = "".join(f"{label}: {value.strip()}. " for label, value in (("Wearing", wardrobe), ("Setting", location), ("Expression", expression), ("Lighting", lighting)) if value.strip())
+    return [
+        {
+            "index": str(i),
+            "label": idea if len(idea) <= 48 else idea[:48].rsplit(" ", 1)[0] + "…",
+            "camera": camera.strip() or "Candid phone photo",
+            "prompt": _finish(f"{camera.strip() or 'Candid phone photo'} of {_describe_look(profile)}. {idea}. {extra}"),
+            "caption": idea,
+            "reel_motion_prompt": f"Handheld 9:16 smartphone video of {name}. {idea}. {extra}Subtle natural camera shake, natural breathing and blink motion.",
+        }
+        for i, idea in enumerate(ideas, 1)
+    ]
+
+
 def generate_30_day_calendar(profile: dict[str, Any], *, pace: str = "steady") -> list[dict[str, Any]]:
     """Generate a 30-day story-driven Instagram content calendar with 30 unique hooks & weekly themes."""
     niche = str(profile.get("niche") or "Lifestyle / Travel")
     city = str(profile.get("city") or "the city")
-    interests = [x.strip() for x in str(profile.get("interests") or "coffee, morning walks, design").split(",") if x.strip()]
+    interests = [x.strip() for x in str(profile.get("interests") or _INTERESTS_BY_NICHE.get(niche, "coffee, morning walks, design")).split(",") if x.strip()]
     wardrobe = profile.get("wardrobe") if isinstance(profile.get("wardrobe"), list) and profile.get("wardrobe") else WARDROBE_PRESETS
-    rooms = profile.get("rooms") if isinstance(profile.get("rooms"), list) and profile.get("rooms") else ROOM_PRESETS
+    rooms = profile.get("rooms") if isinstance(profile.get("rooms"), list) and profile.get("rooms") else [*([_PLACE_BY_NICHE[niche]] if niche in _PLACE_BY_NICHE else []), *ROOM_PRESETS]
     look_desc = _describe_look(profile)
     tag = niche.lower().split("/")[0].strip().replace(" ", "")
 
@@ -395,9 +446,8 @@ def generate_30_day_calendar(profile: dict[str, Any], *, pace: str = "steady") -
         scene = f"{room} — {topic}"
         caption = tpl.format(day=day, hook=hook, city=city, topic=topic, tag=tag)
         prompt = (
-            f"Candid photorealistic photo of {look_desc}, wearing {outfit}, in {room}, "
-            f"theme: {topic}. {light}, authentic skin texture, explicitly clothed, "
-            "no logos and no lettering."
+            f"Candid photo of {look_desc}, wearing {outfit}, in {room}, "
+            f"theme: {topic}. {light}. {REAL_PHOTO}"
         )
         calendar.append(
             {

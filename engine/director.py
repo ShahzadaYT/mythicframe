@@ -249,9 +249,13 @@ def plan_director_storyboard(
             dialogue_lines.append((m.group(1).strip(), (m.group(2) or "").strip(), m.group(3).strip()))
 
     planned_beats: list[dict[str, Any]] = []
-    n_units = max(1, len(units))
-    for idx, tpl in enumerate(bp["beats"]):
-        raw_action = units[idx % n_units]
+    beats = bp["beats"]
+    if len(units) >= 3:  # one shot for everything that happens; the kind of film gives the opening, the ending and the looks in between
+        middle = beats[1:-1] or beats
+        beats = [beats[0], *(middle[i % len(middle)] for i in range(len(units) - 2)), beats[-1]]
+    told = len(units) == len(beats)
+    for idx, tpl in enumerate(beats):
+        raw_action = units[idx * len(units) // len(beats)]  # a one-line idea is shown from several sides, never back in time
         dialogue_text = ""
         m = _DIALOGUE_RE.match(raw_action)
         if m:
@@ -259,16 +263,20 @@ def plan_director_storyboard(
             emo_tag = f" ({emo})" if emo else ""
             raw_action = f"{speaker}{emo_tag} reacts and speaks in close-up"
             dialogue_text = f"{speaker}: {line}"
-        elif tpl["role"] == "DIALOGUE" and dialogue_lines:
+        elif not told and tpl["role"] == "DIALOGUE" and dialogue_lines:
             speaker, emo, line = dialogue_lines[idx % len(dialogue_lines)]
             dialogue_text = f"{speaker}: {line}"
 
+        if 1 < len(cast_list) <= 3 and not all(c.lower() in raw_action.lower() for c in cast_list):
+            # Each shot is made alone: "they" says who only when the names are in it, else one person is drawn twice.
+            raw_action = re.sub(r"\bthey\b", " and ".join(cast_list), raw_action, count=1, flags=re.I)
+
         camera = _infer_override(raw_action, _CAMERA_KEYWORDS, tpl["camera"])
-        lighting = _infer_override(raw_action, _LIGHTING_KEYWORDS, tpl["lighting"])
+        lighting = _infer_override(raw_action, _LIGHTING_KEYWORDS, beats[0]["lighting"])  # one light for the whole film
 
         beat = {
             "index": idx + 1,
-            "role": tpl["role"],
+            "role": "DIALOGUE" if dialogue_text else "ACTION" if told and tpl["role"] == "DIALOGUE" else tpl["role"],
             "title": tpl["title"],
             "action": raw_action,
             "dialogue": dialogue_text,
@@ -276,7 +284,7 @@ def plan_director_storyboard(
             "lens": tpl["lens"],
             "lighting": lighting,
             "mood": tpl["mood"],
-            "duration_sec": float(tpl["duration_sec"]),
+            "duration_sec": max(float(tpl["duration_sec"]), min(15.0, round(len(dialogue_text.split()) / 2.5 + 1, 1))),  # time to say the line
         }
         planned_beats.append(beat)
 
@@ -358,6 +366,7 @@ def compile_beat_cards(
                 "mood": mood,
                 "duration_sec": dur,
                 "compiled_prompt": res["compiled_prompt"],
+                "words": ". ".join([*prose_parts, camera[:1].upper() + camera[1:], f"Lighting: {lighting}"]) + ".",  # the same shot as text a person can edit
                 "family": res["family"],
             }
         )

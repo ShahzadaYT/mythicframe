@@ -47,6 +47,7 @@ class TestAssetSheets(unittest.TestCase):
         self.assertEqual(loc["kind"], "location")
         self.assertEqual(loc["cols"], 3)
         self.assertIn("location environment reference sheet", loc["prompt"])
+        self.assertNotIn("Reverse Angle", loc["prompt"])  # view names in the text get drawn as garbled labels
 
         scene = compile_asset_sheet(
             "scene",

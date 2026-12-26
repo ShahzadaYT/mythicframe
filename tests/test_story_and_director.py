@@ -111,6 +111,10 @@ class TestStoryAndDirector(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_they_becomes_the_names(self) -> None:
+        plan = plan_director_storyboard("Omar opens the door and they look at each other.", cast="Lena, Omar")
+        self.assertEqual(plan["beats"][0]["action"], "Omar opens the door and Lena and Omar look at each other.")
+
 
 if __name__ == "__main__":
     unittest.main()

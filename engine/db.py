@@ -61,6 +61,21 @@ class StudioDB:
         self.journal_mode = self._conn.execute("PRAGMA journal_mode;").fetchone()[0]
         self._init_schema()
         self._migrate_schema()
+        self._follow_moved_folder()
+
+    def _follow_moved_folder(self) -> None:
+        """Photos and clips are stored with their full path. When the data folder was moved, point them at the new place."""
+        here, before = str(self.db_path.resolve().parent), self.get_setting("data_folder")
+        if before and before != here and not Path(before).exists():
+            as_json = lambda p: json.dumps(p)[1:-1]  # noqa: E731
+            pairs = [(form(before + end), form(here + end)) for end in ("\\", "/") for form in (str, as_json, lambda p: p.replace("\\", "/"))]
+            with self._lock, self._conn:
+                for (table,) in self._conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").fetchall():
+                    for col in [r[1] for r in self._conn.execute(f'PRAGMA table_info("{table}")')]:
+                        for old, new in dict(pairs).items():
+                            self._conn.execute(f'UPDATE "{table}" SET "{col}" = replace("{col}", ?, ?) WHERE instr("{col}", ?)', (old, new, old))
+        if before != here:
+            self.set_setting("data_folder", here)
 
     def _migrate_schema(self) -> None:
         with self._lock, self._conn:
@@ -565,6 +580,21 @@ class StudioDB:
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM shots WHERE id = ?", (shot_id,))
         return cur.rowcount > 0
+
+    def last_jobs(self, project_id: str) -> dict[str, dict]:
+        """Shot id to the state and error of its newest job."""
+        with self._lock:
+            rows = self._conn.execute("SELECT id, shot_id, state, error, progress FROM jobs WHERE project_id = ? ORDER BY created_at ASC, rowid ASC", (project_id,)).fetchall()
+        return {r["shot_id"]: {"id": r["id"], "state": r["state"], "error": r["error"], "progress": r["progress"]} for r in rows}
+
+    def order_shots(self, project_id: str, shot_ids: list[str]) -> None:
+        """Put the shots of a film in this order. All of them, each once."""
+        with self._lock, self._conn:
+            have = {r["id"] for r in self._conn.execute("SELECT id FROM shots WHERE project_id = ?", (project_id,)).fetchall()}
+            if len(shot_ids) != len(have) or set(shot_ids) != have:
+                raise ValueError("The new order must name every shot of the film once")
+            for n, shot_id in enumerate(shot_ids):
+                self._conn.execute("UPDATE shots SET sort_order = ? WHERE id = ?", (n, shot_id))
 
     def reorder_shot(self, shot_id: str, direction: str) -> list[dict]:
         if direction not in ("up", "down"):

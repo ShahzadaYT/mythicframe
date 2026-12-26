@@ -545,7 +545,7 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
             },
         )
         self.assertEqual(p_code, 200)
-        self.assertEqual(len(plan["beats"]), 5)
+        self.assertEqual(len(plan["beats"]), 3)  # one shot for each thing that happens
         self.assertIn("Maya", plan["cast_list"])
         self.assertTrue(all(b.get("compiled_prompt") for b in plan["beats"]))
 

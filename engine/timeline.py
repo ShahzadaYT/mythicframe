@@ -229,6 +229,8 @@ def render_project_cut(
             f"[{out_a}]",
             "-c:v",
             "libx264",
+            "-crf",
+            "16",
             "-preset",
             "veryfast",
             "-pix_fmt",
@@ -323,6 +325,8 @@ def process_edit_room_clip(
             [
                 "-c:v",
                 "libx264",
+                "-crf",
+                "16",
                 "-preset",
                 "fast",
                 "-pix_fmt",
@@ -398,6 +402,8 @@ def process_edit_room_chain(
             [
                 "-c:v",
                 "libx264",
+                "-crf",
+                "16",
                 "-preset",
                 "fast",
                 "-pix_fmt",
@@ -430,7 +436,7 @@ def process_edit_room_chain(
     }
 
 
-def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> Path:
+def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int, edit=None) -> Path:
     """Detail-preserving upscale: uses optional Real-ESRGAN neural upscaler for images, else FFmpeg Lanczos + unsharp."""
     tw = max(2, (int(target_w) // 2) * 2)
     th = max(2, (int(target_h) // 2) * 2)
@@ -459,7 +465,7 @@ def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> P
 
     if neural_tmp is None and rtx_upscale.available():
         try:
-            return rtx_upscale.upscale(src, dst, tw, th)
+            return rtx_upscale.upscale(src, dst, tw, th, edit)
         except Exception:  # more than 4x, or the card is busy: the plain resize below always works
             pass
 
@@ -479,6 +485,8 @@ def hires_upscale_media(src: Path, dst: Path, target_w: int, target_h: int) -> P
             [
                 "-c:v",
                 "libx264",
+                "-crf",
+                "16",
                 "-preset",
                 "fast",
                 "-pix_fmt",

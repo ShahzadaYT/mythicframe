@@ -323,6 +323,15 @@ def _pack_fp8(weight: torch.Tensor) -> tuple[torch.Tensor, str, torch.Tensor]:
     return (weight / scale).to(torch.float8_e4m3fn).view(torch.uint8), "e4m3", scale
 
 
+def _in_rows(scales: torch.Tensor) -> torch.Tensor:
+    """NVFP4 block scales lie in the graphics card's own order: tiles of 128 rows by 4, whose four parts of 32 rows are interleaved."""
+    rows, cols = scales.shape
+    if rows % 128 or cols % 4:
+        raise UnsupportedModelFile("This file has NVFP4 layers in a size that cannot be decoded yet.")
+    tiles = scales.reshape(rows // 128, cols // 4, 32, 4, 4)
+    return tiles.permute(0, 3, 2, 1, 4).reshape(rows, cols)
+
+
 def _load_text_encoder(arch: str, path: str, dtype: torch.dtype, device: str) -> nn.Module:
     """Load the encoder one tensor at a time, re-packing linear weights to row-scaled FP8."""
     from accelerate import init_empty_weights
@@ -341,6 +350,18 @@ def _load_text_encoder(arch: str, path: str, dtype: torch.dtype, device: str) ->
             rope_parameters={"rope_type": "default", "rope_theta": 1000000.0},
         )
         cls, prefix, skip = tf.Qwen3Model, "model.", ("lm_head.",)
+    elif arch == "qwen-image":
+        if header.get("model.embed_tokens.weight", {}).get("shape") != [151936, 4096] or "model.visual.pos_embed.weight" not in header:
+            raise UnsupportedModelFile(f"Qwen-Image 2.1 needs the Qwen3-VL 8B text encoder; {Path(path).name} is a different model.")
+        config = tf.Qwen3VLConfig(
+            text_config=dict(
+                vocab_size=151936, hidden_size=4096, intermediate_size=12288, num_hidden_layers=36, num_attention_heads=32,
+                num_key_value_heads=8, head_dim=128, rms_norm_eps=1e-6, max_position_embeddings=262144,
+                rope_parameters={"rope_type": "default", "rope_theta": 5000000.0, "mrope_section": [24, 20, 20], "mrope_interleaved": True},
+            ),
+            vision_config=dict(out_hidden_size=4096),
+        )
+        cls, prefix, skip = tf.Qwen3VLModel, "model.", ("lm_head.",)
     else:
         embed = header.get("shared.weight", {}).get("shape")
         if embed != [256384, 4096]:
@@ -362,16 +383,18 @@ def _load_text_encoder(arch: str, path: str, dtype: torch.dtype, device: str) ->
             if key.endswith("scaled_fp8") or key.endswith((".scale_weight", ".scale_input")):
                 continue
             val, base, name = f.get_tensor(key), key.rpartition(".")[0], key.removeprefix(prefix)
+            if arch == "qwen-image" and not name.startswith("visual."):
+                name = f"language_model.{name}"
             if f"{base}.weight_scale_2" in header and key.endswith(".weight"):
                 # Shared checkpoints put the first element in the high nibble; Diffusers expects it in the low one.
-                val = dequantize_nvfp4(((val & 0x0F) << 4) | (val >> 4), f.get_tensor(f"{base}.weight_scale"), f.get_tensor(f"{base}.weight_scale_2"))
+                val = dequantize_nvfp4(((val & 0x0F) << 4) | (val >> 4), _in_rows(f.get_tensor(f"{base}.weight_scale").float()), f.get_tensor(f"{base}.weight_scale_2"))
             elif header[key]["dtype"] in _FP8:
                 scale_key = next((base + s for s in _SCALE_SUFFIXES if base + s in header), None)
                 scale = f.get_tensor(scale_key).float().reshape(-1, 1) if scale_key else 1.0
                 val = val.float() * scale
             is_linear = name.endswith(".weight") and isinstance(model.get_submodule(name.removesuffix(".weight")), nn.Linear)
             # T5 reads wo.weight.dtype in its forward pass, so that layer must stay a normal Linear.
-            if is_linear and not name.endswith(".wo.weight"):
+            if is_linear and not name.endswith(".wo.weight") and not name.startswith("visual."):
                 packed[name] = _pack_fp8(val)
             else:
                 plain[name] = val.to(dtype)
@@ -381,7 +404,7 @@ def _load_text_encoder(arch: str, path: str, dtype: torch.dtype, device: str) ->
 
 
 def _convert_wan22_vae(sd: dict) -> dict:
-    """Wan 2.2 nests its blocks (downsamples.B.downsamples.R); the shared middle/head keys follow Wan 2.1."""
+    """Wan 2.2 (and Qwen-Image 2.1, built the same way) nests its blocks (downsamples.B.downsamples.R); the shared middle/head keys follow Wan 2.1."""
     parts = {"residual.0": "norm1", "residual.2": "conv1", "residual.3": "norm2", "residual.6": "conv2", "shortcut": "conv_shortcut"}
     top = {
         "encoder.conv1": "encoder.conv_in", "decoder.conv1": "decoder.conv_in", "conv1": "quant_conv", "conv2": "post_quant_conv",
@@ -420,6 +443,10 @@ def _load_vae(arch: str, path: str, device: str) -> nn.Module:
         if sd.get("decoder.conv_in.weight", torch.empty(0, 0)).shape[1] != 16:
             raise UnsupportedModelFile(f"Z-Image needs the FLUX VAE (ae.safetensors); {Path(path).name} is a different VAE.")
         cls, config, sd = diffusers.AutoencoderKL, _FLUX_VAE, convert_ldm_vae_checkpoint(sd, _FLUX_VAE)
+    elif arch == "qwen-image":
+        if sd.get("decoder.conv1.weight", torch.empty(0, 0)).shape[1] != 64:
+            raise UnsupportedModelFile(f"Qwen-Image 2.1 needs its own VAE; {Path(path).name} is a different VAE.")
+        cls, config, sd = diffusers.AutoencoderKLQwenImage21, {}, {k: v.squeeze(2) if v.ndim == 5 else v for k, v in _convert_wan22_vae(sd).items()}  # one picture, no time
     else:
         if sd.get("decoder.conv1.weight", torch.empty(0, 0)).shape[1] != 48:
             raise UnsupportedModelFile(f"Wan 2.2 5B needs the Wan 2.2 VAE; {Path(path).name} is a different VAE.")

@@ -22,6 +22,9 @@ from engine.backends.weight_stream import WeightFile, cached_prompt
 
 LAYERS, WIDTH, HEADS, KV_HEADS, HEAD = 42, 4096, 32, 8, 128
 CELL = 32  # pixels per token side
+FACE_SIZE = 1440  # a close-up is drawn at about 2 MP: with fewer pixels this model burns the colours
+FACE_ONE = "Close-up photo of the person in the photo: exactly the same face, eyes, hair and age. Sharp focus, natural skin texture. No lettering."
+FACE_MORE = "Close-up photo of one of the people in these photos: exactly the same face, eyes, hair and age as in their own photo. Sharp focus, natural skin texture. No lettering."
 _LINEAR = {"q_proj": (WIDTH, WIDTH), "k_proj": (WIDTH, 1024), "v_proj": (WIDTH, 1024), "o_proj": (WIDTH, WIDTH),
            "gate_proj": (WIDTH, 12288), "up_proj": (WIDTH, 12288), "down_proj": (12288, WIDTH)}
 _NORM = {"q_norm": 64, "q_norm_hw": 64, "k_norm": 64, "k_norm_hw": 64, "input_layernorm": WIDTH, "post_attention_layernorm": WIDTH}
@@ -293,12 +296,48 @@ class Painter:
         self.model._mf_file.close()
 
 
+def pick_faces(boxes: list[list[float]], people: int, largest: float) -> list[torch.Tensor]:
+    """Which faces to draw again: at most one per saved person, not the small ones far behind them, and only when they are small."""
+    tall = [(b[3] - b[1], b) for b in boxes]
+    top = max((t for t, _ in tall), default=0.0)
+    main = sorted((x for x in tall if x[0] > 0.5 * top), key=lambda x: -x[0])[:people]
+    return [torch.tensor([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2, t]) for t, b in main if t < largest]
+
+
+def redraw_faces(image: torch.Tensor, painter: Painter, part: dict, *, finder: str, people: int, steps: int, seed: int, strength: float = 0.5, largest: float = 260) -> tuple[torch.Tensor, int]:
+    """Draw small faces of a finished photo (3, H, W, 0..1, on the card) again in close-up, looking at the saved portraits.
+
+    Every 32x32 pixels are one token, so a small face loses its likeness. part is the prompt with the portraits in it.
+    """
+    from engine.backends import face_fix
+
+    model = face_fix.load_finder(finder)
+    windows = pick_faces(face_fix.find_faces(model, image), people, largest)
+    del model
+    if not windows:
+        return image, 0
+    part = {k: v.cuda() for k, v in part.items()}
+    noise = min(16.0, math.sqrt(FACE_SIZE**2 / CELL**2 / 64))
+    at = [1 - strength, *(t for t in timesteps(steps) if t > 1 - strength + 0.02)]
+    for n, window in enumerate(windows):
+        close = face_fix.cut(image, window, FACE_SIZE)
+        grain = torch.randn((1, 3, FACE_SIZE, FACE_SIZE), device="cuda", generator=torch.Generator("cuda").manual_seed(seed + n))
+        x = at[0] * (close[None] * 2 - 1) + (1 - at[0]) * noise * grain
+        for t, after in zip(at, at[1:]):
+            x = x + (after - t) * (painter(x, t, noise, part) - x) / max(1 - t, 0.02)
+        image = face_fix.paste(image, (x[0] * 0.5 + 0.5).clamp(0, 1), window)
+    return image, len(windows)
+
+
 @torch.no_grad()
 def generate(
     *, model_path: str, loras: list[str], tokenizer, prompt: str, width: int, height: int, steps: int, seed: int,
     guidance: float = 1.0, free_mib: int, progress_cb=None, cache_dir: Path | None = None, photos: list | None = None,
+    face_finder: str | None = None,
 ) -> dict:
-    """photos: RGB PIL pictures to edit; the prompt then says what to change. Returns {"image": (3, H, W) floats in 0..1 on the CPU, "resident_blocks": int}."""
+    """photos: RGB PIL pictures to edit; the prompt then says what to change. face_finder: a face_yolov8*.pt file; the photos are then
+    portraits of saved people, and their small faces are drawn again in close-up.
+    Returns {"image": (3, H, W) floats in 0..1 on the CPU, "resident_blocks": int, "faces": int}."""
     tick = progress_cb or (lambda _p: None)
     width, height = (max(256, round(v / CELL) * CELL) for v in (width, height))
     photos = [p.resize(size_like(p.size, min(2048**2, 4096**2 // len(photos))), 1) for p in photos or []]  # 1 = Lanczos
@@ -315,6 +354,10 @@ def generate(
                 {k: v.cuda() for k, v in cached_prompt(None if photos else cache_dir, ["sensenova", *WeightFile.identity(model_path), text], lambda text=text: read_prompt(model_path, tokenizer, text, photos)).items()}  # with a photo it is 700 MB
                 for text in texts
             ]
+            close_up = None
+            if face_finder and photos:  # read now: next to the painter there is no room for it
+                text = prompt_text(edit_text(FACE_ONE if len(photos) == 1 else FACE_MORE, len(photos)))
+                close_up = {k: v.cpu() for k, v in read_prompt(model_path, tokenizer, text, photos).items()}
             tick(0.25)
             painter = Painter(model_path, loras, free_mib, width * height // CELL**2 + read[0]["k"].shape[1])
             tick(0.35)
@@ -326,7 +369,15 @@ def generate(
                 aim = seen[0] if len(seen) == 1 else seen[1] + guidance * (seen[0] - seen[1])
                 image = image + (at[i + 1] - at[i]) * (aim - image) / max(1 - at[i], 0.02)
                 tick(0.35 + 0.55 * (i + 1) / steps)
-            return {"image": (image[0] * 0.5 + 0.5).clamp(0, 1).cpu(), "resident_blocks": painter.resident}
+            image, faces = (image[0] * 0.5 + 0.5).clamp(0, 1), 0
+            if close_up:
+                read.clear()
+                seen = aim = part = None
+                try:
+                    image, faces = redraw_faces(image, painter, close_up, finder=face_finder, people=len(photos), steps=8, seed=seed)
+                except torch.cuda.OutOfMemoryError:
+                    pass  # the photo is fine without it
+            return {"image": image.cpu(), "resident_blocks": painter.resident, "faces": faces}
     finally:
         if painter is not None:
             painter.close()

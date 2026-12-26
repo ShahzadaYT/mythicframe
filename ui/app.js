@@ -24,7 +24,7 @@ const fmtTime = (ms) => {
   return s < 1 ? "under 1 s" : s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 };
 
-const MODEL_NAMES = [[/ltx-?_?2\.5/, "LTX 2.5"], [/minimax_?h3/, "MiniMax H3"], [/wan2?[._]2/, "Wan 2.2"], [/z-?_?image/, "Z-Image"], [/flux/, "FLUX"], [/sensenova/, "SenseNova"], [/dreamshaper/, "DreamShaper"], [/realvis/, "RealVis"]];
+const MODEL_NAMES = [[/ltx-?_?2\.5/, "LTX 2.5"], [/minimax_?h3/, "MiniMax H3"], [/wan2?[._]2/, "Wan 2.2"], [/z-?_?image/, "Z-Image"], [/flux/, "FLUX"], [/sensenova/, "SenseNova"], [/qwen-?_?image/, "Qwen-Image"], [/dreamshaper/, "DreamShaper"], [/realvis/, "RealVis"]];
 
 // What made a take. ffmpeg_local renders a colour-bar test pattern, never AI output: say so wherever a take is shown.
 const friendlyModel = (file) => MODEL_NAMES.find(([re]) => re.test(file.toLowerCase()))?.[1] || file.replace(/\.(safetensors|gguf)$/, "");
@@ -47,10 +47,17 @@ function showToast(msg, kind = "info") {
 window.addEventListener("unhandledrejection", (e) => showToast(String(e.reason?.message || e.reason).slice(0, 200), "error"));
 
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
-    ...opts,
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      headers: { "Content-Type": "application/json" },
+      ...opts,
+    });
+  } catch {
+    document.getElementById("backend-label").textContent = "Engine stopped";
+    document.getElementById("backend-dot").classList.add("off");
+    throw new Error("The MythicFrame engine is not running. Start MythicFrame again; your work is saved.");
+  }
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
@@ -68,7 +75,8 @@ let showAllProjects = false;
 function switchView(viewName) {
   if (viewName === "drop") refreshPipeline().catch(() => {});
   if (viewName === "home") refreshHome().catch(console.error);
-  if (["quick", "photo", "assets"].includes(viewName)) refreshCharacters().catch(console.error);
+  if (["quick", "photo", "assets", "creator", "director"].includes(viewName)) refreshCharacters().catch(console.error);
+  document.getElementById(viewName === "drama" ? "drama-film" : "film-home").append(document.querySelector(".film-card")); // one timeline, on both pages
   document.querySelectorAll(".view").forEach((v) => {
     v.querySelectorAll("video").forEach((vid) => {
       try {
@@ -83,7 +91,9 @@ function switchView(viewName) {
   if (ws) ws.scrollTop = 0;
   document.querySelectorAll(".nav-btn").forEach((b) => {
     const isFilmBtn = b.dataset.group === "film";
-    b.classList.toggle("active", b.dataset.view === viewName || (isFilmBtn && FILM_VIEWS.has(viewName)));
+    const on = b.dataset.view === viewName || (isFilmBtn && FILM_VIEWS.has(viewName));
+    b.classList.toggle("active", on);
+    if (on && innerWidth <= 640) requestAnimationFrame(() => b.scrollIntoView({ block: "nearest", inline: "center" }));
   });
   document.querySelector(".rail-projects").classList.toggle("hidden", !FILM_VIEWS.has(viewName)); // they are films
   const stepper = document.getElementById("film-stepper-bar");
@@ -257,11 +267,13 @@ function drawQuality(kind) {
   let note = "Your own settings from Advanced. Pick a button to go back to tested ones.";
   if (active) {
     const [one, five] = active.seconds;
-    let seconds = five ? one + ((five - one) / 4) * (Number(document.getElementById("quick-duration").value) - 1) : one;
+    let seconds = five ? one + ((five - one) / 4) * (Math.min(5, Number(document.getElementById("quick-duration").value)) - 1) : one; // longer clips are drawn smaller, so they take about as long as 5 s
     const photo = kind === "video" && qualityChoices.photo.find((q) => q.id === photoFirst());
     if (photo) seconds += photo.seconds[0] + 30; // the card also has to swap the photo model for the video one
     note = `${active.note}. About ${seconds < 90 ? `${Math.ceil(seconds / 5) * 5} seconds` : `${Math.round(seconds / 30) / 2} minutes`} on an RTX 4080.`;
   }
+  const quick = kind === "photo" && active && chosenPeople.photo.size && list.find((q) => q.id === "fast");
+  if (quick) note = `Photos with a person always use the quick setting: it keeps the face best. About ${quick.seconds[0] + 3} seconds on an RTX 4080.`;
   document.getElementById(`${kind}-quality-note`).textContent = note;
 }
 
@@ -342,16 +354,16 @@ function setVideoMode(mode) {
   document.querySelectorAll("#video-mode-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
   document.getElementById("video-mode").value = mode;
   document.getElementById("start-frame-group").classList.toggle("hidden", mode !== "i2v");
-  for (const id of ["reference-group", "photo-first-row"]) document.getElementById(id).classList.toggle("hidden", mode !== "t2v");
-  document.getElementById("quick-people").parentElement.classList.toggle("hidden", mode !== "t2v");
-  drawQuality("video");
-  const swapPanel = document.getElementById("swap-controls-panel");
-  const stdPanel = document.getElementById("standard-video-controls");
-  if (swapPanel) swapPanel.classList.toggle("hidden", mode !== "swap");
-  if (stdPanel) stdPanel.classList.toggle("hidden", mode === "swap");
-  if (mode === "swap") {
-    refreshSwapSheetChoices().catch(() => {});
-  }
+  document.getElementById("reference-group").classList.toggle("hidden", mode !== "t2v");
+  document.getElementById("photo-first-row").classList.toggle("hidden", mode !== "t2v" || chosenPeople.quick.size > 0);
+  document.getElementById("quick-people").parentElement.classList.toggle("hidden", mode === "i2v");
+  const swap = mode === "swap";
+  document.getElementById("quick-people-label").textContent = swap ? "Who comes in" : "Who is in it";
+  document.getElementById("swap-controls-panel").classList.toggle("hidden", !swap);
+  document.getElementById("standard-video-controls").classList.toggle("swapping", swap);
+  if (swap && Number(document.getElementById("quick-duration").value) > 5) document.querySelector('#duration-pills [data-duration="5"]').click();
+  if (swap) [...chosenPeople.quick].slice(1).forEach((id) => chosenPeople.quick.delete(id));
+  drawPeoplePicker("quick");
 }
 
 // Start and end photo of a clip: your own file, or one sent over from Photo Studio.
@@ -581,7 +593,7 @@ document.addEventListener("keydown", (e) => {
     document.getElementById("shortcuts-modal").classList.toggle("hidden");
     return;
   }
-  const views = ["home", "quick", "photo", "drama", "bible", "creator", "assets", "editing", "drop"];
+  const views = ["home", "director", "quick", "photo", "drama", "bible", "creator", "assets", "editing"];
   const idx = Number(e.key) - 1;
   if (idx >= 0 && idx < views.length && e.key.length === 1) {
     switchView(views[idx]);
@@ -799,6 +811,7 @@ async function refreshModels() {
   syncModelDropdown("photo-model", "photo", choices);
   syncModelDropdown("asset-model", "photo", choices);
   syncModelDropdown("dir-model-select", "video", choices);
+  drawCreatorModels();
   // Start on the button used last time, or the normal one. A panel that was already changed by hand is left alone.
   if (first) {
     for (const [kind, usual] of [["video", "good"], ["photo", "fast"]]) {
@@ -808,6 +821,7 @@ async function refreshModels() {
     }
   }
   if (typeof refreshPipeline === "function") refreshPipeline().catch(() => {});
+  if (first) drawDirector(); // it needs the quality buttons
   renderUsableModels();
   const el = document.getElementById("models-list");
   document.getElementById("models-count").textContent = models.length ? `${models.length} files` : "";
@@ -830,7 +844,7 @@ async function refreshModels() {
   filterModels();
 }
 
-const FAMILY_LABELS = { "minimax-h3": "MiniMax H3", ltx: "LTX", wan: "Wan", "z-image": "Z-Image", sensenova: "SenseNova", sdxl: "SDXL", flux: "FLUX", hunyuan: "Hunyuan" };
+const FAMILY_LABELS = { "minimax-h3": "MiniMax H3", ltx: "LTX", wan: "Wan", "z-image": "Z-Image", sensenova: "SenseNova", "qwen-image": "Qwen-Image (non-commercial use only)", sdxl: "SDXL", flux: "FLUX", hunyuan: "Hunyuan" };
 
 function renderUsableModels() {
   const row = (name, meta) => {
@@ -879,8 +893,11 @@ function renderUsableModels() {
     list.classList.add("muted", "tiny");
   } else list.classList.remove("muted", "tiny");
   document.getElementById("blocked-details").classList.toggle("hidden", !blocked.length);
-  document.getElementById("blocked-summary").textContent = `${blocked.length} found but not usable yet, and why`;
-  document.getElementById("blocked-list").replaceChildren(...blocked.map((c) => row(c.name, c.blocker)));
+  const models = blocked.filter((c) => !c.helper);
+  const helpers = blocked.filter((c) => c.helper);
+  document.getElementById("blocked-summary").textContent = `${models.length} model${models.length === 1 ? "" : "s"} MythicFrame cannot run yet, and ${helpers.length} helper file${helpers.length === 1 ? "" : "s"}`;
+  document.getElementById("blocked-list").replaceChildren(...models.map((c) => row(c.name, c.blocker)));
+  document.getElementById("helper-list").textContent = helpers.length ? `Helper files. They never make pictures by themselves, so nothing is wrong with them: ${helpers.map((c) => c.name).join(", ")}` : "";
 }
 
 async function busyButton(id, label, work) {
@@ -1384,7 +1401,8 @@ async function selectProject(id) {
   activeProjectId = id;
   document.querySelectorAll(".proj-btn").forEach((b) => b.classList.toggle("active", b.dataset.id === id));
   const proj = await api(`/api/projects/${id}`);
-  document.getElementById("render-cut-btn").disabled = !proj.takes.some((t) => t.status === "approved");
+  if (activeProjectId !== id) return; // another project was opened meanwhile
+  document.getElementById("render-cut-btn").disabled = !proj.shots.length || proj.shots.some((s) => !s.take_id);
   renderFilmstrip(proj.takes);
 
   shotTitles.clear();
@@ -1449,111 +1467,7 @@ async function selectProject(id) {
     }
   }
 
-  // Shots
-  const shotsEl = document.getElementById("shots-list");
-  shotsEl.innerHTML = "";
-  if (!proj.shots.length) {
-    shotsEl.innerHTML = `<div class="muted tiny">No shots yet. Apply a template or add one above.</div>`;
-  } else {
-    proj.shots.forEach((s, i) => {
-      const row = document.createElement("div");
-      row.className = "item-row";
-      const shotTake = proj.takes.find((x) => x.shot_id === s.id);
-      const shotPic = s.photo_url || shotTake?.poster_url || ((shotTake?.media_url || "").endsWith(".png") ? shotTake.media_url : "");
-      row.innerHTML = `<div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">${shotPic ? `<button type="button" class="shot-pic" aria-label="See shot ${i + 1} large"><img src="${shotPic}" alt="" loading="lazy" /></button>` : ""}<span class="shot-index">${String(
-        i + 1
-      ).padStart(2, "0")}</span><div style="min-width:0"><strong>${esc(s.title)}</strong> <span class="muted">(${s.task === "t2i" || !Number(s.duration_sec) ? "still" : `${s.duration_sec}s`} · ${s.width}×${s.height})</span><div class="muted tiny" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(plainPrompt(s.prompt))}</div></div></div>`;
-      row.querySelector(".shot-pic")?.addEventListener("click", () => openLightbox(shotPic));
-      const acts = document.createElement("div");
-      acts.className = "item-actions";
-      const editBtn = document.createElement("button");
-      editBtn.className = "btn-icon";
-      editBtn.innerHTML = ICO.edit;
-      editBtn.title = "Edit shot";
-      editBtn.onclick = () => {
-        const existing = row.querySelector(".shot-edit-row");
-        if (existing) {
-          existing.remove();
-          return;
-        }
-        const form = document.createElement("div");
-        form.className = "shot-edit-row";
-        form.innerHTML = `<input class="ed-title" type="text" value="${esc(s.title)}" /><input class="ed-prompt" type="text" value="${esc(s.prompt)}" /><input class="ed-dur" type="number" step="0.5" min="0.5" max="15" value="${s.duration_sec}" />`;
-        const edActs = document.createElement("div");
-        edActs.className = "item-actions";
-        const saveBtn = document.createElement("button");
-        saveBtn.className = "btn-primary btn-sm";
-        saveBtn.textContent = "Save";
-        saveBtn.onclick = async () => {
-          await api(`/api/shots/${s.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({
-              title: form.querySelector(".ed-title").value.trim(),
-              prompt: form.querySelector(".ed-prompt").value.trim(),
-              duration_sec: Number(form.querySelector(".ed-dur").value || s.duration_sec),
-            }),
-          });
-          showToast("Shot updated", "ok");
-          await selectProject(id);
-        };
-        const cancelBtn = document.createElement("button");
-        cancelBtn.className = "btn-secondary btn-sm";
-        cancelBtn.textContent = "Cancel";
-        cancelBtn.onclick = () => form.remove();
-        edActs.append(saveBtn, cancelBtn);
-        form.appendChild(edActs);
-        row.appendChild(form);
-      };
-      const up = document.createElement("button");
-      up.className = "btn-icon";
-      up.innerHTML = ICO.up;
-      up.title = "Move up";
-      up.onclick = async () => {
-        await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "up" }) });
-        await selectProject(id);
-      };
-      const dn = document.createElement("button");
-      dn.className = "btn-icon";
-      dn.innerHTML = ICO.down;
-      dn.title = "Move down";
-      dn.onclick = async () => {
-        await api(`/api/shots/${s.id}/move`, { method: "POST", body: JSON.stringify({ direction: "down" }) });
-        await selectProject(id);
-      };
-      const gen = document.createElement("button");
-      gen.className = "btn-secondary btn-sm";
-      gen.innerHTML = `${ICO.play} ${shotTake ? "New clip" : s.task === "t2i" ? "Make photo" : "Make clip"}`;
-      gen.onclick = async () => {
-        await api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: s.id }) });
-        showToast(`Queued ${s.title}`, "info");
-        await refreshJobs();
-      };
-      const photo = document.createElement("button");
-      photo.className = "btn-secondary btn-sm";
-      photo.textContent = s.photo_url ? "New photo" : "Make photo";
-      photo.classList.toggle("hidden", s.task === "t2i");
-      photo.onclick = async () => {
-        try {
-          await api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: s.id, backend: "scene-photo", fresh: Boolean(s.photo_url) }) });
-          await refreshJobs();
-        } catch (err) {
-          showToast(err.message, "error");
-        }
-      };
-      const del = document.createElement("button");
-      del.className = "btn-icon danger";
-      del.innerHTML = ICO.trash;
-      del.title = "Delete shot";
-      del.onclick = async () => {
-        await api(`/api/shots/${s.id}`, { method: "DELETE" });
-        await selectProject(id);
-        await refreshProjects();
-      };
-      acts.append(editBtn, up, dn, photo, gen, del);
-      row.appendChild(acts);
-      shotsEl.appendChild(row);
-    });
-  }
+  drawFilm(proj);
 
   // Takes & QC
   const takesEl = document.getElementById("takes-list");
@@ -1659,19 +1573,16 @@ async function selectProject(id) {
 
   // Visual Timeline Track
   const tl = document.getElementById("timeline-track");
-  const approved = proj.takes.filter((t) => t.status === "approved");
-  if (!approved.length) {
-    tl.innerHTML = `<div class="muted tiny" style="align-self:center">Approve clips in step 3 first.</div>`;
-  } else {
-    tl.innerHTML = approved
-      .map(
-        (t, idx) =>
-          `<div class="tl-clip" style="flex:${Math.max(1, Number(t.duration_sec || 2))}"><span class="tl-clip-title">Clip ${
-            idx + 1
-          }</span><span class="tl-clip-dur">${Number(t.duration_sec || 2).toFixed(1)}s</span></div>`
-      )
-      .join("");
-  }
+  const inFilm = proj.shots.map((x) => proj.takes.find((t) => t.id === x.take_id));
+  tl.replaceChildren(
+    ...proj.shots.map((x, i) => {
+      const t = inFilm[i];
+      const clip = el("div", { className: `tl-clip${t ? "" : " empty"}` }, el("span", { className: "tl-clip-title", textContent: `${i + 1}. ${x.title}` }), el("span", { className: "tl-clip-dur", textContent: t ? `${Number(t.duration_sec || 0).toFixed(1)}s` : "No clip yet" }));
+      clip.style.flex = Math.max(1, Number(t?.duration_sec || x.duration_sec || 2));
+      return clip;
+    })
+  );
+  if (!inFilm.length) tl.innerHTML = `<div class="muted tiny" style="align-self:center">No shots yet. Make them in step 2.</div>`;
 
   // Cuts history
   const cutsEl = document.getElementById("cuts-list");
@@ -1704,7 +1615,6 @@ async function reviewTake(takeId, status, note = "") {
       badge.textContent = status;
     }
   }
-  document.getElementById("render-cut-btn").disabled = !document.querySelector(".take-status.status-approved");
   showToast(`Take marked ${status}`, status === "approved" ? "ok" : "info");
   await refreshProjects();
 }
@@ -1719,6 +1629,12 @@ const customDims = (prefix) =>
 function videoPayload() {
   const val = (id) => document.getElementById(id).value;
   const task = val("video-mode") || "t2v";
+  if (task === "swap") {
+    if (!swapClip) throw new Error("Choose your video first");
+    if (!val("swap-who").trim()) throw new Error("Say who gets replaced");
+    if (!chosenPeople.quick.size) throw new Error("Pick the person who comes in");
+    return { task: "t2v", prompt: val("swap-who").trim(), source_video: swapClip.url, source_start: Number(val("swap-start")) || 0, duration_sec: Number(val("quick-duration")), characters: [...chosenPeople.quick] };
+  }
   const prompt = val("quick-prompt-input").trim();
   if (!prompt) throw new Error("Enter a prompt first");
   if (task === "i2v" && !selectedStartFrame && !selectedEndFrame) throw new Error("Choose a start photo first");
@@ -1748,7 +1664,7 @@ function photoPayload() {
   };
 }
 
-async function createFrom(button, payload, prefix, overlayId, emptyId, onDone) {
+async function createFrom(button, payload, prefix, overlayId, emptyId, onDone, count = 1) {
   let body;
   try {
     body = payload();
@@ -1760,11 +1676,19 @@ async function createFrom(button, payload, prefix, overlayId, emptyId, onDone) {
   button.disabled = true; // a double click must not queue two renders
   document.getElementById(`${prefix}-status`).textContent = "Starting…";
   try {
-    const res = await api("/api/quick-create", { method: "POST", body: JSON.stringify(body) });
+    const res = await api(count > 1 ? "/api/quick-create/batch" : "/api/quick-create", { method: "POST", body: JSON.stringify(count > 1 ? { ...body, count } : body) });
+    const jobs = res.jobs || [res.job];
     overlay.classList.remove("hidden");
     document.getElementById(emptyId).classList.add("hidden");
     activeProjectId = res.project_id;
-    watchJob(res.job.id, res.project_id, prefix, onDone);
+    const follow = (i) => watchJob(jobs[i].id, res.project_id, prefix, (take) => {
+      onDone(take);
+      if (!jobs[i + 1]) return;
+      overlay.classList.remove("hidden");
+      follow(i + 1);
+    });
+    follow(0);
+    if (count > 1) showToast(`Making ${count} versions, one after the other`, "ok");
     await refreshProjects();
     await refreshJobs();
   } catch (err) {
@@ -1774,18 +1698,22 @@ async function createFrom(button, payload, prefix, overlayId, emptyId, onDone) {
   }
 }
 
-document.getElementById("quick-create-btn").onclick = (e) =>
+const makeVideo = (count) => (e) =>
   createFrom(e.currentTarget, videoPayload, "quick", "stage-rendering", "stage-empty", (take) => {
     if (take?.media_url) showVideoOnStage(take);
     showToast("Video ready", "ok");
-  });
+  }, count);
+document.getElementById("quick-create-btn").onclick = makeVideo(1);
+document.getElementById("video-batch-btn").onclick = makeVideo(4);
 
 // Photo Studio Generate
-document.getElementById("photo-create-btn").onclick = (e) =>
+const makePhoto = (count) => (e) =>
   createFrom(e.currentTarget, photoPayload, "photo", "photo-rendering", "photo-empty", (take) => {
     if (take?.media_url) showPhotoOnStage(take, take.provenance?.prompt || document.getElementById("photo-prompt-input").value.trim());
     showToast("Photo ready", "ok");
-  });
+  }, count);
+document.getElementById("photo-create-btn").onclick = makePhoto(1);
+document.getElementById("photo-batch-btn").onclick = makePhoto(4);
 
 // Workflow compiler
 document.getElementById("sample-workflow-btn").onclick = async () => {
@@ -1981,49 +1909,234 @@ document.getElementById("add-bible-btn").onclick = async () => {
   await selectProject(activeProjectId);
 };
 
-document.getElementById("preview-prompt-btn").onclick = async () => {
-  if (!activeProjectId) {
-    showToast("Create or select a project first", "error");
-    return;
+// --- Film timeline: the shots in order, one look for all, and the ticked ones made again ---
+let film = null;
+let filmOpen = null; // the shot shown under the strip
+const filmTicked = new Set();
+const filmDrag = { id: null };
+
+async function filmSave(work, said = "") {
+  const pid = activeProjectId;
+  try {
+    await work(pid);
+    document.getElementById("film-said").textContent = said;
+  } catch (err) {
+    showToast(err.message, "error");
   }
-  const prompt = document.getElementById("shot-prompt-input").value.trim();
-  if (!prompt) {
-    showToast("Enter a shot prompt to preview", "error");
-    return;
-  }
-  const res = await api(`/api/projects/${activeProjectId}/preview-prompt`, {
-    method: "POST",
-    body: JSON.stringify({ prompt }),
-  });
-  showBox(
-    "prompt-preview-box",
-    `Compiled Prompt (#${res.prompt_hash}):\n${res.prompt}\n\nBible entries: ${
-      (res.entries_used || []).join(", ") || "none"
-    }`
-  );
+  if (activeProjectId === pid) await selectProject(pid);
+  if (onDramaPage()) await drawDramaBoard();
+}
+
+const onDramaPage = () => !document.getElementById("view-drama").classList.contains("hidden");
+
+function filmMove(id, to) {
+  const ids = film.shots.map((s) => s.id);
+  const from = ids.indexOf(id);
+  if (to < 0 || to >= ids.length || to === from) return;
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  return filmSave((pid) => api(`/api/projects/${pid}/order`, { method: "POST", body: JSON.stringify({ shot_ids: ids }) }), `Moved to place ${to + 1} of ${ids.length}`);
+}
+
+const filmState = (s) => {
+  const job = s.job;
+  if (job?.state === "running") return ["Making", "queued"];
+  if (job?.state === "queued") return ["Waiting", "queued"];
+  if (job?.state === "failed") return ["Failed", "failed"];
+  if (!s.take_id) return ["No clip", ""];
+  return s.changed ? ["Changed", "queued"] : ["Ready", "done"];
 };
 
-document.getElementById("add-shot-btn").onclick = async () => {
+function filmButtons() {
+  for (const id of [...filmTicked]) if (!film.shots.some((s) => s.id === id)) filmTicked.delete(id);
+  const changed = film.shots.filter((s) => s.changed && s.take_id);
+  const all = film.shots.length > 0 && filmTicked.size === film.shots.length;
+  const get = (id) => document.getElementById(id);
+  get("film-tick-btn").textContent = all ? "Untick all" : "Tick all";
+  get("film-tick-btn").disabled = !film.shots.length;
+  get("film-changed-btn").textContent = `Tick changed (${changed.length})`;
+  get("film-changed-btn").classList.toggle("hidden", !changed.length);
+  get("film-remake-btn").textContent = filmTicked.size ? `Make ${filmTicked.size} ticked` : "Make ticked again";
+  get("film-remake-btn").disabled = !filmTicked.size;
+  const missing = film.shots.filter((s) => !s.take_id).length;
+  get("generate-all-btn").disabled = !missing;
+  get("film-total").textContent = film.shots.length
+    ? `${film.shots.length} ${film.shots.length === 1 ? "shot" : "shots"}, ${Math.round(film.shots.reduce((n, s) => n + Number(s.duration_sec || 0), 0))} seconds${missing ? `, ${missing} without a clip` : ""}`
+    : "";
+}
+
+function drawFilm(proj) {
+  film = proj;
+  const style = document.getElementById("film-style");
+  if (document.activeElement !== style) {
+    style.value = (proj.bible || []).filter((e) => e.kind === "style").map((e) => (e.name && e.name !== "Look" ? `${e.name}: ${e.description}` : e.description)).join(", ");
+    style.dataset.saved = style.value;
+  }
+  const strip = document.getElementById("film-strip");
+  strip.classList.toggle("tall", film.shots[0]?.height > film.shots[0]?.width);
+  const hadFocus = strip.contains(document.activeElement) ? document.activeElement.closest("li")?.dataset.id : null;
+  const scroll = strip.scrollLeft;
+  strip.replaceChildren();
+  if (!proj.shots.length) strip.append(el("li", { className: "film-empty muted", textContent: "No shots yet. Write the story in step 1, or add a shot here." }));
+  if (!proj.shots.some((s) => s.id === filmOpen)) filmOpen = proj.shots[0]?.id || null;
+  proj.shots.forEach((s, i) => {
+    const take = proj.takes.find((t) => t.id === s.take_id);
+    const picture = take?.poster_url || ((take?.media_url || "").endsWith(".png") ? take.media_url : "") || s.photo_url;
+    const [word, tone] = filmState(s);
+    const li = el("li", { className: `film-clip${s.id === filmOpen ? " open" : ""}${s.continues && i ? " joined" : ""}`, draggable: true });
+    li.dataset.id = s.id;
+    li.style.flexGrow = Math.max(1, Number(s.duration_sec || 1));
+    const tick = el("input", { type: "checkbox", checked: filmTicked.has(s.id) });
+    tick.setAttribute("aria-label", `Tick shot ${i + 1}`);
+    tick.onchange = () => {
+      filmTicked[tick.checked ? "add" : "delete"](s.id);
+      filmButtons();
+    };
+    const open = el("button", { type: "button", className: "film-clip-btn" },
+      picture ? el("img", { src: picture, alt: "", loading: "lazy", draggable: false }) : el("span", { className: "film-blank", textContent: "No picture yet" }),
+      el("span", { className: "film-clip-name", textContent: `${i + 1}. ${s.title}` }),
+      el("span", { className: "row-between" }, el("span", { className: "tiny muted", textContent: s.task === "t2i" ? "photo" : `${Number(s.duration_sec)} s` }), el("span", { className: `badge-status ${tone ? `status-${tone}` : ""}`, textContent: word })));
+    open.setAttribute("aria-pressed", String(s.id === filmOpen));
+    open.title = "Alt and an arrow key moves this shot";
+    open.onclick = () => {
+      filmOpen = s.id;
+      strip.querySelectorAll(".film-clip").forEach((x) => {
+        x.classList.toggle("open", x === li);
+        x.querySelector("button").setAttribute("aria-pressed", String(x === li));
+      });
+      drawFilmShot(true);
+    };
+    open.onkeydown = (e) => {
+      if (!e.altKey || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+      e.preventDefault(); // Alt+Left is "back" in a browser
+      filmMove(s.id, i + (e.key === "ArrowLeft" ? -1 : 1));
+    };
+    li.ondragstart = (e) => {
+      filmDrag.id = s.id;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", s.title);
+      li.classList.add("dragging");
+    };
+    li.ondragend = () => {
+      filmDrag.id = null;
+      strip.querySelectorAll(".dragging, .drop-here").forEach((x) => x.classList.remove("dragging", "drop-here"));
+    };
+    li.ondragover = (e) => {
+      if (!filmDrag.id || filmDrag.id === s.id) return;
+      e.preventDefault();
+      li.classList.add("drop-here");
+    };
+    li.ondragleave = () => li.classList.remove("drop-here");
+    li.ondrop = (e) => {
+      if (!filmDrag.id) return;
+      e.preventDefault();
+      filmMove(filmDrag.id, i);
+    };
+    li.append(el("label", { className: "film-tick" }, tick), open);
+    strip.append(li);
+  });
+  strip.scrollLeft = scroll;
+  if (hadFocus) strip.querySelector(`li[data-id="${hadFocus}"] .film-clip-btn`)?.focus({ preventScroll: true });
+  filmButtons();
+  drawFilmShot(false);
+}
+
+function drawFilmShot(always) {
+  const box = document.getElementById("film-shot");
+  const i = film.shots.findIndex((s) => s.id === filmOpen);
+  box.classList.toggle("hidden", i < 0);
+  if (i < 0) return;
+  if (!always && box.dataset.id === filmOpen && box.contains(document.activeElement) && document.activeElement.matches("textarea, input:not([type=checkbox])")) return; // never take away words being typed
+  const s = film.shots[i];
+  const take = film.takes.find((t) => t.id === s.take_id);
+  const id = s.id;
+  const last = film.shots.length - 1;
+  const save = (fields) => filmSave(() => api(`/api/shots/${id}`, { method: "PATCH", body: JSON.stringify(fields) }), "Saved");
+  const button = (text, cls, onclick, disabled = false) => el("button", { type: "button", className: `${cls} btn-sm`, textContent: text, onclick, disabled });
+  const old = box.querySelector("video");
+  let view;
+  if (take && !(take.media_url || "").endsWith(".png")) {
+    view = old && box.dataset.id === id && old.getAttribute("src") === take.media_url ? old : el("video", { controls: true, preload: "metadata", poster: take.poster_url || "", src: take.media_url }); // the same clip keeps playing
+  } else if (take?.media_url || s.photo_url) view = el("img", { src: take?.media_url || s.photo_url, alt: `Shot ${i + 1}` });
+  else view = el("div", { className: "film-blank", textContent: "This shot has no clip yet" });
+
+  const title = el("input", { type: "text", id: "film-title", value: s.title, maxLength: 80 });
+  title.onchange = () => title.value.trim() && save({ title: title.value.trim() });
+  const words = el("textarea", { id: "film-words", rows: 5, value: s.prompt.includes("integrated_multimodal_description:") ? plainPrompt(s.prompt) : s.prompt, placeholder: 'Lena opens the door and says "Who is there?"' });
+  words.onchange = () => words.value.trim() && save({ prompt: words.value.trim() });
+  const secs = el("output", { textContent: `${Number(s.duration_sec)} seconds` });
+  const long = el("input", { type: "range", id: "film-long", min: 1, max: 15, step: 0.5, value: s.duration_sec });
+  long.oninput = () => { secs.textContent = `${Number(long.value)} seconds`; };
+  long.onchange = () => save({ duration_sec: Number(long.value) });
+  const goes = el("input", { type: "checkbox", checked: Boolean(s.continues) });
+  goes.onchange = () => save({ continues: goes.checked });
+
+  if (onDramaPage()) showDramaPhone({ video: take?.media_url, photo: take?.poster_url || s.photo_url });
+  const busy = ["queued", "running"].includes(s.job?.state);
+  const note = s.job?.state === "failed" ? el("p", { className: "tiny film-problem", textContent: s.job.error || "It failed. Try again." })
+    : s.changed && take ? el("p", { className: "tiny film-problem", textContent: "This clip was made before your last change. Make it again to see the change." }) : "";
+  const make = button(take ? "Make again" : "Make clip", "btn-primary", () => filmMake([id]), !s.prompt.trim());
+  const photo = button(s.photo_url ? "New start photo" : "Make start photo", "btn-secondary", () => filmSave(() => api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: id, backend: "scene-photo", fresh: Boolean(s.photo_url) }) }).then(refreshJobs)));
+  const full = el("pre", { className: "result-box hidden" });
+  const see = button("What the model reads", "btn-secondary", async () => {
+    if (full.classList.toggle("hidden")) return;
+    try {
+      full.textContent = (await api(`/api/projects/${film.id}/preview-prompt`, { method: "POST", body: JSON.stringify({ prompt: words.value.trim() || s.prompt }) })).prompt;
+    } catch (err) {
+      full.textContent = err.message;
+    }
+  });
+  box.dataset.id = id;
+  box.replaceChildren(
+    el("div", { className: "film-view" }, view),
+    el("div", { className: "film-fields" }, note,
+      el("div", {}, el("label", { htmlFor: "film-title", className: "dock-label", textContent: `Shot ${i + 1} of ${film.shots.length}` }), title),
+      el("div", {}, el("label", { htmlFor: "film-words", className: "dock-label", textContent: "What happens" }), words),
+      s.task === "t2i" ? "" : el("div", {}, el("div", { className: "dock-label-row" }, el("label", { htmlFor: "film-long", className: "dock-label", textContent: "Length" }), secs), long),
+      i && s.task !== "t2i" ? el("label", { className: "switch-row" }, goes, el("span", { textContent: `Goes on from the end of shot ${i}: same place, clothes and movement` })) : "",
+      el("div", { className: "row-gap" }, busy ? button("Stop", "btn-secondary", () => stopJob(s.job.id).then(() => filmSave(() => {}, "Stopped"))) : make, busy || s.continues && i || s.task === "t2i" ? "" : photo, button("Earlier", "btn-secondary", () => filmMove(id, i - 1), i === 0), button("Later", "btn-secondary", () => filmMove(id, i + 1), i === last), see,
+        button("Delete", "btn-secondary danger", () => {
+          if (confirm(`Delete shot ${i + 1}, "${s.title}", from this film?`)) filmSave(() => api(`/api/shots/${id}`, { method: "DELETE" }), "Deleted").then(refreshProjects);
+        })),
+      full));
+}
+
+async function filmMake(ids) {
+  await filmSave(async (pid) => {
+    await api(`/api/projects/${pid}/generate-all`, { method: "POST", body: JSON.stringify({ shot_ids: ids, quality: document.getElementById("film-quality").value }) });
+    ids.forEach((id) => filmTicked.delete(id));
+    await refreshJobs();
+  }, `${ids.length} being made`);
+}
+
+document.getElementById("film-tick-btn").onclick = () => {
+  const all = filmTicked.size === film.shots.length;
+  film.shots.forEach((s) => filmTicked[all ? "delete" : "add"](s.id));
+  drawFilm(film);
+};
+document.getElementById("film-changed-btn").onclick = () => {
+  film.shots.forEach((s) => s.changed && s.take_id && filmTicked.add(s.id));
+  drawFilm(film);
+};
+document.getElementById("film-remake-btn").onclick = () => filmMake([...filmTicked]);
+document.getElementById("film-style").onchange = (e) => {
+  if (!activeProjectId || e.target.value === e.target.dataset.saved) return;
+  e.target.dataset.saved = e.target.value;
+  filmSave((pid) => api(`/api/projects/${pid}/style`, { method: "POST", body: JSON.stringify({ text: e.target.value }) }), "Look saved for every shot");
+};
+document.getElementById("add-shot-btn").onclick = () => {
   if (!activeProjectId) return;
-  const title = document.getElementById("shot-title-input").value.trim() || "Shot";
-  const prompt = document.getElementById("shot-prompt-input").value.trim();
-  const duration_sec = Number(document.getElementById("shot-dur-input").value || 2);
-  if (!prompt) return;
-  await api(`/api/projects/${activeProjectId}/shots`, {
-    method: "POST",
-    body: JSON.stringify({ title, prompt, duration_sec }),
-  });
-  document.getElementById("shot-title-input").value = "";
-  document.getElementById("shot-prompt-input").value = "";
-  await selectProject(activeProjectId);
-  await refreshProjects();
+  const near = film.shots[film.shots.length - 1];
+  filmSave(async (pid) => {
+    const shot = await api(`/api/projects/${pid}/shots`, { method: "POST", body: JSON.stringify({ title: `Shot ${film.shots.length + 1}`, prompt: "", duration_sec: 3, width: near?.width, height: near?.height, seed: Math.floor(Math.random() * 90000), model_name: near?.model_name }) });
+    filmOpen = shot.id;
+  }).then(() => document.getElementById("film-words")?.focus());
 };
 
-for (const [id, body, none] of [["generate-all-btn", "{}", "Every shot has a clip. Reject one to make it again."], ["photos-all-btn", '{"backend":"scene-photo"}', "Every shot has a photo."]]) {
+for (const [id, body, none] of [["generate-all-btn", null, "Every shot has a clip."], ["photos-all-btn", '{"backend":"scene-photo"}', "Every shot has a photo."]]) {
   document.getElementById(id).onclick = async () => {
     if (!activeProjectId) return;
     try {
-      const { queued_count: n } = await api(`/api/projects/${activeProjectId}/generate-all`, { method: "POST", body });
+      const { queued_count: n } = await api(`/api/projects/${activeProjectId}/generate-all`, { method: "POST", body: body || JSON.stringify({ quality: document.getElementById("film-quality").value }) });
       showToast(n ? `${n} being made` : none, "info");
       await refreshJobs();
     } catch (err) {
@@ -2044,7 +2157,7 @@ document.getElementById("render-cut-btn").onclick = async () => {
   showToast("Rendering the master cut…");
   const res = await api(`/api/projects/${activeProjectId}/cut`, {
     method: "POST",
-    body: JSON.stringify({ transition, look, normalize_lufs, music_path, music_volume }),
+    body: JSON.stringify({ transition, look, normalize_lufs, music_path, music_volume, every_shot: true }),
   }).finally(() => (btn.disabled = false));
   const preview = document.getElementById("cut-preview");
   preview.innerHTML = `<video controls src="${res.cut_url}"></video><div class="row-between"><span class="muted tiny">${res.clip_count} clips · ${res.total_duration_sec}s</span><span class="item-actions"><a class="btn-secondary btn-sm" href="${res.cut_url}" target="_blank">Download MP4</a><a class="btn-secondary btn-sm" href="${res.fcpxml_url}" target="_blank">FCPXML 1.9</a></span></div>`;
@@ -2618,29 +2731,6 @@ function initPersonaStudio() {
   };
 }
 
-// --- Long-Video Character Swap & Auto-Chaining ---
-let activeSwapId = null;
-let swapPollTimer = null;
-let uploadedSwapSheetPath = null;
-
-async function refreshSwapSheetChoices() {
-  const sel = document.getElementById("swap-sheet-select");
-  if (!sel) return;
-  try {
-    const { personas } = await api("/api/personas");
-    const opts = [`<option value="">Optional — use saved Persona / Sheet</option>`];
-    for (const p of personas || []) {
-      const media = p.sheet_url || p.face_url || p.body_url;
-      if (media) {
-        opts.push(`<option value="${media}">${esc(p.name)} (${esc(p.trigger_word)})</option>`);
-      }
-    }
-    sel.innerHTML = opts.join("");
-  } catch {
-    // ignore
-  }
-}
-
 function readFileAsBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -2650,208 +2740,55 @@ function readFileAsBase64(file) {
   });
 }
 
-function showSwapOnStage(swap) {
-  const emptyEl = document.getElementById("stage-empty");
-  const renderingEl = document.getElementById("stage-rendering");
-  const previewEl = document.getElementById("quick-preview");
-  const statusEl = document.getElementById("quick-status");
-  const statusBox = document.getElementById("swap-status-box");
-  const resumeBtn = document.getElementById("swap-resume-btn");
+// --- Put a saved person into an existing clip ---
+let swapClip = null; // { url, name }
 
-  const done = swap.completed_chunks || 0;
-  const total = swap.total_chunks || 0;
-  const label = total > 0 ? `Chunk ${done} / ${total}` : swap.status;
-
-  if (statusBox) {
-    statusBox.classList.remove("hidden");
-    statusBox.textContent = swap.error
-      ? `Failed (${label}): ${swap.error}`
-      : `Swap ${swap.status}: ${label}${swap.skipped_tail_frames ? ` · skipped ${swap.skipped_tail_frames}f tail` : ""}`;
-  }
-  if (resumeBtn) {
-    resumeBtn.classList.toggle("hidden", swap.status !== "failed");
-  }
-
-  if (swap.status === "queued" || swap.status === "running") {
-    emptyEl.classList.add("hidden");
-    previewEl.classList.add("hidden");
-    renderingEl.classList.remove("hidden");
-    if (statusEl) statusEl.textContent = `Chaining ${label}…`;
-    return;
-  }
-
-  renderingEl.classList.add("hidden");
-  if (swap.status === "done" && swap.output_url) {
-    emptyEl.classList.add("hidden");
-    previewEl.classList.remove("hidden");
-    const sheetBtn = swap.contact_sheet_url
-      ? `<button type="button" class="btn-secondary btn-sm" id="swap-open-sheet-btn">4×3 Sheet</button>`
-      : "";
-    previewEl.innerHTML =
-      `<video src="${swap.output_url}" controls autoplay loop muted playsinline></video>` +
-      `<div class="stage-overlay-top">` +
-      `<span class="meta-chip mono">swap · ${swap.total_chunks} chunks · ${swap.render_ms}ms</span>` +
-      `<div class="row-gap">${sheetBtn}<a class="open-link" href="${swap.output_url}" target="_blank" rel="noopener">Open MP4</a></div>` +
-      `</div>`;
-    const sheetBtnEl = document.getElementById("swap-open-sheet-btn");
-    if (sheetBtnEl && swap.contact_sheet_url) {
-      sheetBtnEl.onclick = () => openLightbox(swap.contact_sheet_url);
-    }
-  }
+function setSwapClip(url, name) {
+  swapClip = { url, name };
+  document.getElementById("swap-start").value = "0";
+  drawSwapClip();
 }
 
-function pollSwap(swapId) {
-  if (swapPollTimer) clearInterval(swapPollTimer);
-  swapPollTimer = setInterval(async () => {
+function drawSwapClip() {
+  const startGroup = document.getElementById("swap-start-group");
+  startGroup.classList.add("hidden");
+  const info = el("div", { className: "swap-clip-info" });
+  if (swapClip) {
+    const clip = swapClip;
+    const video = el("video", { src: clip.url, muted: true, preload: "metadata", className: "start-frame-thumb" });
+    video.onloadedmetadata = () => {
+      if (clip !== swapClip) return;
+      document.getElementById("swap-start").max = String(Math.max(0, Math.floor(video.duration - 1)));
+      document.getElementById("swap-length").textContent = `(the clip is ${video.duration.toFixed(1)} s long)`;
+      startGroup.classList.toggle("hidden", video.duration < 3);
+    };
+    info.append(video);
+  }
+  info.append(el("span", { className: swapClip ? "tiny" : "muted tiny", textContent: swapClip?.name || "Movement, place and sound come from this clip." }));
+  const input = document.getElementById("swap-file");
+  const choose = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: swapClip ? "Change" : "Choose video" });
+  choose.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    choose.disabled = true;
+    choose.textContent = "Loading…";
     try {
-      const swap = await api(`/api/swaps/${swapId}`);
-      showSwapOnStage(swap);
-      if (swap.status === "done") {
-        clearInterval(swapPollTimer);
-        swapPollTimer = null;
-        showToast(`Character swap complete (${swap.total_chunks} chunks)`, "ok");
-      } else if (swap.status === "failed") {
-        clearInterval(swapPollTimer);
-        swapPollTimer = null;
-        showToast(swap.error || "Character swap failed", "error");
-      }
+      const res = await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: await readFileAsBase64(file), kind: "video" }) });
+      setSwapClip(res.url, file.name);
     } catch (err) {
-      clearInterval(swapPollTimer);
-      swapPollTimer = null;
+      drawSwapClip();
       showToast(err.message, "error");
     }
-  }, 400);
+    input.value = "";
+  };
+  document.getElementById("swap-clip").replaceChildren(info, choose);
 }
 
-function initCharacterSwap() {
-  const sampleBtn = document.getElementById("swap-sample-btn");
-  const srcInput = document.getElementById("swap-source-path");
-  const srcFile = document.getElementById("swap-source-file");
-  const sheetFile = document.getElementById("swap-sheet-file");
-  const sheetSel = document.getElementById("swap-sheet-select");
-  const sheetStatus = document.getElementById("swap-sheet-status");
-  const planReadout = document.getElementById("swap-plan-readout");
-  const runBtn = document.getElementById("swap-run-btn");
-  const resumeBtn = document.getElementById("swap-resume-btn");
-  if (!sampleBtn || !runBtn) return;
-
-  const updatePlanText = (probe, plan) => {
-    if (!planReadout) return;
-    const ch = (plan?.chunks || []).length;
-    const tail = plan?.skipped_tail_frames ? ` · skip ${plan.skipped_tail_frames}f tail` : "";
-    planReadout.textContent = `${probe.duration_sec}s · ${ch} chunk(s) @ ${plan.fps}fps · ${plan.overlap_frames}f overlap${tail}`;
-  };
-
-  sampleBtn.onclick = async () => {
-    sampleBtn.disabled = true;
-    try {
-      const res = await api("/api/swaps/sample", {
-        method: "POST",
-        body: JSON.stringify({ duration_sec: 14.0 }),
-      });
-      srcInput.value = res.path;
-      updatePlanText(res.probe, res.plan);
-      showToast("14s sample clip ready", "ok");
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      sampleBtn.disabled = false;
-    }
-  };
-
-  srcFile.onchange = async () => {
-    const f = srcFile.files?.[0];
-    if (!f) return;
-    try {
-      planReadout.textContent = "Uploading…";
-      const data_base64 = await readFileAsBase64(f);
-      const res = await api("/api/swaps/upload", {
-        method: "POST",
-        body: JSON.stringify({ filename: f.name, data_base64, kind: "video" }),
-      });
-      srcInput.value = res.path;
-      updatePlanText(res.probe, res.plan);
-      showToast(`Loaded ${f.name}`, "ok");
-    } catch (err) {
-      planReadout.textContent = "Upload failed";
-      showToast(err.message, "error");
-    }
-  };
-
-  sheetFile.onchange = async () => {
-    const f = sheetFile.files?.[0];
-    if (!f) return;
-    try {
-      const data_base64 = await readFileAsBase64(f);
-      const res = await api("/api/swaps/upload", {
-        method: "POST",
-        body: JSON.stringify({ filename: f.name, data_base64, kind: "image" }),
-      });
-      uploadedSwapSheetPath = res.path;
-      if (sheetStatus) sheetStatus.textContent = `Uploaded sheet: ${f.name}`;
-      showToast("Character sheet ready", "ok");
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  };
-
-  sheetSel.onchange = () => {
-    if (sheetSel.value) {
-      uploadedSwapSheetPath = null;
-      if (sheetStatus) sheetStatus.textContent = "Using selected persona sheet";
-    }
-  };
-
-  runBtn.onclick = async () => {
-    const source_video = srcInput.value.trim();
-    if (!source_video) {
-      showToast("Pick a source video or click Use 14s Sample Clip", "error");
-      return;
-    }
-    runBtn.disabled = true;
-    try {
-      const sheetRef = uploadedSwapSheetPath || sheetSel.value || null;
-      const swap = await api("/api/swaps", {
-        method: "POST",
-        body: JSON.stringify({
-          source_video,
-          character_sheet: sheetRef,
-          chunk_frames: Number(document.getElementById("swap-chunk-frames").value || 158),
-          overlap_frames: Number(document.getElementById("swap-overlap-frames").value || 22),
-          color_anchor: Boolean(document.getElementById("swap-color-anchor").checked),
-          seam_blend_frames: document.getElementById("swap-seam-blend").checked ? 4 : 0,
-          prompt_sections: {
-            source_subject: document.getElementById("swap-src-subject").value.trim(),
-            target_character: document.getElementById("swap-target-char").value.trim(),
-            motion_action: document.getElementById("swap-motion").value.trim(),
-            keep_unchanged: document.getElementById("swap-keep").value.trim(),
-            exclude_original: document.getElementById("swap-exclude").value.trim(),
-            environment_lighting: document.getElementById("swap-env").value.trim(),
-          },
-        }),
-      });
-      activeSwapId = swap.id;
-      showSwapOnStage(swap);
-      pollSwap(swap.id);
-      showToast(`Started swap (${swap.total_chunks} chunks)`, "info");
-    } catch (err) {
-      showToast(err.message, "error");
-    } finally {
-      runBtn.disabled = false;
-    }
-  };
-
-  resumeBtn.onclick = async () => {
-    if (!activeSwapId) return;
-    try {
-      const swap = await api(`/api/swaps/${activeSwapId}/resume`, { method: "POST", body: "{}" });
-      showSwapOnStage(swap);
-      pollSwap(swap.id);
-      showToast("Resuming character swap…", "info");
-    } catch (err) {
-      showToast(err.message, "error");
-    }
-  };
+function drawSwapNote() {
+  const who = characters.find((c) => chosenPeople.quick.has(c.id));
+  document.getElementById("swap-note").textContent =
+    (who && !who.traits ? `Describe ${who.name}'s hair and clothes under Characters first, then they come out right. ` : "") + `Takes about 4 to 6 minutes on an RTX 4080. Only use clips where everyone agreed to it.`;
 }
 
 function setDropSubtab(tab) {
@@ -2878,19 +2815,19 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast("Compiled prompt copied", "ok");
     };
   }
-  initCharacterSwap();
+  drawSwapClip();
   // The page shows ready-to-copy addresses; use the port this copy really runs on.
   document.querySelectorAll("pre, .pb-code").forEach((el) => {
     if (el.textContent.includes("http://127.0.0.1:4200")) el.textContent = el.textContent.replaceAll("http://127.0.0.1:4200", location.origin);
   });
   initPipelineUI();
-  initBatchSeeds();
   initCloudProviders();
   initPlaybooks();
   initDirectorChips();
   initEditingRoom();
   initCharacters();
   initShortDrama().catch(console.error);
+  initDirector();
   refreshHome().catch(console.error);
   initPromptOptimizer();
   initCreatorStudio();
@@ -3286,7 +3223,7 @@ function initPlaybooks() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `pb-portal-item ${idx === 0 ? "active" : ""}`;
-      btn.innerHTML = `<img src="${f.img}" alt="${esc(f.title)}" loading="lazy" decoding="async" /><div style="min-width:0"><div class="mono muted" style="font-size:10px">${f.num}</div><strong class="tiny" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.title)}</strong></div>`;
+      btn.innerHTML = `<img src="${f.img}" alt="${esc(f.title)}" loading="lazy" decoding="async" /><div style="min-width:0"><div class="mono muted" style="font-size:11px">${f.num}</div><strong class="tiny" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.title)}</strong></div>`;
       btn.onclick = () => renderPortal(idx);
       pList.appendChild(btn);
     });
@@ -3528,31 +3465,10 @@ function initEditingRoom() {
   });
 
   document.getElementById("edit-swap-jump-btn")?.addEventListener("click", () => {
+    if (currentSourceRef) setSwapClip(preview.getAttribute("src") || currentSourceRef, srcLabel?.textContent || "Clip from Edit");
     switchView("quick");
     setVideoMode("swap");
-    showToast("Opened Character Swap in Video Studio", "info");
   });
-}
-
-function initBatchSeeds() {
-  const wireBatch = (btnId, payload) => {
-    const btn = document.getElementById(btnId);
-    btn.onclick = async () => {
-      btn.disabled = true;
-      try {
-        const res = await api("/api/quick-create/batch", { method: "POST", body: JSON.stringify({ ...payload(), count: 4 }) });
-        activeProjectId = res.project_id;
-        showToast(`Queued ${res.count} versions with different seeds`, "ok");
-        await refreshJobs();
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        btn.disabled = false;
-      }
-    };
-  };
-  wireBatch("video-batch-btn", videoPayload);
-  wireBatch("photo-batch-btn", photoPayload);
 }
 
 // --- Opt-In Cloud APIs & LAN GPU Providers ---
@@ -4201,7 +4117,7 @@ function initPipelineUI() {
 
 // --- Home, characters and Short Drama ---
 let characters = [];
-const chosenPeople = { quick: new Set(), photo: new Set() };
+const chosenPeople = { quick: new Set(), photo: new Set(), director: new Set() };
 const MAX_PEOPLE = 3;
 
 document.addEventListener("click", (e) => {
@@ -4251,7 +4167,12 @@ async function refreshCharacters() {
   characters = (await api("/api/personas")).personas;
   drawPeoplePicker("quick");
   drawPeoplePicker("photo");
+  drawPeoplePicker("director");
+  if (!$id("dr-plan").contains(document.activeElement)) drawDirector();
   drawCharacterLibrary();
+  const face = document.getElementById("creator-persona"), keep = face.value;
+  face.replaceChildren(new Option("Make a new person", ""), ...characters.map((c) => new Option(c.name, c.id)));
+  face.value = characters.some((c) => c.id === keep) ? keep : "";
 }
 
 function drawPeoplePicker(kind) {
@@ -4261,8 +4182,10 @@ function drawPeoplePicker(kind) {
     const on = chosen.has(c.id);
     const chip = el("button", { type: "button", className: `person-chip${on ? " active" : ""}`, title: c.traits || c.name }, facePicture(c, "person-face"), el("span", { textContent: c.name }));
     chip.setAttribute("aria-pressed", String(on));
-    chip.disabled = !on && chosen.size >= MAX_PEOPLE;
+    const onlyOne = kind === "quick" && document.getElementById("video-mode").value === "swap";
+    chip.disabled = !on && !onlyOne && chosen.size >= MAX_PEOPLE;
     chip.onclick = () => {
+      if (onlyOne) chosen.clear();
       on ? chosen.delete(c.id) : chosen.add(c.id);
       drawPeoplePicker(kind);
       document.querySelectorAll(`#${kind}-people .person-chip`)[characters.indexOf(c)]?.focus();
@@ -4276,13 +4199,17 @@ function drawPeoplePicker(kind) {
     document.getElementById("character-name").focus();
   };
   document.getElementById(`${kind}-people`).replaceChildren(...chips, add);
-  if (kind === "quick") drawQuality("video");
+  if (kind === "director") return;
+  if (kind !== "quick") return drawQuality("photo");
+  document.getElementById("photo-first-row").classList.toggle("hidden", chosen.size > 0 || document.getElementById("video-mode").value !== "t2v");
+  drawSwapNote();
+  drawQuality("video");
 }
 
 // A new clip starts from a photo of its scene, unless that is switched off or own reference photos are used.
 function photoFirst() {
   const can = qualityChoices.photo.length && document.getElementById("video-mode").value === "t2v" && !referencePhotos.length;
-  if (!can || !(document.getElementById("photo-first").checked || chosenPeople.quick.size)) return "";
+  if (!can || !document.getElementById("photo-first").checked || chosenPeople.quick.size) return ""; // people are drawn from their own photos
   return activeQuality("video")?.id === "preview" ? "fast" : "best";
 }
 
@@ -4474,7 +4401,7 @@ async function drawDramaBoard() {
   clearTimeout(drama.timer);
   if (!id) return; // "New series" or "New episode" is open
   const [ep, { jobs }] = await Promise.all([api(`/api/drama/episodes/${id}`), api("/api/jobs")]);
-  if (id !== drama.episode) return; // another episode was opened meanwhile
+  if (id !== drama.episode || !onDramaPage()) return; // another episode or page was opened meanwhile
   const beats = ep.beats || [];
   const jobOf = (b) => jobs.find((j) => j.shot_id === b.shot_id);
   const working = beats.some((b) => ["queued", "running"].includes(jobOf(b)?.state));
@@ -4486,13 +4413,12 @@ async function drawDramaBoard() {
   drama.beats = beats;
   drawDramaMake(clips === beats.length, working);
 
-  const drawn = JSON.stringify(beats.map((b) => [b.photo_url, b.media_url, jobOf(b)?.state, jobOf(b)?.error, Math.round((jobOf(b)?.progress || 0) * 10)]));
-  if (drawn !== drama.drawn) { // only when something changed, so a playing clip is not restarted
+  const drawn = JSON.stringify(beats.map((b) => [b.shot_id, b.photo_url, b.media_url, jobOf(b)?.state, jobOf(b)?.error]));
+  if (drawn !== drama.drawn || film?.id !== ep.project_id) { // only when something changed, so a playing clip is not restarted
     drama.drawn = drawn;
-    $id("drama-beats-list").replaceChildren(...beats.map((b, i) => sceneCard(b, i, jobOf(b))));
-    const newest = [...beats].reverse().find((b) => b.media_url) || beats.find((b) => b.photo_url);
-    if (ep.output_mp4_url) showDramaPhone({ video: ep.output_mp4_url });
-    else if (newest && !$id("drama-phone-video").getAttribute("src")) showDramaPhone({ video: newest.media_url, photo: newest.photo_url });
+    if (activeProjectId !== ep.project_id) filmOpen = (beats.find((b) => b.media_url) || beats[0])?.shot_id || null;
+    await selectProject(ep.project_id);
+    if (ep.output_mp4_url && !working) showDramaPhone({ video: ep.output_mp4_url });
   }
   if (ep.output_mp4_url) {
     const link = (href, text) => el("a", { href, textContent: text, download: "" });
@@ -4502,36 +4428,6 @@ async function drawDramaBoard() {
   }
   clearTimeout(drama.timer);
   if (working) drama.timer = setTimeout(() => drawDramaBoard().catch(() => (drama.timer = setTimeout(drawDramaBoard, 5000))), 2500);
-}
-
-function sceneCard(b, i, job) {
-  const busy = ["queued", "running"].includes(job?.state);
-  const pic = el("button", { type: "button", className: "scene-pic", ariaLabel: `Show scene ${i + 1}` });
-  if (b.photo_url) pic.append(el("img", { src: b.photo_url, alt: "" }));
-  else pic.append(el("span", { className: "muted tiny", textContent: busy ? "" : "No photo yet" }));
-  if (b.media_url) pic.append(el("span", { className: "scene-play", textContent: "▶" }));
-  if (busy) {
-    pic.append(el("span", { className: "scene-busy" }, el("span", { className: "spinner" }),
-      job.admission?.status === "waiting" ? "Waiting for the graphics card" : job.state === "queued" ? "In line" : `Making ${Math.round(job.progress * 100)}%`));
-  }
-  pic.onclick = () => (b.media_url || b.photo_url) && showDramaPhone({ video: b.media_url, photo: b.photo_url });
-  const act = (text, body) => {
-    const btn = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: text, disabled: busy });
-    btn.onclick = () => dramaWork(btn, () => api("/api/jobs", { method: "POST", body: JSON.stringify({ shot_id: b.shot_id, quality: drama.quality, ...body }) }));
-    return btn;
-  };
-  const card = el("article", { className: "scene" }, pic,
-    el("p", { className: "scene-line" }, el("strong", { textContent: b.speaker || `Scene ${i + 1}` }), ` ${b.dialogue || b.camera}`));
-  if (job?.state === "failed") card.append(el("p", { className: "tiny status-failed", textContent: job.error || "That did not work" }));
-  if (busy) {
-    const stop = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: "Stop" });
-    stop.onclick = async () => {
-      await stopJob(job.id);
-      await drawDramaBoard();
-    };
-    card.append(el("div", { className: "row-gap" }, stop));
-  } else card.append(el("div", { className: "row-gap" }, act(b.photo_url ? "New photo" : "Make photo", { backend: "scene-photo", fresh: Boolean(b.photo_url) }), act(b.media_url ? "New clip" : "Make clip", {})));
-  return card;
 }
 
 async function dramaWork(button, work) {
@@ -4546,6 +4442,9 @@ async function dramaWork(button, work) {
     button.disabled = false;
   }
 }
+
+// Seconds a clip takes, from the measured times for 1 and 5 seconds.
+const clipTime = (q, long) => q.seconds[0] + ((q.seconds[1] - q.seconds[0]) / 4) * (Math.max(1, long) - 1);
 
 function drawDramaMake(allMade, working) {
   const list = qualityChoices.video;
@@ -4567,7 +4466,8 @@ function drawDramaMake(allMade, working) {
   btn.className = allMade ? "btn-secondary" : "btn-primary lg";
   btn.dataset.again = allMade ? "1" : "";
   btn.disabled = working;
-  const secs = q ? todo.reduce((sum, b) => sum + q.seconds[0] + ((q.seconds[1] - q.seconds[0]) / 4) * (b.duration_sec - 1), 0) : 0;
+  $id("drama-photos-btn").disabled = working || !qualityChoices.photo.length || (drama.beats || []).every((b) => b.photo_url);
+  const secs = q ? todo.reduce((sum, b) => sum + clipTime(q, b.duration_sec), 0) : 0;
   $id("drama-make-note").textContent = working ? "Working. You can leave this page, it goes on by itself." : q ? `${q.note}. About ${Math.max(1, Math.round(secs / 60))} min on an RTX 4080.` : "";
 }
 
@@ -4659,6 +4559,7 @@ async function initShortDrama() {
     if (again && !confirm("Make every clip again? The ones you have stay in the project.")) return;
     dramaWork(e.currentTarget, () => api(`/api/drama/episodes/${drama.episode}/render-all`, { method: "POST", body: JSON.stringify({ quality: drama.quality, missing_only: !again }) }));
   };
+  $id("drama-photos-btn").onclick = (e) => dramaWork(e.currentTarget, () => api(`/api/drama/episodes/${drama.episode}/render-all`, { method: "POST", body: JSON.stringify({ backend: "scene-photo", quality: drama.quality, missing_only: true }) }));
   $id("drama-export-btn").onclick = (e) => dramaWork(e.currentTarget, async () => {
     await api(`/api/drama/episodes/${drama.episode}/export`, {
       method: "POST", body: JSON.stringify({ look: $id("drama-look").value, burn_captions: $id("drama-burn-captions").checked, normalize_lufs: $id("drama-lufs").checked }),
@@ -4670,6 +4571,376 @@ async function initShortDrama() {
   drama.sample = meta.sample_script || "";
   drama.voices = meta.voice_profiles || [];
   await refreshDramaSeries();
+}
+
+// --- Director: an idea becomes a plan; the plan opens on the page that makes it ---
+const KIND_WORDS = { photo: "Photo", clip: "Short clip", drama: "Short drama", film: "Film" };
+const director = { kind: "", brief: null, use: "better", quality: "good", continuous: false, look: "Live-action, cinematic, natural colours", timer: null };
+const isStory = (kind) => kind === "drama" || kind === "film";
+
+function directorKeep() { // a plan can take minutes to write, so it survives a reload
+  const { kind, brief, use, quality, continuous, look } = director;
+  try {
+    localStorage.setItem("mf-director", JSON.stringify({ kind, brief, use, quality, continuous, look, idea: $id("dr-idea").value, length: $id("dr-length").value, shape: $id("dr-shape").value, exact: $id("dr-exact").checked, people: [...chosenPeople.director] }));
+  } catch {}
+}
+
+function directorKind(kind) {
+  director.kind = kind;
+  document.querySelectorAll("#dr-kind .seg").forEach((b) => {
+    b.classList.toggle("active", b.dataset.kind === kind);
+    b.setAttribute("aria-pressed", String(b.dataset.kind === kind));
+  });
+  $id("dr-shape").disabled = kind === "drama";
+  $id("dr-length").disabled = kind === "photo";
+}
+
+async function directorPlan() {
+  const idea = $id("dr-idea").value.trim();
+  if (!idea) {
+    $id("dr-idea").focus();
+    return showToast("Write your idea first", "error");
+  }
+  if (director.brief?.edited && !confirm("Make a new plan? Your changes to this one are lost.")) return;
+  try {
+    director.brief = await api("/api/director/brief", { method: "POST", body: JSON.stringify({ idea, kind: director.kind, seconds: Number($id("dr-length").value) || null, people: [...chosenPeople.director], exact: $id("dr-exact").checked }) });
+    director.started = Date.now();
+    director.use = "better";
+    directorKeep();
+    drawDirector();
+    directorFollow();
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+async function directorFollow() {
+  clearTimeout(director.timer);
+  const id = director.brief?.id;
+  if (director.brief?.state !== "working") return;
+  try {
+    const got = await api(`/api/director/brief/${id}`);
+    if (director.brief?.id !== id) return;
+    director.brief = got;
+  } catch (err) {
+    if (director.brief?.id !== id) return;
+    if (/replaced|not found/i.test(err.message)) director.brief = { ...director.brief, state: "failed", error: "The plan was stopped because the app restarted. Press Make a plan again." };
+  }
+  if (director.brief.state === "working") director.timer = setTimeout(directorFollow, 1000);
+  if (director.brief.state !== "working") {
+    directorKeep();
+    drawDirector();
+    if (director.brief.state === "done" && !$id("view-director").classList.contains("hidden")) {
+      $id("dr-plan").scrollIntoView({ block: "start" });
+      $id("dr-plan").focus({ preventScroll: true });
+    }
+  } else directorStatus();
+}
+
+function directorStatus() {
+  const b = director.brief;
+  const working = b?.state === "working";
+  const spent = working && director.started ? `, ${Math.round((Date.now() - director.started) / 1000)} s` : "";
+  $id("dr-status").textContent = working ? `${b.step}${spent}` : b?.state === "failed" ? b.error : "";
+  $id("dr-status").classList.toggle("film-problem", b?.state === "failed");
+  $id("dr-stop-btn").classList.toggle("hidden", !working);
+  $id("dr-plan-btn").disabled = working;
+  $id("dr-plan-btn").textContent = b?.state === "done" ? "Make a new plan" : "Make a plan";
+  $id("dr-plan-btn").className = b?.state === "done" ? "btn-secondary lg" : "btn-primary lg";
+}
+
+const directorTime = (secs) => (secs < 90 ? `${Math.max(5, Math.round(secs / 5) * 5)} seconds` : secs < 5400 ? `${Math.round(secs / 60)} minutes` : `${(secs / 3600).toFixed(1)} hours`);
+
+function drawDirector() {
+  directorStatus();
+  const box = $id("dr-plan");
+  const b = director.brief;
+  box.classList.toggle("hidden", b?.state !== "done");
+  if (b?.state !== "done") return box.replaceChildren();
+  const edited = () => {
+    b.edited = true;
+    directorKeep();
+  };
+  const field = (label, node) => el("div", {}, el("label", { className: "dock-label", htmlFor: node.id, textContent: label }), node);
+  const kinds = el("select", { id: "dr-plan-kind" }, ...(isStory(b.kind) ? ["drama", "film"] : ["photo", "clip"]).map((k) => new Option(KIND_WORDS[k], k)));
+  kinds.value = b.kind;
+  kinds.onchange = () => {
+    b.kind = kinds.value;
+    if (b.kind === "clip") b.seconds ||= 5;
+    edited();
+    drawDirector();
+  };
+  const quality = el("select", { id: "dr-quality" });
+  const list = qualityChoices[b.kind === "photo" ? "photo" : "video"];
+  quality.append(...list.map((q) => new Option(q.label, q.id)));
+  quality.value = list.some((q) => q.id === director.quality) ? director.quality : (list.find((q) => q.id === "fast") || list[0])?.id || "";
+  const chosen = () => list.find((q) => q.id === quality.value);
+  const time = el("p", { className: "muted dr-time" });
+  const nothing = !list.length;
+  const head = el("div", { className: "row-between" }, el("h2", { textContent: "The plan" }), el("span", { className: "muted tiny", textContent: `${KIND_WORDS[b.kind]}${b.why ? `, ${b.why}` : ""}` }));
+  const note = b.note ? el("p", { className: "dr-note", textContent: b.note }) : "";
+
+  if (!isStory(b.kind)) {
+    const own = el("textarea", { id: "dr-own", rows: 5, value: b.idea });
+    const better = el("textarea", { id: "dr-better", rows: 5, value: b.better || "" });
+    const choice = (id, name, area) => {
+      const pick = el("input", { type: "radio", name: "dr-use", checked: director.use === id });
+      const use = () => {
+        director.use = id;
+        pick.checked = true;
+        directorKeep();
+      };
+      pick.onchange = use;
+      area.setAttribute("aria-label", name);
+      area.oninput = () => {
+        b[id === "own" ? "idea" : "better"] = area.value;
+        use();
+        edited();
+      };
+      return el("div", { className: "dr-choice" }, el("label", {}, pick, name), area);
+    };
+    if (!b.better) director.use = "own";
+    const secs = el("select", { id: "dr-secs" }, ...[...new Set([3, 5, 8, 10, 15, Number(b.seconds)])].filter(Boolean).sort((x, y) => x - y).map((n) => new Option(`${n} seconds`, n)));
+    secs.value = b.seconds;
+    secs.onchange = () => {
+      b.seconds = Number(secs.value);
+      edited();
+      drawTime();
+    };
+    const drawTime = () => {
+      const q = chosen();
+      time.textContent = nothing ? "No model for this is ready. Open Models first." : `Takes about ${directorTime(b.kind === "photo" ? q.seconds[0] : clipTime(q, b.seconds))}.`;
+    };
+    quality.onchange = () => {
+      director.quality = quality.value;
+      directorKeep();
+      drawTime();
+    };
+    const make = el("button", { type: "button", className: "btn-primary lg", textContent: b.kind === "photo" ? "Make the photo" : "Make the clip", disabled: nothing });
+    make.onclick = () => directorMakeOne(make, (director.use === "own" ? own : better).value.trim(), quality.value);
+    drawTime();
+    return box.replaceChildren(head, note, el("div", { className: "dr-words" }, choice("own", "Your words", own), b.better ? choice("better", "Improved", better) : ""),
+      el("div", { className: "dr-row" }, field("Make a", kinds), b.kind === "clip" ? field("Length", secs) : "", field("Quality", quality)), el("div", { className: "row-gap dr-go" }, make, time));
+  }
+
+  const plan = b.plan;
+  const title = el("input", { id: "dr-title", type: "text", maxLength: 80, value: plan.title || "", placeholder: b.kind === "drama" ? "My drama" : "My film" });
+  title.oninput = () => {
+    plan.title = title.value;
+    edited();
+  };
+  const look = el("input", { id: "dr-look", type: "text", maxLength: 300, value: director.look });
+  look.setAttribute("list", "film-style-ideas");
+  look.oninput = () => {
+    director.look = look.value;
+    edited();
+  };
+  const small = (text, label, onclick) => el("button", { type: "button", className: "btn-secondary dr-x", textContent: text, ariaLabel: label, title: label, onclick });
+  const people = plan.people.map((p, i) => {
+    const same = characters.filter((c) => c.name.toLowerCase() === p.name.trim().toLowerCase());
+    p.persona_id ??= (same.find((c) => chosenPeople.director.has(c.id)) || same[0])?.id || "";
+    if (p.persona_id && !characters.some((c) => c.id === p.persona_id)) p.persona_id = "";
+    const name = el("input", { type: "text", value: p.name, maxLength: 40, ariaLabel: `Name of person ${i + 1}` });
+    name.onchange = () => {
+      const to = name.value.trim();
+      if (!to) return (name.value = p.name);
+      const old = new RegExp(`(?<!\\w)${p.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\w)`, "g");
+      for (const s of plan.shots) {
+        s.what = s.what.replace(old, () => to);
+        s.line = s.line.replace(old, () => to);
+        if (s.speaker === p.name) s.speaker = to;
+      }
+      p.name = to;
+      edited();
+      drawDirector();
+    };
+    const who = el("select", { ariaLabel: `Who plays ${p.name}` }, new Option("New person", ""), ...characters.map((c) => new Option(c.name, c.id)));
+    who.value = p.persona_id;
+    who.onchange = () => {
+      p.persona_id = who.value;
+      edited();
+      drawDirector();
+    };
+    const looks = el("input", { type: "text", className: "dr-look", value: p.look || "", maxLength: 300, placeholder: "Looks like: age, hair, clothes", ariaLabel: `What ${p.name} looks like` });
+    looks.classList.toggle("hidden", Boolean(p.persona_id));
+    looks.oninput = () => {
+      p.look = looks.value;
+      edited();
+    };
+    return el("div", { className: "dr-person" }, el("span", { className: "person-slot" }, facePicture(characters.find((c) => c.id === p.persona_id) || { name: p.name }, "person-face")), name, who, p.persona_id ? el("span", { className: "muted tiny dr-look", textContent: "Uses the saved face" }) : looks,
+      small("×", `Take ${p.name} off the list`, () => {
+        plan.people.splice(i, 1);
+        edited();
+        drawDirector();
+      }));
+  });
+  const addPerson = el("button", { type: "button", className: "btn-link", textContent: "+ Add person" });
+  addPerson.onclick = () => {
+    plan.people.push({ name: `Person ${plan.people.length + 1}`, look: "" });
+    edited();
+    drawDirector();
+    box.querySelectorAll(".dr-person input")[(plan.people.length - 1) * 2]?.select();
+  };
+
+  const total = el("span", { className: "muted tiny" });
+  const drawTime = () => {
+    const long = plan.shots.reduce((n, s) => n + Number(s.seconds), 0);
+    total.textContent = `${plan.shots.length} ${plan.shots.length === 1 ? "shot" : "shots"}, ${Math.round(long)} seconds`;
+    const q = chosen();
+    time.textContent = nothing ? "No video model is ready. Open Models first." : `All clips take about ${directorTime(plan.shots.reduce((n, s) => n + clipTime(q, s.seconds), 0))}. You can leave the page, they are made one by one.`;
+  };
+  const shots = el("ol", { className: "dr-shots" }, ...plan.shots.map((s, i) => {
+    const what = el("textarea", { rows: 2, value: s.what, ariaLabel: `Shot ${i + 1}: what happens` });
+    what.oninput = () => {
+      s.what = what.value;
+      edited();
+    };
+    const who = el("select", { ariaLabel: `Shot ${i + 1}: who speaks` }, new Option("Nobody speaks", ""), ...plan.people.map((p) => new Option(`${p.name} says`, p.name)));
+    who.value = plan.people.some((p) => p.name === s.speaker) ? s.speaker : "";
+    const line = el("input", { type: "text", className: "dr-line", value: s.line, maxLength: 300, placeholder: "What they say", ariaLabel: `Shot ${i + 1}: what they say`, disabled: !who.value });
+    who.onchange = () => {
+      s.speaker = who.value;
+      line.disabled = !who.value;
+      edited();
+      if (who.value) line.focus();
+    };
+    line.oninput = () => {
+      s.line = line.value;
+      edited();
+    };
+    const place = el("input", { type: "text", className: "dr-place", value: s.place, maxLength: 200, placeholder: "Where, and the light", ariaLabel: `Shot ${i + 1}: where` });
+    place.oninput = () => {
+      s.place = place.value;
+      edited();
+    };
+    const secs = el("select", { ariaLabel: `Shot ${i + 1}: length` }, ...[...new Set([2, 3, 4, 5, 6, 8, 10, 12, 15, Number(s.seconds)])].sort((x, y) => x - y).map((n) => new Option(`${n} s`, n)));
+    secs.value = s.seconds;
+    secs.onchange = () => {
+      s.seconds = Number(secs.value);
+      edited();
+      drawTime();
+    };
+    return el("li", { className: "dr-shot" }, el("span", { className: "dr-shot-n", textContent: i + 1 }), el("div", { className: "dr-shot-fields" }, what, who, line, place, secs),
+      small("×", `Delete shot ${i + 1}`, () => {
+        plan.shots.splice(i, 1);
+        edited();
+        drawDirector();
+      }));
+  }));
+  const addShot = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: "+ Add shot" });
+  addShot.onclick = () => {
+    plan.shots.push({ title: `Shot ${plan.shots.length + 1}`, place: plan.shots[plan.shots.length - 1]?.place || "", what: "", speaker: "", line: "", seconds: 4 });
+    edited();
+    drawDirector();
+    box.querySelector(".dr-shot:last-child textarea").focus();
+  };
+  const joined = el("input", { type: "checkbox", checked: director.continuous });
+  joined.onchange = () => {
+    director.continuous = joined.checked;
+    directorKeep();
+  };
+  quality.onchange = () => {
+    director.quality = quality.value;
+    directorKeep();
+    drawTime();
+  };
+  const go = (text, cls, first) => {
+    const btn = el("button", { type: "button", className: `${cls} lg`, textContent: text, disabled: nothing || !plan.shots.length });
+    btn.onclick = () => directorMakeStory(btn, quality.value, first);
+    return btn;
+  };
+  const photos = qualityChoices.photo.length > 0;
+  drawTime();
+  box.replaceChildren(head, note,
+    el("div", { className: "dr-row" }, field("Make a", kinds), field("Quality", quality)),
+    el("div", { className: "drama-fields" }, field("Title", title), field("One look for every shot", look)),
+    el("div", {}, el("div", { className: "dock-label", textContent: "People" }), ...people, addPerson),
+    el("div", {}, el("div", { className: "row-between" }, el("h3", { textContent: "Shots" }), total), shots, addShot),
+    el("label", { className: "switch-row" }, joined, el("span", { textContent: "One unbroken take: every shot goes on from the end of the last one. For one place and one moment." })),
+    el("div", { className: "row-gap dr-go" }, photos ? go("Photos first, so I can check", "btn-primary", "photos") : "", go("Make all clips now", photos ? "btn-secondary" : "btn-primary", "clips"), go("Only open it", "btn-secondary", "")), time);
+}
+
+async function directorMakeOne(button, prompt, quality) {
+  if (!prompt) return showToast("There are no words yet", "error");
+  const b = director.brief;
+  const photo = b.kind === "photo";
+  const shape = $id("dr-shape").value;
+  const people = [...chosenPeople.director];
+  switchView(photo ? "photo" : "quick");
+  $id(photo ? "photo-prompt-input" : "quick-prompt-input").value = prompt; // ready for another try there
+  chosenPeople[photo ? "photo" : "quick"] = new Set(people);
+  drawPeoplePicker(photo ? "photo" : "quick");
+  document.querySelector(`#view-${photo ? "photo" : "quick"} [data-aspect="${shape}"]`)?.click();
+  const body = { task: photo ? "t2i" : "t2v", prompt, style: "", aspect: shape, resolution: photo ? "1080p" : "720p", quality, characters: people, ...(photo ? {} : { duration_sec: Number(b.seconds) || 5 }) };
+  if (photo) return createFrom(button, () => body, "photo", "photo-rendering", "photo-empty", (take) => take?.media_url && showPhotoOnStage(take, prompt));
+  return createFrom(button, () => body, "quick", "stage-rendering", "stage-empty", (take) => take?.media_url && showVideoOnStage(take));
+}
+
+async function directorMakeStory(button, quality, first) {
+  const b = director.brief;
+  button.disabled = true;
+  try {
+    const post = (url, body) => api(url, { method: "POST", body: JSON.stringify(body) });
+    const made = await post("/api/director/make", { ...b.plan, kind: b.kind, look: director.look, shape: $id("dr-shape").value, continuous: director.continuous });
+    await refreshCharacters();
+    await refreshProjects();
+    filmOpen = null;
+    if (first) await post(`/api/projects/${made.project_id}/generate-all`, { quality, ...(first === "photos" ? { backend: "scene-photo" } : {}) });
+    if (b.kind === "drama") {
+      localStorage.setItem("mf-quality-drama", (drama.quality = quality));
+      Object.assign(drama, { series: made.series_id, episode: made.episode_id, drawn: "" });
+      switchView("drama");
+    } else {
+      $id("film-quality").value = quality;
+      await selectProject(made.project_id);
+      switchView("shots");
+    }
+    await refreshJobs();
+    showToast(first ? `${made.shots} ${first} are being made` : "Ready. Nothing is being made yet.", "ok");
+  } catch (err) {
+    showToast(err.message, "error");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function initDirector() {
+  let kept = {};
+  try {
+    kept = JSON.parse(localStorage.getItem("mf-director")) || {};
+  } catch {}
+  for (const k of ["brief", "use", "quality", "continuous", "look"]) if (kept[k] !== undefined) director[k] = kept[k];
+  $id("dr-idea").value = kept.idea || "";
+  $id("dr-length").value = kept.length || "";
+  $id("dr-shape").value = kept.shape || "16:9";
+  $id("dr-exact").checked = Boolean(kept.exact);
+  chosenPeople.director = new Set(kept.people || []);
+  directorKind(kept.kind || "");
+  document.querySelectorAll("#dr-kind .seg").forEach((b) => (b.onclick = () => {
+    directorKind(b.dataset.kind);
+    directorKeep();
+  }));
+  $id("view-director").addEventListener("change", directorKeep);
+  $id("dr-idea").oninput = directorKeep;
+  $id("dr-idea").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !$id("dr-plan-btn").disabled) directorPlan();
+  });
+  $id("dr-plan-btn").onclick = directorPlan;
+  $id("dr-stop-btn").onclick = async () => {
+    const id = director.brief?.id;
+    clearTimeout(director.timer);
+    director.brief = null;
+    directorKeep();
+    drawDirector();
+    if (id) await api(`/api/director/brief/${id}/stop`, { method: "POST", body: "{}" }).catch(() => {});
+  };
+  document.querySelectorAll("[data-direct]").forEach((b) => (b.onclick = () => {
+    directorKind(b.dataset.direct);
+    switchView("director");
+    $id("dr-idea").focus();
+  }));
+  drawDirector();
+  directorFollow();
 }
 
 function setModelsTab(tab) {
@@ -4914,11 +5185,13 @@ function initDirectorStudio() {
             cast: castEl?.value.trim() || "",
             location: locEl?.value.trim() || "",
             aspect: aspectEl?.value || "16:9",
+            continuous: document.getElementById("dir-continuous").checked,
             auto_queue: false,
           }),
         });
         lastProjectId = res.project_id;
         const quality = resEl?.value || "good";
+        document.getElementById("film-quality").value = quality;
         const { queued_count } = await api(`/api/projects/${res.project_id}/generate-all`, { method: "POST", body: JSON.stringify({ backend: qualityChoices.photo.length ? "scene-photo" : "auto", quality }) });
         if (openFilmBtn) openFilmBtn.classList.remove("hidden");
         if (typeof refreshProjects === "function") await refreshProjects();
@@ -5153,7 +5426,7 @@ async function refreshCreatorProfiles() {
   if (!sel) return;
   const { profiles } = await api("/api/creator/profiles");
   sel.innerHTML =
-    `<option value="">Select creator…</option>` +
+    `<option value="">People you saved</option>` +
     (profiles || []).map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.niche)}</option>`).join("");
   if (activeCreatorId && (profiles || []).some((p) => p.id === activeCreatorId)) {
     sel.value = activeCreatorId;
@@ -5248,7 +5521,7 @@ function renderCalendarInspector(prof, item) {
   qBtn.className = "btn-primary btn-sm";
   qBtn.textContent = item.media_url ? "Re-render" : "Queue Shot";
   qBtn.onclick = async () => {
-    await api(`/api/creator/items/${item.id}/queue`, { method: "POST", body: JSON.stringify({ quality: "good" }) });
+    await api(`/api/creator/items/${item.id}/queue`, { method: "POST", body: JSON.stringify({ quality: "good", model_name: creatorModel }) });
     showToast(`Queued Day ${item.day_num}`, "info");
     pollCreatorProfile(prof.id);
   };
@@ -5290,6 +5563,7 @@ function renderCreatorDossier(prof) {
   if (!card) return;
   const p = prof || {
     name: document.getElementById("creator-name")?.value.trim() || "Maya",
+    persona_id: document.getElementById("creator-persona")?.value || null,
     niche: document.getElementById("creator-niche")?.value || "Lifestyle / Travel",
     age: document.getElementById("creator-age")?.value || 25,
     city: document.getElementById("creator-city")?.value.trim() || "Austin, TX",
@@ -5314,7 +5588,7 @@ function renderCreatorDossier(prof) {
   const left = document.createElement("div");
   left.className = "row-gap";
   left.style.gap = "12px";
-  left.innerHTML = `${face ? `<img class="creator-avatar" src="${face}" alt="" />` : `<div class="creator-avatar">${initials}</div>`}<div><strong style="font-size:15px">${esc(p.name || "Untitled Creator")}</strong> <span class="muted tiny">· ${p.age || 25} · ${esc(p.city || "Any city")}</span><div class="tiny muted">${esc(p.niche || "")}${p.personality ? ` — ${p.personality}` : ""}</div></div>`;
+  left.innerHTML = `${face ? `<img class="creator-avatar" src="${face}" alt="" />` : `<div class="creator-avatar">${initials}</div>`}<div><strong style="font-size:15px">${esc(p.name || "Untitled Creator")}</strong> <span class="muted tiny">· ${p.age || 25} · ${esc(p.city || "Any city")}</span><div class="tiny muted">${esc(p.niche || "")}${p.personality ? ` · ${esc(p.personality)}` : ""}</div></div>`;
   const goBtn = document.createElement("button");
   goBtn.type = "button";
   goBtn.className = "btn-secondary btn-sm";
@@ -5347,7 +5621,7 @@ function renderCreatorDossier(prof) {
   if (!chipRow.children.length) {
     const c = document.createElement("span");
     c.className = "muted tiny";
-    c.textContent = "Fill in the form, or press Surprise me.";
+    c.textContent = p.persona_id ? "The same face as in Characters." : "Fill in the form, or press Surprise me.";
     chipRow.appendChild(c);
   }
   card.appendChild(chipRow);
@@ -5441,7 +5715,7 @@ function renderCreatorGalleryAndCalendar(prof) {
           `</div>` +
           `<div class="cal-tile-body">` +
           `<div class="cal-tile-hook">${esc(it.hook)}</div>` +
-          (it.published_at ? `<span class="badge-status status-done" style="width:fit-content;font-size:10px">Published ✓</span>` : "") +
+          (it.published_at ? `<span class="badge-status status-done" style="width:fit-content;font-size:11px">Published ✓</span>` : "") +
           `</div>`;
         card.onclick = () => {
           selectedCalendarDayId = it.id;
@@ -5464,22 +5738,48 @@ async function loadCreatorProfile(profileId) {
   renderCreatorGalleryAndCalendar(prof);
 }
 
+// Which model makes a creator's photos. Only these two can look at the saved face; the others go by the words.
+const FACE_MODELS = { "qwen-image": "Most real", sensenova: "Smoother skin" };
+let creatorModel = "auto";
+function drawCreatorModels() {
+  const sel = document.getElementById("creator-model");
+  const mine = modelChoices.filter((c) => c.kind === "photo" && !c.blocker);
+  const group = (label, list) => {
+    const og = document.createElement("optgroup");
+    og.label = label;
+    og.append(...list.map((c) => new Option(FACE_MODELS[c.architecture] ? `${friendlyModel(c.name)}: ${FACE_MODELS[c.architecture].toLowerCase()}` : friendlyModel(c.name), c.model_id)));
+    return list.length ? [og] : [];
+  };
+  sel.replaceChildren(
+    new Option("Auto", "auto"),
+    ...group("Same face in every photo", mine.filter((c) => FACE_MODELS[c.architecture]).sort((a, b) => (a.architecture > b.architecture ? 1 : -1))),
+    ...group("New face every time", mine.filter((c) => !FACE_MODELS[c.architecture])),
+  );
+  sel.value = mine.some((c) => c.model_id === creatorModel) ? creatorModel : "auto";
+  const c = mine.find((x) => x.model_id === sel.value);
+  const real = mine.find((x) => x.architecture === "qwen-image");
+  document.getElementById("creator-model-note").textContent =
+    c?.architecture === "qwen-image" ? "Looks most like a real phone photo and keeps the face best. About 20 seconds a photo on an RTX 4080. It has no adult filter; the app always asks for clothed photos here."
+    : c && !FACE_MODELS[c.architecture] ? "This model cannot look at a saved face, so each photo shows a different person who fits the words."
+    : `Quick and keeps the face, with smoother skin. About 20 seconds a photo on an RTX 4080.${real ? " For the most real look, pick Qwen-Image." : ""}`;
+}
+
+const ownIdeas = () => document.getElementById("creator-ideas").value.split("\n").map((x) => x.trim()).filter(Boolean);
+
 function pollCreatorProfile(profileId) {
   if (creatorPollTimer) clearInterval(creatorPollTimer);
-  let tries = 0;
   creatorPollTimer = setInterval(async () => {
-    tries += 1;
     await loadCreatorProfile(profileId);
     const { jobs } = await api("/api/jobs");
     const active = jobs.some((j) => j.state === "queued" || j.state === "running");
-    if (!active || tries > 60) {
+    if (!active) {
       clearInterval(creatorPollTimer);
       creatorPollTimer = null;
       const st = document.getElementById("creator-pack-status");
-      if (st) st.textContent = active ? "Rendering…" : "All shots ready";
-      if (!active) showToast("Instagram pack ready", "ok");
+      if (st) st.textContent = "All shots ready";
+      showToast("Instagram pack ready", "ok");
     }
-  }, 500);
+  }, 2000);
 }
 
 async function initCreatorStudio() {
@@ -5539,16 +5839,41 @@ async function initCreatorStudio() {
       if (!el) return;
       el.innerHTML = items.map((x) => `<option value="${esc(valFn(x))}">${esc(lblFn(x))}</option>`).join("");
     };
+    creatorModel = meta.model;
+    drawCreatorModels();
+    document.getElementById("creator-model").onchange = (e) => {
+      creatorModel = e.target.value;
+      drawCreatorModels();
+    };
     fill("creator-niche", meta.niches, (x) => x, (x) => x);
     fill("creator-format", meta.formats, (x) => x.id, (x) => x.label);
-    fill("creator-pack", meta.packs, (x) => x.id, (x) => x.label);
+    fill("creator-pack", [...meta.packs, { id: "own", label: "My own photos: I describe them" }], (x) => x.id, (x) => x.label);
     fill("creator-camera", ["", ...meta.cameras], (x) => x, (x) => x || "Auto (Pack default)");
     fill("creator-lighting", ["", ...meta.lighting], (x) => x, (x) => x || "Auto (Pack default)");
     fill("creator-expression", ["", ...meta.expressions], (x) => x, (x) => x || "Auto (Pack default)");
-    fill("creator-studio-room", ["", ...meta.rooms], (x) => x, (x) => x || "Creator default room");
+    fill("creator-room-list", meta.rooms, (x) => x, (x) => x);
+    fill("creator-outfits", meta.wardrobes, (x) => x, (x) => x);
+    const own = () => {
+      const on = document.getElementById("creator-pack").value === "own";
+      document.getElementById("creator-own").classList.toggle("hidden", !on);
+      for (const [id, usual] of [["creator-studio-room", "This person's usual place"], ["creator-outfit", "This person's usual outfit"]]) document.getElementById(id).placeholder = on ? "The same for all, or leave empty" : usual;
+      for (const id of ["creator-camera", "creator-lighting", "creator-expression"]) document.getElementById(id).options[0].textContent = on ? "As I describe it" : "Auto (Pack default)";
+      const n = ownIdeas().length;
+      document.getElementById("creator-generate-pack-btn").textContent = !on ? "Make the photos" : n > 1 ? `Make ${n} photos` : "Make the photo";
+    };
+    document.getElementById("creator-pack").onchange = own;
+    document.getElementById("creator-ideas").oninput = own;
   } catch {
     // ignore
   }
+
+  const faceSel = document.getElementById("creator-persona");
+  faceSel.onchange = () => {
+    const who = characters.find((c) => c.id === faceSel.value);
+    if (who) document.getElementById("creator-name").value = who.name;
+    document.getElementById("creator-looks").classList.toggle("hidden", Boolean(who)); // the character already has a look
+    renderCreatorDossier(null);
+  };
 
   const sel = document.getElementById("creator-profile-select");
   if (sel) sel.onchange = () => { if (sel.value) loadCreatorProfile(sel.value).catch(console.error); };
@@ -5558,6 +5883,9 @@ async function initCreatorStudio() {
     randBtn.onclick = async () => {
       const niche = document.getElementById("creator-niche").value;
       const r = await api("/api/creator/randomize", { method: "POST", body: JSON.stringify({ niche }) });
+      document.getElementById("creator-persona").value = ""; // the surprise is a new face
+      document.getElementById("creator-looks").classList.remove("hidden");
+      document.getElementById("creator-more").open = true;
       document.getElementById("creator-name").value = r.name;
       document.getElementById("creator-age").value = String(r.age);
       document.getElementById("creator-city").value = r.city;
@@ -5577,11 +5905,13 @@ async function initCreatorStudio() {
   const saveBtn = document.getElementById("creator-save-btn");
   if (saveBtn) {
     saveBtn.onclick = async () => {
+      const personaId = document.getElementById("creator-persona").value;
       const name = document.getElementById("creator-name").value.trim() || "Maya";
       const prof = await api("/api/creator/profiles", {
         method: "POST",
         body: JSON.stringify({
           name,
+          persona_id: personaId || null,
           niche: document.getElementById("creator-niche").value,
           age: Number(document.getElementById("creator-age").value || 25),
           city: document.getElementById("creator-city").value.trim(),
@@ -5611,6 +5941,12 @@ async function initCreatorStudio() {
         showToast("Create or select a creator profile first", "error");
         return;
       }
+      const own = document.getElementById("creator-pack").value === "own";
+      if (own && !ownIdeas().length) {
+        showToast("Describe at least one photo", "error");
+        document.getElementById("creator-ideas").focus();
+        return;
+      }
       const res = await api(`/api/creator/profiles/${activeCreatorId}/generate-pack`, {
         method: "POST",
         body: JSON.stringify({
@@ -5620,6 +5956,9 @@ async function initCreatorStudio() {
           lighting: document.getElementById("creator-lighting").value,
           expression: document.getElementById("creator-expression").value,
           location: document.getElementById("creator-studio-room").value,
+          wardrobe: document.getElementById("creator-outfit").value,
+          ideas: own ? ownIdeas() : null,
+          model_name: creatorModel,
           quality: "good",
         }),
       });

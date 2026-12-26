@@ -20,15 +20,18 @@ from engine.timeline import hires_upscale_media
 MIN_FREE_MIB = 5000  # below this even streaming spills into shared memory, which slows every program on the card
 
 
-def _check_free_vram() -> None:
+QWEN_FREE_MIB = 10500  # Qwen-Image's text reader (Qwen3-VL 8B) has to fit on the card in one piece
+
+
+def _check_free_vram(needed: int = MIN_FREE_MIB) -> None:
     from engine.config import _probe_nvidia_smi
 
     card = _probe_nvidia_smi() or {}
     free = card.get("vram_free_mib")
-    if free is not None and free < MIN_FREE_MIB:
-        if card.get("vram_total_mib", MIN_FREE_MIB) < MIN_FREE_MIB:  # waiting would never help
-            raise RuntimeError(f"This graphics card is too small: a render needs {MIN_FREE_MIB / 1024:.0f} GB of free memory.")
-        raise GpuBusy(free, MIN_FREE_MIB)
+    if free is not None and free < needed:
+        if card.get("vram_total_mib", needed) < needed:  # waiting would never help
+            raise RuntimeError(f"This graphics card is too small: a render needs {needed / 1024:.0f} GB of free memory.")
+        raise GpuBusy(free, needed)
 
 
 VRAM_PROFILES: dict[str, dict] = {
@@ -228,6 +231,49 @@ def _reference_photo(path: str):
     return ImageOps.fit(photo, (w, h))
 
 
+def read_clip(path: str, start: float, size: tuple[int, int], count: int):
+    """(N, H, W, 3) bytes at 24 fps, cut to a length H3 can make: 17n + 5 frames, at least 22 (about a second)."""
+    import subprocess
+
+    import numpy as np
+
+    w, h = size
+    res = subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-i", str(path), "-map", "0:v:0", "-frames:v", str(count), "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-vf", f"fps=24,scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}", "-"],
+        capture_output=True, timeout=300,
+    )
+    frames = np.frombuffer(res.stdout[: len(res.stdout) // (w * h * 3) * (w * h * 3)], np.uint8).reshape(-1, h, w, 3)
+    if len(frames) < 22:
+        raise RuntimeError("There is less than a second of video from that start point. Start earlier, or use a longer clip.")
+    return frames[: (len(frames) - 5) // 17 * 17 + 5].copy()
+
+
+def read_end(path: str, size: tuple[int, int], count: int, rate: int):
+    """The last `count` frames of a clip as (count, H, W, 3) bytes at 24 fps, and the sound under them as (2, samples), or None when it has none."""
+    import subprocess
+
+    import numpy as np
+    import torch
+
+    w, h = size
+    length = float(subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=duration", "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=30, check=True,
+    ).stdout.strip().strip(","))
+    start = ["ffmpeg", "-v", "error", "-ss", f"{max(0.0, length - (count + 0.5) / 24):.4f}", "-i", str(path)]
+    raw = subprocess.run(
+        [*start, "-map", "0:v:0", "-vf", f"fps=24,scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        capture_output=True, timeout=300, check=True,
+    ).stdout
+    frames = np.frombuffer(raw[: len(raw) // (w * h * 3) * (w * h * 3)], np.uint8).reshape(-1, h, w, 3)[-count:].copy()
+    if len(frames) < count:
+        raise RuntimeError("The shot before is shorter than a second, too short to go on from.")
+    sound = subprocess.run([*start, "-map", "0:a:0?", "-ac", "2", "-ar", str(rate), "-f", "f32le", "-"], capture_output=True, timeout=300).stdout
+    need = round(count / 24 * rate)
+    sound = torch.from_numpy(np.frombuffer(sound[: len(sound) // 8 * 8], np.float32).reshape(-1, 2).T.copy())
+    return frames, sound[:, -need:] if sound.shape[1] >= need else None
+
+
 def level_sound(audio):
     """H3 often makes very quiet sound (-33 dB). Raise it to about -20 dB, never above -1 dB peak, at most 15 dB; silence stays silent."""
     loud, peak = float(audio.float().pow(2).mean().sqrt()), float(audio.abs().max())
@@ -320,27 +366,36 @@ class TorchCudaBackend(EngineBackend):
             "accelerators": accelerators,
         }
 
-    def _generate_sensenova(self, req, output_dir: Path, progress_cb, info: dict, accel_profile: str, steps: int, guidance: float, t0: float):
+    def _generate_photo(self, req, arch: str, output_dir: Path, progress_cb, info: dict, accel_profile: str, steps: int, guidance: float, t0: float):
+        """SenseNova and Qwen-Image: photos from words, from a photo to change, or of the people in some photos."""
         import gc
 
-        from PIL import Image
+        from PIL import Image, ImageOps
         import torch
 
-        from engine.backends import native_loader, native_sensenova, weight_stream
+        from engine.backends import native_loader, native_qwen, native_sensenova, weight_stream
         from engine.config import EngineConfig, _probe_nvidia_smi
 
         if req.task != "t2i":
-            raise RuntimeError("SenseNova makes photos. Pick a video model such as MiniMax H3.")
+            raise RuntimeError("SenseNova and Qwen-Image make photos. Pick a video model such as MiniMax H3.")
         photos, width, height = [], req.width, req.height
+        qwen = arch == "qwen-image"
+        GOOD = 1024 * 1024 if qwen else 1920 * 1080  # fewer pixels than this give burnt colours and melted faces
         if req.start_image:
-            from PIL import ImageOps
-
             photo = ImageOps.exif_transpose(Image.open(req.start_image)).convert("RGBA")
             photos = [Image.alpha_composite(Image.new("RGBA", photo.size, "white"), photo).convert("RGB")]
-            width, height = native_sensenova.size_like(photo.size, min(width * height, 2048**2))  # an edit keeps the photo's shape
+            width, height = native_sensenova.size_like(photo.size, max(GOOD, min(width * height, 2048**2)))  # an edit keeps the photo's shape
         elif req.reference_images:  # a new picture of the people in these photos, in the size asked for
-            photos = [_reference_photo(p) for p in req.reference_images]
-        plan = compute_turbo_hd_plan(width, height, "t2i", "sensenova", accel_profile, native_cap=None if req.start_image else 2048)
+            if qwen:
+                from engine.backends.face_fix import head_shot
+
+                photos = [head_shot(ImageOps.exif_transpose(Image.open(p)).convert("RGB"), req.face_finder) for p in req.reference_images]
+            else:
+                photos = [_reference_photo(p) for p in req.reference_images]
+        plan = compute_turbo_hd_plan(width, height, "t2i", arch, accel_profile, native_cap=None if req.start_image else 2048)
+        if plan["gen_width"] * plan["gen_height"] < GOOD * 0.9:  # drawn large, then made as small as asked
+            plan["gen_width"], plan["gen_height"] = native_sensenova.size_like((width, height), GOOD)
+            plan["upscale_needed"] = False
         gc.collect()
         torch.cuda.empty_cache()
         # Other apps use the same card; what does not fit is streamed from memory.
@@ -348,17 +403,27 @@ class TorchCudaBackend(EngineBackend):
         data_dir = EngineConfig().data_dir
         try:
             torch.cuda.set_per_process_memory_fraction(min(1.0, max(0.1, (free_mib + 1000) / (torch.cuda.get_device_properties(0).total_memory >> 20))))
-            out = native_sensenova.generate(
+            out = native_qwen.generate(
+                model_path=req.model_path, vae_path=req.vae_path, encoder_path=req.text_encoders["qwen"], loras=req.lora_paths or [],
+                tokenizer=native_loader._tokenizer("minimax-h3", data_dir), prompt=req.prompt, negative=req.negative_prompt or "",  # H3's reader has the same words
+                width=plan["gen_width"], height=plan["gen_height"], steps=steps, seed=int(req.seed), guidance=guidance, few_steps=guidance == 1.0,
+                free_mib=free_mib, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache", photos=photos,
+                seen_size=native_qwen.SEEN if req.start_image else native_qwen.FACE_SEEN,
+            ) if qwen else native_sensenova.generate(
                 model_path=req.model_path, loras=req.lora_paths or [], tokenizer=native_loader._tokenizer("sensenova", data_dir), prompt=req.prompt,
                 width=plan["gen_width"], height=plan["gen_height"], steps=steps, seed=int(req.seed), guidance=guidance,
                 free_mib=free_mib, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache", photos=photos,
+                face_finder=req.face_finder if req.reference_images and req.lora_paths else None,  # the redraw needs the 8-step LoRA
             )
         finally:
             weight_stream.close_streams()
             weight_stream.free_locked_memory()
             torch.cuda.set_per_process_memory_fraction(1.0)
         media_path = output_dir / f"{req.job_id}.png"
-        Image.fromarray((out["image"].permute(1, 2, 0) * 255).round().byte().numpy()).save(media_path)
+        picture = Image.fromarray((out["image"].permute(1, 2, 0) * 255).round().byte().numpy())
+        if picture.width > plan["target_width"]:
+            picture = picture.resize((plan["target_width"], plan["target_height"]), Image.LANCZOS)
+        picture.save(media_path)
         if plan["upscale_needed"]:
             media_path = hires_upscale_media(media_path, output_dir / f"{req.job_id}_hd.png", plan["target_width"], plan["target_height"])
         return GenerationResult(
@@ -367,7 +432,7 @@ class TorchCudaBackend(EngineBackend):
             provenance={
                 "backend": self.name, "gpu_name": info["gpu_name"], "accel_profile": accel_profile, "seed": req.seed, "steps": steps,
                 "peak_vram_gib": round(torch.cuda.max_memory_allocated() / 2**30, 3), "model_path": req.model_path,
-                "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"], "guidance_scale": guidance,
+                "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"], "faces_redrawn": out.get("faces", 0), "guidance_scale": guidance,
                 "gen_size": [plan["gen_width"], plan["gen_height"]], "edited_photo": Path(req.start_image).name if req.start_image else None, "character_photos": [Path(p).name for p in req.reference_images or []],
             },
         )
@@ -381,7 +446,7 @@ class TorchCudaBackend(EngineBackend):
         from PIL import Image, ImageOps  # type: ignore[import-not-found]
         import torch  # type: ignore[import-not-found]
 
-        from engine.backends import native_h3, native_loader, native_ltx, weight_stream
+        from engine.backends import face_fix, native_h3, native_loader, native_ltx, rtx_upscale, weight_stream
         from engine.config import EngineConfig, _probe_nvidia_smi
 
         ltx = arch == "ltx"
@@ -392,15 +457,19 @@ class TorchCudaBackend(EngineBackend):
             vae_name = "ltx-2.5-audio-vae" if ltx else "minimax_h3_audio_vae"
             raise RuntimeError(f"{label} needs its audio VAE ({vae_name}). Scan the folder that holds it.")
         plan = video_size_plan(req, arch, req.accel_profile, vcfg)
+        gc.collect()
+        torch.cuda.empty_cache()
+        # Other apps use the same card; running into shared memory is far slower than streaming a few more blocks.
+        free_mib = ((_probe_nvidia_smi() or {}).get("vram_free_mib") or 0) - 1500
+        if not ltx:
+            size = native_h3.fit_size(plan["gen_width"], plan["gen_height"], round(req.duration_sec * native_h3.FPS) + (native_h3.CARRIED if req.context_video else 0), free_mib, 2 if req.source_video else 1)
+            if size != (plan["gen_width"], plan["gen_height"]):
+                plan |= {"gen_width": size[0], "gen_height": size[1], "upscale_needed": True}
         size = (plan["gen_width"], plan["gen_height"])
         def photo(path: str | None):
             return ImageOps.fit(ImageOps.exif_transpose(Image.open(path)).convert("RGB"), size) if path and req.task == "i2v" else None
 
         image = photo(req.start_image)
-        gc.collect()
-        torch.cuda.empty_cache()
-        # Other apps use the same card; running into shared memory is far slower than streaming a few more blocks.
-        free_mib = ((_probe_nvidia_smi() or {}).get("vram_free_mib") or 0) - 1500
         data_dir, engine = EngineConfig().data_dir, native_ltx if ltx else native_h3
         if ltx:
             steps = native_ltx.STEPS
@@ -409,10 +478,16 @@ class TorchCudaBackend(EngineBackend):
             extra = {
                 "text_encoder": req.text_encoders["qwen"], "tokenizer": native_loader._tokenizer(arch, data_dir), "steps": steps,
                 "end_image": photo(req.end_image), "references": [_reference_photo(p) for p in req.reference_images or []],
+                "face_finder": req.face_finder if steps >= 8 else None,
+                "start_photo": ImageOps.exif_transpose(Image.open(req.start_image)).convert("RGB") if image is not None else None,
             }
+            if req.context_video:
+                extra["before"] = read_end(req.context_video, size, native_h3.CARRIED, native_h3.SOUND_RATE)
+            if req.source_video:
+                extra["clip"] = read_clip(req.source_video, req.source_start, size, native_h3.count_frames(round(req.duration_sec * native_h3.FPS)))
         settings = dict(
             model_path=req.reference_model_path or req.model_path, video_vae=req.vae_path, audio_vae=req.audio_vae_path, loras=req.lora_paths or [], prompt=req.prompt,
-            width=size[0], height=size[1], num_frames=round(req.duration_sec * engine.FPS), seed=int(req.seed),
+            width=size[0], height=size[1], num_frames=len(extra["clip"]) if req.source_video else round(req.duration_sec * engine.FPS), seed=int(req.seed),
             image=image, progress_cb=progress_cb, cache_dir=data_dir / "prompt_cache", **extra,
         )
         total_mib = torch.cuda.get_device_properties(0).total_memory >> 20
@@ -437,17 +512,35 @@ class TorchCudaBackend(EngineBackend):
         audio = level_sound(out["audio"])
         silent, wav = output_dir / f"{req.job_id}_silent.mp4", output_dir / f"{req.job_id}.wav"
         media_path = output_dir / f"{req.job_id}.mp4"
-        export_to_video(list(out["frames"]), str(silent), fps=engine.FPS)
+        paste, enlarge = None, plan["upscale_needed"]
+        if out.get("faces"):
+            def paste(frame, number):
+                return face_fix.paste_all(frame, number, out["faces"], *size)
+
+            if not (enlarge and rtx_upscale.available()):  # FFmpeg enlarges the whole clip at once, so the faces go in before
+                for i, f in enumerate(out["frames"]):
+                    out["frames"][i] = paste(torch.from_numpy(f).cuda().permute(2, 0, 1).float(), i).permute(1, 2, 0).cpu().numpy()
+                paste = None
+        export_to_video(list(out["frames"]), str(silent), fps=engine.FPS, quality=9)  # the usual 5 smears fine detail, and the next shot may go on from this file
         with wave.open(str(wav), "wb") as f:
             f.setnchannels(audio.shape[0])
             f.setsampwidth(2)
             f.setframerate(out["sampling_rate"])
             f.writeframes((audio.clamp(-1, 1) * 32767).short().T.contiguous().numpy().tobytes())
-        add_sound(silent, wav, media_path, len(out["frames"]) / engine.FPS)
+        if req.source_video:  # the clip keeps its own sound
+            import subprocess
+
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-ss", f"{req.source_start:.3f}", "-i", req.source_video, "-i", str(silent), "-map", "1:v", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                 "-t", f"{len(out['frames']) / engine.FPS:.6f}", str(media_path)],
+                capture_output=True, text=True, timeout=300, check=True,
+            )
+        else:
+            add_sound(silent, wav, media_path, len(out["frames"]) / engine.FPS)
         silent.unlink(missing_ok=True)
         wav.unlink(missing_ok=True)
         if plan["upscale_needed"]:
-            media_path = hires_upscale_media(media_path, output_dir / f"{req.job_id}_hd.mp4", plan["target_width"], plan["target_height"])
+            media_path = hires_upscale_media(media_path, output_dir / f"{req.job_id}_hd.mp4", plan["target_width"], plan["target_height"], paste)
         duration = len(out["frames"]) / engine.FPS
         return GenerationResult(
             backend=self.name,
@@ -459,6 +552,7 @@ class TorchCudaBackend(EngineBackend):
                 "backend": self.name, "gpu_name": info["gpu_name"], "accel_profile": req.accel_profile, "seed": req.seed, "steps": steps,
                 "model_path": req.reference_model_path or req.model_path, "vae_path": req.vae_path, "audio_vae_path": req.audio_vae_path,
                 "text_encoders": req.text_encoders, "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"],
+                "faces_redrawn": len(out.get("faces") or []),
                 "scheduler": "FlowMatchEulerDiscreteScheduler" if ltx else "MiniMaxH3Scheduler", "sound": True,
             },
         )
@@ -531,14 +625,14 @@ class TorchCudaBackend(EngineBackend):
             if native and use_directml:
                 raise RuntimeError(f"{model_p.name} needs an NVIDIA GPU as a single file.")
             if pipe is None:
-                _check_free_vram()
+                _check_free_vram(QWEN_FREE_MIB if arch == "qwen-image" else MIN_FREE_MIB)
         if native:
             from engine.backends import native_loader
 
         if req.end_image and arch != "minimax-h3":
             raise ValueError("Only MiniMax H3 can end on a chosen photo")
-        if req.task == "t2i" and req.start_image and arch != "sensenova":
-            raise ValueError("Only SenseNova can change a photo")
+        if req.task == "t2i" and req.start_image and arch not in ("sensenova", "qwen-image"):
+            raise ValueError("Only SenseNova and Qwen-Image can change a photo")
         photos = [p for p in (req.start_image, req.end_image) if p]
         if req.task == "i2v" and (not photos or not all(Path(p).is_file() for p in photos)):
             raise ValueError("Image-to-video needs a start image")
@@ -550,8 +644,9 @@ class TorchCudaBackend(EngineBackend):
             steps = max(steps, MIN_STEPS.get(arch, 4))  # 4 steps without a speed-up LoRA gave a nearly black Wan clip and noisy H3
         if model_p.is_file() and arch in ("minimax-h3", "ltx"):
             return self._generate_with_sound(req, arch, output_dir, progress_cb, info, vcfg, steps, t0)
-        if arch == "sensenova":
-            return self._generate_sensenova(req, output_dir, progress_cb, info, accel_profile, steps, 1.0 if speed_up is not None else eff_guidance or 4.0, t0)
+        if arch in ("sensenova", "qwen-image"):
+            full = 5.0 if arch == "qwen-image" else 4.0
+            return self._generate_photo(req, arch, output_dir, progress_cb, info, accel_profile, steps, 1.0 if speed_up is not None else eff_guidance or full, t0)
         embeds: dict = {}
         if native:
             from engine.config import EngineConfig

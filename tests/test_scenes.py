@@ -43,6 +43,8 @@ class SceneTests(unittest.TestCase):
             for word in ("turn around", "says", "<d>", "soundscape", "[Shot", "He knows"):
                 self.assertNotIn(word, still)
         self.assertIn("Image-2 is Kai", scene_prompt("A roof.", ["Maya", "Kai"]))
+        self.assertTrue(scene_prompt("A roof.", ["Maya"], "qwen-image").startswith("A roof."))  # person first made it copy their photo
+        self.assertIn("picture 2 is Kai", scene_prompt("A roof.", ["Maya", "Kai"], "qwen-image"))
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -105,6 +107,50 @@ class SceneTests(unittest.TestCase):
         self.card.seen.clear()
         self.run_jobs([s.quick_create("@Maya on a beach", task="t2i", model_name="photo")["job"]])
         self.assertEqual(self.card.seen[0].reference_images, [s.db.get_persona(maya["id"])["face_media"]])
+
+    def test_people_in_a_video_are_drawn_from_their_own_photo(self):
+        face = Path(self.tmp.name) / "media" / "lena.png"
+        face.parent.mkdir(parents=True, exist_ok=True)
+        face.write_bytes(b"x")
+        who = self.studio.db.create_persona("Lena", "")
+        self.studio.db.update_persona(who["id"], face_media=str(face))
+        self.studio._reference_model = lambda _w="": "ref2va.safetensors"
+        self.run_jobs([self.studio.quick_create("@Lena waves.", characters=[who["id"]], quality="good")["job"]])
+        clip, = self.card.seen  # no scene photo is made first
+        self.assertEqual((clip.reference_images, clip.reference_model_path), ([str(face)], "ref2va.safetensors"))
+        self.assertIn("<Subject 1> is Lena in <Picture 1>", clip.prompt)
+        self.assertNotIn("@", clip.prompt)
+
+    def test_photos_of_a_person_use_the_quick_setting(self):
+        fast = {**PHOTO, "id": "fast", "steps": 8, "lora_paths": ["8step.safetensors"]}
+        self.studio.quality_choices = lambda: {"video": [GOOD], "photo": [fast, PHOTO]}
+        self.studio.character_for("Maya")
+        for prompt, steps in (("@Maya on a beach", [50, 8]), ("A beach", [50])):  # the portrait itself is made with the best one
+            self.card.seen.clear()
+            self.run_jobs([self.studio.quick_create(prompt, task="t2i", model_name="photo", quality="best")["job"]])
+            self.assertEqual([r.steps for r in self.card.seen], steps)
+
+    def test_a_person_goes_into_an_existing_clip(self):
+        clip = Path(self.tmp.name) / "phone.mp4"
+        clip.write_bytes(b"clip")
+        s = self.studio
+        s._resolve_clip = lambda ref: (str(clip), 1080, 1920)
+        s._reference_model, s._reference_speed, s._swap_lora = lambda *_: "ref2va.safetensors", lambda: ["ref2v_8step.safetensors"], lambda: "swap.safetensors"
+        s.model_choices = lambda: [{"model_id": "h3", "architecture": "minimax-h3", "blocker": None}]
+        lena, omar = s.character_for("Lena"), s.character_for("Omar")
+        s.db.update_persona(lena["id"], traits="wavy red hair")
+        make = lambda **kw: s.quick_create("the man in the black suit", **{"source_video": "x", "duration_sec": 9, "characters": [lena["id"]], **kw})  # noqa: E731
+        for wrong in ({"characters": []}, {"characters": [lena["id"], omar["id"]]}, {"task": "i2v"}):
+            with self.assertRaises(ValueError):
+                make(**wrong)
+        self.run_jobs([make(source_start=2)["job"]])
+        req = self.card.seen[-1]
+        self.assertEqual((req.source_video, req.source_start, req.steps, len(req.reference_images)), (str(clip), 2.0, 8, 1))
+        self.assertEqual(req.lora_paths, ["ref2v_8step.safetensors", "swap.safetensors"])
+        self.assertLess(req.width, req.height)
+        self.assertLessEqual(req.duration_sec, 5.2)
+        self.assertIn("Replace the man in the black suit in <Video 1> with the character in <Picture 1>, Lena: wavy red hair.", req.prompt)
+        self.assertEqual(req.prompt.count("black suit"), 1)  # named twice, the old look comes back
 
 
 if __name__ == "__main__":

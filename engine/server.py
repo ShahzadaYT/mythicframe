@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
@@ -43,13 +44,15 @@ from engine.chainer import (
     run_swap_chain,
 )
 from engine.compiler import compile_comfy_workflow
-from engine import config as engine_config
+from engine import config as engine_config, writer
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher, build_openapi_schema
 from engine.library import find_model_folders, is_inside, library_target, place_in_library, same_file_keys
 from engine.models import inspect_model_file, scan_models_folder
 from engine.pipeline import (
+    ADULT_ONLY,
+    plain_blocker,
     H3_REFERENCE_BLOCKER,
     _classify_record,
     distilled_steps,
@@ -76,7 +79,7 @@ from engine.safety import (
     safe_resolve_path,
 )
 from engine.director import compile_beat_cards, list_director_meta, plan_director_storyboard
-from engine.scenes import portrait_prompt, scene_prompt
+from engine.scenes import portrait_prompt, scene_prompt, swap_prompt
 from engine.story import compile_shot_prompt, plan_film_from_script
 from engine.datasets import (
     build_body_prompt,
@@ -182,6 +185,7 @@ class MythicStudio:
         self.config = config or EngineConfig()
         self.config.ensure_dirs()
         self.db = StudioDB(self.config.db_path)
+        self._brief: dict[str, Any] = {}  # the Director's plan being written: one at a time
         self.registry = BackendRegistry(providers_file=self.config.data_dir / "api_providers.json")
         self.pipeline = PipelineManager()
         cuda_be = self.registry._by_name.get("torch_cuda")
@@ -359,13 +363,15 @@ class MythicStudio:
         lighting: str = "",
         expression: str = "",
         model_name: str | None = None,
-        steps: int = 12,
+        steps: int = 0,
         quality: str = "",
+        ideas: list[str] | None = None,
     ) -> dict[str, Any]:
         prof = self.db.get_creator_profile(profile_id)
         if not prof:
             raise KeyError(f"Creator profile not found: {profile_id}")
         who = self._creator_character(prof)
+        model_name, steps = self._creator_model(model_name, steps)
         fmt = INSTAGRAM_FORMATS.get(fmt_id) or INSTAGRAM_FORMATS["feed-4x5"]
         prompts = build_instagram_shot_prompts(
             prof,
@@ -375,6 +381,7 @@ class MythicStudio:
             wardrobe=wardrobe,
             lighting=lighting,
             expression=expression,
+            ideas=ideas,
         )
         proj = self.db.get_or_create_project(f"IG · {prof['name']}", "Instagram AI Realistic Creator")
         items = []
@@ -409,6 +416,17 @@ class MythicStudio:
             items.append(item)
         return {"profile_id": profile_id, "queued_count": len(items), "items": items}
 
+    def _creator_model(self, model_name: str | None, steps: int) -> tuple[str | None, int]:
+        """The photo model for a creator's posts. One picked on the page is remembered, so the 30 days and Autopilot use it too."""
+        if model_name:
+            self.db.set_setting("creator_model", model_name)
+        wanted = model_name or self.db.get_setting("creator_model") or "auto"
+        found = next((c for c in self.model_choices() if c["model_id"] == wanted), None)
+        if wanted == "auto" or not (found or model_name):  # the remembered file is gone
+            return None, steps or 12
+        usual = {"sdxl": 8 if "lightning" in found["name"].lower() else 30, "z-image": 9} if found else {}
+        return wanted, steps or usual.get(found["architecture"] if found else "", 12)
+
     def _creator_character(self, prof: dict) -> str:
         """The saved character behind a creator, so every post shows the same face."""
         if prof.get("persona_id") and self.db.get_persona(prof["persona_id"]):
@@ -433,7 +451,7 @@ class MythicStudio:
         *,
         fmt_id: str = "feed-4x5",
         model_name: str | None = None,
-        steps: int = 12,
+        steps: int = 0,
         quality: str = "",
     ) -> dict[str, Any]:
         item = self.db.get_creator_item(item_id)
@@ -445,6 +463,7 @@ class MythicStudio:
         fmt = INSTAGRAM_FORMATS.get(fmt_id) or (
             INSTAGRAM_FORMATS["story-9x16"] if "9:16" in item.get("format", "") else INSTAGRAM_FORMATS["feed-4x5"]
         )
+        model_name, steps = self._creator_model(model_name, steps)
         proj = self.db.get_or_create_project(f"IG · {prof['name']}", "Instagram AI Realistic Creator")
         shot = self.db.add_shot(
             proj["id"],
@@ -519,7 +538,7 @@ class MythicStudio:
         if not media_path_str or not Path(media_path_str).is_file():
             queued = self.queue_creator_calendar_day(item["id"])
             jid = queued["job_id"]
-            deadline = time.time() + 60.0
+            deadline = time.time() + 900.0
             job = None
             while time.time() < deadline:
                 job = self.db.get_job(jid)
@@ -572,16 +591,14 @@ class MythicStudio:
         out["output_srt_url"] = self._media_url(ep.get("output_srt"))
         out["output_fcpxml_url"] = self._media_url(ep.get("output_fcpxml"))
         proj = self.db.get_project(ep["project_id"])
-        latest_by_shot: dict[str, dict] = {}
-        if proj:
-            for t in proj.get("takes", []):
-                sid = t.get("shot_id")
-                if sid:
-                    latest_by_shot[sid] = t
-        beats_out = []
-        for b in ep.get("beats", []):
-            bo = dict(b)
-            t = latest_by_shot.get(b.get("shot_id") or "")
+        beats_out, beats = [], {b.get("shot_id"): b for b in ep.get("beats", [])}
+        for shot in (proj or {}).get("shots", []):  # the timeline decides what is in the episode, in which order and how long
+            bo = dict(beats.get(shot["id"]) or {"shot_id": shot["id"], "beat_type": "reaction", "speaker": "", "emotion": "", "dialogue": "", "camera": ""})
+            t = self._current_take(shot, proj["takes"])
+            said = re.search(r'([^\s".,]+) says[^"]*"([^"]+)"', shot["prompt"])
+            if shot["prompt"] != bo.get("prompt"):  # its words were changed: the captions follow
+                bo["speaker"], bo["dialogue"] = (said[1], said[2]) if said else ("", "")
+            bo["prompt"], bo["duration_sec"] = shot["prompt"], (t or {}).get("duration_sec") or shot["duration_sec"]
             if t:
                 bo["take_id"] = t["id"]
                 bo["media_url"] = self._media_url(t.get("media_path"))
@@ -594,7 +611,6 @@ class MythicStudio:
                 bo["media_path"] = None
                 bo["take_status"] = None
                 bo["rendered"] = False
-            shot = next((x for x in (proj or {}).get("shots", []) if x["id"] == b.get("shot_id")), {})
             bo["photo_url"] = self._scene_photo_url(shot)
             beats_out.append(bo)
         out["beats"] = beats_out
@@ -684,8 +700,8 @@ class MythicStudio:
             raise KeyError(f"Drama episode not found: {episode_id}")
         jobs = []
         done = {b["shot_id"] for b in self._decorate_episode(ep)["beats"] if b["photo_url" if backend == "scene-photo" else "media_url"]} if missing_only else set()
-        for b in ep.get("beats", []):
-            if b.get("shot_id") and b["shot_id"] not in done:
+        for b in self._decorate_episode(ep)["beats"]:
+            if b["shot_id"] not in done:
                 jobs.append(self.enqueue_shot(b["shot_id"], backend, quality))
         updated = self.db.update_drama_episode(episode_id, status="rendering") or ep
         return {"episode": self._decorate_episode(updated), "queued_count": len(jobs), "jobs": jobs}
@@ -900,6 +916,8 @@ class MythicStudio:
             }
             for s in stacks
         ]
+        for c in out:
+            c["blocker"], c["helper"] = plain_blocker(c["name"], c["blocker"])
         return sorted(out, key=lambda c: (c["blocker"] is not None, c["name"].lower()))
 
     def lora_choices(self) -> dict[str, list[dict[str, Any]]]:
@@ -919,8 +937,8 @@ class MythicStudio:
 
     def quality_choices(self) -> dict[str, list[dict[str, Any]]]:
         """The Quality buttons: tested settings for the best installed model, [] when it is not there.
-        seconds: measured on an RTX 4080 SUPER, for a photo or for a clip of 1 and of 5 seconds."""
-        ready = {c["architecture"]: c["model_id"] for c in reversed(self.model_choices()) if c["blocker"] is None}
+        seconds: measured on an RTX 4080 SUPER, for a photo or for a clip of 1 and of 5 seconds with one small face to redraw."""
+        ready = {c["architecture"]: c["model_id"] for c in reversed(self.model_choices()) if c["blocker"] is None and not ADULT_ONLY.search(c["name"])}
         loras = [m["path"] for m in self.db.list_models() if _classify_record(m)[0] == "lora"]
         out: dict[str, list[dict[str, Any]]] = {"video": [], "photo": []}
 
@@ -932,9 +950,9 @@ class MythicStudio:
                     "lora_paths": [speed] if speed else [], "accel_profile": "quality", "seconds": seconds,
                 })
 
-        add("video", "minimax-h3", "preview", "Preview", "To check the idea. Faces and teeth can smear", 4, [29, 97], r"h3_fl2v_turbo_4step")
-        add("video", "minimax-h3", "good", "Good", "Real faces and sound", 14, [66, 233])
-        add("video", "minimax-h3", "best", "Best", "Most detail, for final clips", 20, [79, 274])
+        add("video", "minimax-h3", "preview", "Preview", "To check the idea. Faces and teeth can smear", 4, [55, 130], r"h3_fl2v_turbo_4step")
+        add("video", "minimax-h3", "good", "Good", "Real faces and sound", 14, [97, 390])
+        add("video", "minimax-h3", "best", "Best", "Most detail, for final clips", 20, [110, 470])
         add("photo", "sensenova", "fast", "Fast", "Good for trying ideas", 8, [12], r"sensenova.*8step")
         add("photo", "sensenova", "best", "Best", "Most detail, for start photos of videos", 50, [58])
         return out
@@ -975,11 +993,11 @@ class MythicStudio:
         ready = [c for c in self.model_choices() if c["kind"] == kind and c["blocker"] is None]
         for setting in (f"default_pairing_{kind}", "default_pairing", f"last_working_pairing_{kind}", "last_working_pairing"):
             wanted = (self.db.get_setting(setting) or {}).get("model_id")
-            if any(c["model_id"] == wanted for c in ready):
+            if any(c["model_id"] == wanted and (setting.startswith("default") or not ADULT_ONLY.search(c["name"])) for c in ready):
                 return wanted
-        # SenseNova is picked by hand until the user makes it the default; the older SDXL files follow prompts least.
-        rank = {"z-image": 0, "minimax-h3": 0, "sdxl": 2, "sensenova": 3}
-        return next((c["model_id"] for c in sorted(ready, key=lambda c: rank.get(c["architecture"], 1))), None)
+        # SenseNova and Qwen-Image are picked by hand until the user makes it the default; the older SDXL files follow prompts least.
+        rank = {"z-image": 0, "minimax-h3": 0, "sdxl": 2, "sensenova": 3, "qwen-image": 4}
+        return next((c["model_id"] for c in sorted(ready, key=lambda c: (bool(ADULT_ONLY.search(c["name"])), rank.get(c["architecture"], 1), c["architecture"] not in c["name"].lower()))), None)  # the original before somebody's own version
 
     def _resolve_start_image(self, ref: str) -> str:
         """Accept a /media/... URL from the UI or an absolute image path from an agent."""
@@ -991,6 +1009,27 @@ class MythicStudio:
         if path.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp") or not path.is_file():
             raise ValueError(f"Start image not found or not an image: {Path(ref).name}")
         return str(path)
+
+    def _resolve_clip(self, ref: str) -> tuple[str, int, int]:
+        """A /media/... URL or an absolute path of a video -> its path and the size it is shown at (phones store clips on their side)."""
+        ref = str(ref).split("?")[0]
+        path = safe_resolve_path(self.config.media_dir, unquote(ref[len("/media/"):])) if ref.startswith("/media/") else Path(ref)
+        if path.suffix.lower() not in (".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi") or not path.is_file():
+            raise ValueError(f"Video not found: {Path(ref).name}")
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_side_data=rotation", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+        stream = (json.loads(res.stdout or "{}").get("streams") or [{}])[0]
+        if not stream.get("width"):
+            raise ValueError(f"{path.name} is not a video FFmpeg can read")
+        turned = any(abs(int(d.get("rotation") or 0)) % 180 == 90 for d in stream.get("side_data_list") or [])
+        w, h = stream["width"], stream["height"]
+        return (str(path), h, w) if turned else (str(path), w, h)
+
+    def _swap_lora(self) -> str | None:
+        """The LoRA that puts a person into an existing clip."""
+        return max((m["path"] for m in self.db.list_models() if "h3_character_swap" in Path(m["path"]).stem.lower() and Path(m["path"]).is_file()), key=lambda p: Path(p).stem.lower(), default=None)
 
     def _reference_model(self, wanted: str = "") -> str | None:
         """An H3 file made for reference photos: the one whose name contains wanted, else MiniMax's own first."""
@@ -1007,10 +1046,13 @@ class MythicStudio:
         kept = [ref for ref in chosen if distilled_steps([ref]) is None or "ref2v" in ref.lower()]
         if any(distilled_steps([ref]) for ref in kept) or len(kept) == len(chosen):
             return kept
+        return [*self._reference_speed(), *kept]
+
+    def _reference_speed(self) -> list[str]:
         speed = [m["path"] for m in self.db.list_models() if "ref2v" in Path(m["path"]).stem.lower() and distilled_steps([m["path"]]) and "int8" not in m["path"].lower() and _classify_record(m)[0] == "lora"]
         size = lambda p: Path(p).stat().st_size if Path(p).is_file() else 1 << 60  # noqa: E731
         speed.sort(key=lambda p: (distilled_steps([p]) != 8, size(p), p))  # 8 steps looks best; a small file leaves room for photos
-        return [*speed[:1], *kept]
+        return speed[:1]
 
     def import_workflow(self, workflow: dict) -> dict[str, Any]:
         """Read a ComfyUI workflow and match its model and LoRAs with the installed files, by file name."""
@@ -1314,9 +1356,58 @@ class MythicStudio:
             return None
         proj["takes"] = [self._decorate_take(t) for t in proj["takes"]]
         proj["cuts"] = [self._decorate_cut(c) for c in proj["cuts"]]
+        before, jobs = None, self.db.last_jobs(project_id)
         for shot in proj["shots"]:
+            shot["job"] = jobs.get(shot["id"])
             shot["photo_url"] = self._scene_photo_url(shot)
+            opts = json.loads(shot.get("options_json") or "{}")
+            take = self._current_take(shot, proj["takes"])
+            shot["continues"] = bool(opts.get("continues"))
+            shot["take_id"] = take["id"] if take else None
+            made = (take or {}).get("provenance", {}).get("made_from")
+            shot["changed"] = bool(made) and made != self._made_from(shot, proj["bible"], before)
+            before = take
         return proj
+
+    @staticmethod
+    def _current_take(shot: dict, takes: list[dict]) -> dict | None:
+        """The clip a shot has in the film: the one the user approved last, else the newest that was not rejected."""
+        mine = [t for t in takes if t["shot_id"] == shot["id"] and t["status"] != "rejected"]
+        picked = json.loads(shot.get("options_json") or "{}").get("take_id")
+        return next((t for t in mine if t["id"] == picked), None) or max(mine, key=lambda t: t["created_at"], default=None)
+
+    @staticmethod
+    def _made_from(shot: dict, bible: list[dict], before: dict | None) -> str:
+        """What a clip depends on. A different value later means the clip no longer shows what the film asks for."""
+        goes_on = bool(json.loads(shot.get("options_json") or "{}").get("continues")) and before is not None
+        return hashlib.sha256(json.dumps([compile_shot_prompt(shot["prompt"], bible)["prompt"], float(shot["duration_sec"]), before["id"] if goes_on else None]).encode()).hexdigest()[:16]
+
+    def _take_before(self, shot: dict) -> dict | None:
+        """The clip of the shot before this one, or None for the first shot."""
+        proj = self.db.get_project(shot["project_id"])
+        number = next(i for i, s in enumerate(proj["shots"]) if s["id"] == shot["id"])
+        if not number:
+            return None
+        take = self._current_take(proj["shots"][number - 1], proj["takes"])
+        if take is None:
+            raise RuntimeError(f"Shot {number + 1} goes on from shot {number}, which has no clip yet. Make shot {number} first.")
+        return take
+
+    def set_shot_options(self, shot_id: str, **options: Any) -> dict:
+        """Change some render settings of a shot; None takes one away."""
+        shot = self.db.get_shot(shot_id)
+        if not shot:
+            raise KeyError(f"Shot not found: {shot_id}")
+        opts = {k: v for k, v in (json.loads(shot.get("options_json") or "{}") | options).items() if v is not None}
+        return self.db.update_shot(shot_id, options_json=json.dumps(opts))
+
+    def set_film_style(self, project_id: str, text: str) -> None:
+        """One look for every shot of a film. It replaces the style entries the film had."""
+        for e in self.db.list_bible(project_id):
+            if e["kind"] == "style":
+                self.db.delete_bible_entry(e["id"])
+        if text.strip():
+            self.db.add_bible_entry(project_id, "style", "Look", re.sub(r"[.\n]+\s*", ", ", text.strip().rstrip(".")))  # one sentence
 
     def import_model_path(self, raw_path: str) -> dict:
         cleaned = str(raw_path).strip()
@@ -1434,6 +1525,18 @@ class MythicStudio:
             self._remember_pairing("default_pairing", self._build_pairing_snapshot(preferred))
         return auto_paired_count
 
+    def _face_finder(self) -> str | None:
+        """The face finder ComfyUI's face detailer uses, wherever it is on this PC. Without it clips keep their faces as they are."""
+        known = self.db.get_setting("face_finder")
+        if known and Path(known).is_file():
+            return known
+        for f in [self.config.models_dir, *map(Path, self.db.get_setting("model_folders") or [])]:  # Find my models fills these
+            found = sorted([*f.glob("face_yolov8*.pt"), *f.glob("ultralytics/**/face_yolov8*.pt")], key=lambda p: ("8m" not in p.name, p.name))
+            if found:
+                self.db.set_setting("face_finder", str(found[0]))
+                return str(found[0])
+        return None
+
     def scan_all_models(self) -> dict[str, Any]:
         """Scan the library, folders scanned before, Downloads and every ComfyUI models folder on this PC."""
         remembered = [Path(p) for p in self.db.get_setting("model_folders") or []]
@@ -1528,6 +1631,102 @@ class MythicStudio:
             )
         return {"template_id": template_id, "shots_added": len(created), "shots": created}
 
+    def start_brief(self, idea: str, *, kind: str = "", seconds: float | None = None, people: list[str] | None = None, exact: bool = False) -> dict[str, Any]:
+        """The Director reads an idea and makes a plan in the background: see brief. A new one replaces the one being written. exact: only split the user's own words."""
+        idea = idea.strip()[:6000]
+        if not idea:
+            raise ValueError("Write your idea first")
+        if kind and kind not in writer.KINDS:
+            raise ValueError(f"Unknown kind {kind!r}")
+        brief: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Reading your idea", "idea": idea, "asked": kind, "exact": exact}
+        self._brief = brief
+        names = [p["name"] for p in self.db.list_personas() if p["id"] in set(people or [])]
+        threading.Thread(target=self._write_brief, args=(brief, kind, seconds, names), daemon=True, name="director-brief").start()
+        return dict(brief)
+
+    def brief(self, brief_id: str) -> dict[str, Any]:
+        if self._brief.get("id") != brief_id:
+            raise KeyError("That plan was replaced by a newer one")
+        return dict(self._brief)
+
+    def stop_brief(self, brief_id: str) -> None:
+        if self._brief.get("id") == brief_id:
+            self._brief = {}
+
+    def _write_brief(self, brief: dict, kind: str, seconds: float | None, names: list[str]) -> None:
+        def step(text: str) -> None:
+            if self._brief is not brief:
+                raise writer.Stopped
+            brief["step"] = text
+
+        try:
+            idea, model = brief["idea"], None if brief["exact"] else writer.writer_model()
+            seconds = seconds or writer.read_length(idea)
+            found = kind or writer.read_kind(idea, seconds)
+            why = "you chose it" if kind else "from your words" if found else ""
+            better, note = "", "" if model or brief["exact"] else "The writer (Ollama) is not running, so your own words are used."
+            script = sum(bool(who) for who, _, _ in writer.script_lines(idea)) >= 2
+            if model and found not in ("drama", "film"):
+                step("Improving your words")
+                got = writer.improve(idea, names, model)
+                better, note = got["better"], got["note"]
+                if not found:
+                    found, why = got["kind"], "a guess, change it if it is wrong"
+            found = found or "clip"
+            seconds = 0 if found == "photo" else max(1.0, min(15.0 if found == "clip" else writer.LONGEST, seconds or writer.USUAL_SECONDS[found]))
+            plan: dict[str, Any] = {}
+            if found in ("drama", "film"):
+                if model and not script:
+                    step("Planning the story")
+                    plan = writer.write_story(idea, found, seconds, names, model, step)
+                else:
+                    shots = writer.from_script(idea)
+                    who = dict.fromkeys([*names, *(s["speaker"] for s in shots if s["speaker"])])
+                    plan = {"title": "", "people": [{"name": n, "look": ""} for n in who], "shots": shots, "note": note}
+                note = plan.pop("note")
+            step("")
+            brief.update(kind=found, why=why, seconds=seconds, better=better, note=note, plan=plan, writer=model or "", state="done")
+        except writer.Stopped:
+            pass
+        except Exception as err:  # noqa: BLE001
+            brief.update(state="failed", error=str(err) if isinstance(err, RuntimeError) else f"The plan could not be made: {err}")
+
+    def make_story(self, plan: dict[str, Any]) -> dict[str, Any]:
+        """A plan the user agreed to, as a film project or a drama episode. It renders nothing yet."""
+        kind = plan.get("kind")
+        shots = [s for s in plan.get("shots") or [] if str(s.get("what") or "").strip() or str(s.get("line") or "").strip()]
+        if kind not in ("film", "drama") or not shots:
+            raise ValueError("The plan has no shots yet")
+        title = str(plan.get("title") or "").strip()[:80] or ("My drama" if kind == "drama" else "My film")
+        proj = self.db.create_project(title, "Made with the Director")
+        saved, cast = {p["id"]: p for p in self.db.list_personas()}, []
+        for p in plan.get("people") or []:
+            name, look = str(p.get("name") or "").strip(), str(p.get("look") or "").strip()
+            if not name:
+                continue
+            persona = saved.get(p.get("persona_id") or "") or self.character_for(name, traits=look)
+            cast.append((name, persona))
+            self.db.add_bible_entry(proj["id"], "character", name, look if persona["id"] not in saved else "")
+        self.set_film_style(proj["id"], str(plan.get("look") or ""))
+        w, h = _resolve_dimensions("9:16" if kind == "drama" else str(plan.get("shape") or "16:9"), "720p", None, None)
+        episode = None
+        if kind == "drama":
+            series = self.db.create_drama_series(title)
+            for name, persona in cast:
+                self.db.add_drama_cast(series["id"], name, persona_id=persona["id"], visual_traits=persona.get("traits") or "")
+            script = "\n".join(f"{s['speaker']}: {s['line']}" if s.get("line") and s.get("speaker") else str(s.get("what") or "") for s in shots)
+            episode = self.db.create_drama_episode(series["id"], proj["id"], 1, title, "", script, resolution="720p")
+        seed = int(time.time() * 1000) % 90000
+        for i, s in enumerate(shots):
+            words = writer.shot_words(s)
+            seen = [persona["id"] for name, persona in cast if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", words, re.I)][:3]
+            opts = {**({"characters": seen} if seen else {}), **({"continues": True} if plan.get("continuous") and i else {})}
+            length = max(1.0, min(15.0, float(s.get("seconds") or 4)))
+            shot = self.db.add_shot(proj["id"], str(s.get("title") or f"Shot {i + 1}")[:80], words, task="t2v", duration_sec=length, width=w, height=h, seed=seed + i * 17, options=opts or None)
+            if episode:
+                self.db.add_drama_beat(episode["id"], shot["id"], i, "dialogue" if s.get("line") else "reaction", str(s.get("speaker") or ""), "", str(s.get("line") or ""), "", length, words)
+        return {"project_id": proj["id"], "episode_id": (episode or {}).get("id"), "series_id": (episode or {}).get("series_id"), "shots": len(shots)}
+
     def direct_and_shoot(
         self,
         *,
@@ -1542,7 +1741,9 @@ class MythicStudio:
         resolution: str = "480p",
         auto_queue: bool = True,
         quality: str = "good",
+        continuous: bool = False,
     ) -> dict[str, Any]:
+        """continuous: every shot goes on from the end of the one before, as one unbroken take."""
         family = self._model_family(model)
         planned = plan_director_storyboard(
             story,
@@ -1553,16 +1754,9 @@ class MythicStudio:
             aspect=aspect,
         )
         eff_aspect = aspect or planned["aspect"]
-        if beats:
-            beat_cards = compile_beat_cards(
-                beats,
-                model=family,
-                cast=", ".join(planned["cast_list"]) or cast,
-                location=location or planned["location"],
-                style=planned["blueprint"]["default_style"],
-            )
-        else:
-            beat_cards = planned["beats"]
+        beat_cards = compile_beat_cards(  # the look belongs to the film, not to each shot: see set_film_style
+            beats or planned["beats"], model=family, cast=", ".join(planned["cast_list"]) or cast, location=location or planned["location"],
+        )
 
         proj_name = title.strip() or f"Director: {planned['blueprint']['name']}"
         proj = self.db.create_project(
@@ -1575,6 +1769,8 @@ class MythicStudio:
         if planned["location"]:
             self.db.add_bible_entry(proj["id"], "location", planned["location"], "")
 
+        self.set_film_style(proj["id"], planned["blueprint"]["default_style"])
+
         dims = _resolve_dimensions(eff_aspect, resolution, None, None)
         chosen_model = None if (not model or model.lower() == "auto") else model
         shots = []
@@ -1584,7 +1780,7 @@ class MythicStudio:
             shot = self.db.add_shot(
                 proj["id"],
                 f"{b['role']} · {b['title']}",
-                b["compiled_prompt"],
+                b["words"] if b["family"] == "minimax-h3" else b["compiled_prompt"],  # H3's layout is made when it renders
                 task="t2v",
                 duration_sec=float(b["duration_sec"]),
                 width=dims[0],
@@ -1592,6 +1788,7 @@ class MythicStudio:
                 steps=8 if resolution in ("360p", "480p") else 12,
                 seed=base_seed + idx * 17,
                 model_name=chosen_model,
+                options={"continues": True} if continuous and idx else None,
             )
             shots.append(shot)
             if auto_queue:
@@ -1687,7 +1884,8 @@ class MythicStudio:
             fields = {"model_name": choice["model_id"], "steps": choice["steps"]}
             opts.update(lora_paths=choice["lora_paths"], accel_profile=choice["accel_profile"])
         if not photo:
-            opts["photo_first"] = "fast" if quality == "preview" else "best"
+            if opts.get("photo_first") or not (opts.get("characters") and self._reference_model()):
+                opts["photo_first"] = "fast" if quality == "preview" else "best"
             if quality != "preview":
                 size = _same_shape(int(shot["width"]), int(shot["height"]), "1080p" if quality == "best" else "720p")
                 if min(size) > min(shot["width"], shot["height"]):
@@ -1732,11 +1930,11 @@ class MythicStudio:
         req = GenerationRequest(
             job_id=f"{job_id}_{name}", task="t2i", prompt=prompt, width=size[0], height=size[1], duration_sec=0.0, fps=24, steps=settings["steps"], seed=seed,
             model_path=stack.diffusion_path, architecture=stack.architecture, vae_path=stack.vae_path, text_encoders=stack.text_encoders, lora_paths=stack.lora_paths,
-            accel_profile=settings["accel_profile"], reference_images=faces or None, title=name,
+            accel_profile=settings["accel_profile"], reference_images=faces or None, face_finder=self._face_finder(), title=name,
         )
         return str(self._generate_when_free(backend, req, folder, report).media_path)
 
-    def _faces(self, people: list[dict], backend: Any, job_id: str, report: Any) -> list[str]:
+    def _faces(self, people: list[dict], backend: Any, job_id: str, report: Any, settings: dict | None = None) -> list[str]:
         """One photo per person. A character without one gets a portrait now and keeps it for every later scene."""
         faces = []
         for person in people:
@@ -1745,7 +1943,7 @@ class MythicStudio:
                 p = person["persona"]
                 path = self._make_photo(
                     backend, job_id, "portrait", portrait_prompt(p["name"], p["traits"], p["marks"], p["wardrobe"]), (1024, 1024), [],
-                    self._photo_settings("best"), 7, self.config.media_dir / "characters" / p["id"], report,
+                    settings or self._photo_settings("best"), 7, self.config.media_dir / "characters" / p["id"], report,
                 )
                 self.db.update_persona(p["id"], face_media=path)
             if path:
@@ -1761,7 +1959,7 @@ class MythicStudio:
             return made["path"]
         path = self._make_photo(
             backend, job_id, "scene", scene_prompt(prompt, [p["name"] for p in people]), _same_shape(shot["width"], shot["height"], "1080p"), faces,
-            self._photo_settings(opts.get("photo_first") or "fast"), shot["seed"], self.config.media_dir / "takes" / shot["project_id"], report,
+            self._photo_settings("fast" if faces else opts.get("photo_first") or "fast"), shot["seed"], self.config.media_dir / "takes" / shot["project_id"], report,
         )
         opts["scene_photo"] = {"key": key, "path": path}
         self.db.update_shot(shot["id"], options_json=json.dumps(opts))
@@ -1807,6 +2005,9 @@ class MythicStudio:
             model_name=shot.get("model_name") or None,
             negative_prompt=str(opts.get("negative_prompt") or ""),
             start_image=opts.get("start_image") or None,
+            source_video=opts.get("source_video") or None,
+            source_start=float(opts.get("source_start") or 0),
+            characters=opts.get("characters") or None,
             end_image=opts.get("end_image") or None,
             reference_images=opts.get("reference_images") or None,
             reference_model=opts.get("reference_model") or "",
@@ -1858,10 +2059,12 @@ class MythicStudio:
         characters: list[str] | None = None,
         photo_first: str = "",
         quality: str = "",
+        source_video: str | None = None,
+        source_start: float = 0.0,
     ) -> dict:
-        """lora_paths: "path" or "path@strength"; None keeps the LoRAs paired with the model, [] uses none.
+        """source_video: put the one person in characters into this clip; the prompt then says who is replaced. lora_paths: "path" or "path@strength"; None keeps the LoRAs paired with the model, [] uses none.
         characters: ids of saved characters to show (or write @Name in the prompt). photo_first: "fast" or "best" makes a photo
-        of the scene and animates it. quality: preview, good or best (photos: fast, best) chooses the tested model and settings."""
+        of the scene and animates it; leave it empty with characters, their own photos keep the face better. quality: preview, good or best (photos: fast, best) chooses the tested model and settings."""
         clean_prompt = prompt.strip()
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty")
@@ -1881,6 +2084,17 @@ class MythicStudio:
                     lora_paths = rdata.get("lora_paths")
                 if resolution == "360p" and not (width and height) and aspect == "16:9" and rdata.get("width") and rdata.get("height"):
                     dims = (int(rdata["width"]), int(rdata["height"]))
+        if source_video:
+            source_video, *shape = self._resolve_clip(source_video)
+            if task != "t2v" or start_image or end_image or reference_images:
+                raise ValueError("Putting a person into a clip works with task t2v, without other photos")
+            if len(characters or []) != 1:
+                raise ValueError("Pick one person to put into the clip")
+            if not (self._swap_lora() and self._reference_model() and self._reference_speed()):
+                raise ValueError("This needs three MiniMax H3 files: h3_character_swap, minimax_h3_ref2va and a ref2v turbo LoRA. Press Find my models if you have them")
+            # Up to 5 s: the model looks at the clip while it draws, so a clip costs twice its own length.
+            dims, duration_sec, style, steps, lora_paths = _same_shape(*shape, "720p"), min(5.2, float(duration_sec)), "", 8, None
+            accel_profile, photo_first, quality = "quality", "", ""
         if end_image:
             if task != "i2v":
                 raise ValueError("An end photo needs Image to Video (task i2v)")
@@ -1897,8 +2111,8 @@ class MythicStudio:
                 raise ValueError(f"No installed H3 reference model is called {reference_model[:80]!r}")
             if self._reference_model() is None:
                 raise ValueError("Reference photos need the H3 reference model (minimax_h3_ref2va_pruned_int8_convrot). Press Find my models if you have it")
-        if end_image or references:
-            what = "end on a chosen photo" if end_image else "use reference photos"
+        if end_image or references or source_video:
+            what = "end on a chosen photo" if end_image else "put a person into a clip" if source_video else "use reference photos"
             ready = [c["model_id"] for c in self.model_choices() if c["architecture"] == "minimax-h3" and c["blocker"] is None]
             if not ready:
                 raise ValueError(f"Only MiniMax H3 can {what}, and it is not installed or cannot run here")
@@ -1908,12 +2122,13 @@ class MythicStudio:
             chosen_model = chosen_model or ready[0]
         editing = task == "t2i" and bool(start_image)
         if editing:
-            ready = [c["model_id"] for c in self.model_choices() if c["architecture"] == "sensenova" and c["blocker"] is None]
+            able = ("sensenova", "qwen-image")  # Auto takes the first one that is installed
+            ready = [c["model_id"] for a in able for c in self.model_choices() if c["architecture"] == a and c["blocker"] is None]
             if not ready:
-                raise ValueError("Changing a photo needs SenseNova-U1.6, which is not installed or cannot run here")
+                raise ValueError("Changing a photo needs SenseNova-U1.6 or Qwen-Image 2.1, and neither is installed or can run here")
             stack = resolve_stack_for_request(chosen_model, self.db.list_models(), self.db.list_model_overrides()) if chosen_model else None
-            if chosen_model and (stack is None or stack.architecture != "sensenova"):
-                raise ValueError("Only SenseNova can change a photo. Choose SenseNova or Auto, or remove the photo")
+            if chosen_model and (stack is None or stack.architecture not in able):
+                raise ValueError("Only SenseNova and Qwen-Image can change a photo. Choose one of them or Auto, or remove the photo")
             chosen_model = chosen_model or ready[0]
         if lora_paths is not None:
             chosen_model, lora_paths = self._check_loras(lora_paths, chosen_model, task)
@@ -1925,7 +2140,7 @@ class MythicStudio:
         parts = [clean_prompt]
         if style.strip() and not editing:  # a style would change more of the photo than asked for
             parts.append(f"Style: {style.strip()}")
-        styled_prompt = ". ".join(parts) + "."
+        styled_prompt = " ".join(p if p[-1] in '.!?"”' else p + "." for p in parts)
         options = {
             "negative_prompt": negative_prompt.strip(),
             "accel_profile": accel_profile,
@@ -1943,6 +2158,8 @@ class MythicStudio:
         if photo_first not in ("", "fast", "best"):
             raise ValueError('photo_first must be "fast" or "best"')
         options.update(characters=characters or None, photo_first=photo_first or None)
+        if source_video:
+            options.update(source_video=source_video, source_start=max(0.0, float(source_start)))
         title = clean_prompt[:32].strip() or ("Photo" if task == "t2i" else "Video Clip")
         chosen_seed = int(seed) if seed is not None else int(time.time() * 1000) % 100000
         shot = self.db.add_shot(
@@ -2101,11 +2318,14 @@ class MythicStudio:
         target.write_bytes(raw)
         return str(target)
 
-    def generate_all_pending(self, project_id: str, backend: str = "auto", quality: str = "") -> dict:
+    def generate_all_pending(self, project_id: str, backend: str = "auto", quality: str = "", shot_ids: list[str] | None = None) -> dict:
+        """shot_ids: make exactly these again, whatever they have; otherwise every shot without a clip."""
         proj = self.db.get_project(project_id)
         if not proj:
             raise KeyError(f"Project not found: {project_id}")
-        if backend == "scene-photo":
+        if shot_ids is not None:
+            finished = {s["id"] for s in proj["shots"]} - set(shot_ids)
+        elif backend == "scene-photo":
             finished = {s["id"] for s in proj["shots"] if s["task"] == "t2i" or self._scene_photo_url(s)}
         else:  # a rejected take asks for another try
             finished = {t["shot_id"] for t in proj["takes"] if t["status"] != "rejected"}
@@ -2113,7 +2333,7 @@ class MythicStudio:
         for shot in proj["shots"]:
             if shot["id"] in finished:
                 continue
-            queued.append(self.enqueue_shot(shot["id"], backend=backend, quality=quality))
+            queued.append(self.enqueue_shot(shot["id"], backend=backend, quality=quality, fresh=shot_ids is not None and any(t["shot_id"] == shot["id"] for t in proj["takes"])))
         return {"queued_count": len(queued), "jobs": queued}
 
     def render_cut(
@@ -2126,11 +2346,20 @@ class MythicStudio:
         normalize_lufs: bool = False,
         music_path: str | None = None,
         music_volume: float = 0.22,
+        every_shot: bool = False,
     ) -> dict:
+        """every_shot: use the clip each shot has now instead of only the approved ones."""
         proj = self.db.get_project(project_id)
         if not proj:
             raise KeyError(f"Project not found: {project_id}")
-        approved = self.db.approved_takes_for_project(project_id)
+        if every_shot:
+            approved = [self._current_take(s, proj["takes"]) for s in proj["shots"]]
+            missing = [str(n) for n, t in enumerate(approved, 1) if t is None]
+            if missing:
+                raise ValueError(f"No clip yet for shot {', '.join(missing)}. Make it first.")
+            approved = [t | {"shot_title": s["title"]} for t, s in zip(approved, proj["shots"])]
+        else:
+            approved = self.db.approved_takes_for_project(project_id)
         stamp = int(time.time() * 1000)
         out_mp4 = self.config.media_dir / "cuts" / f"{project_id}_cut_{stamp}.mp4"
         res = render_project_cut(
@@ -2312,6 +2541,7 @@ class MythicStudio:
                 vocoder_path=resolved_stack.vocoder_path if resolved_stack else None,
                 inference_preset=resolved_stack.inference_preset if resolved_stack else None,
                 hires_fix=bool(opts.get("hires_fix")),
+                face_finder=self._face_finder(),
                 negative_prompt=opts.get("negative_prompt") or "",
                 accel_profile=opts.get("accel_profile") or "balanced",
                 start_image=opts.get("start_image"),
@@ -2319,11 +2549,14 @@ class MythicStudio:
                 reference_images=[r["path"] for r in opts.get("reference_images") or []] or None,
                 title=shot["title"],
             )
-            if req.reference_images:
-                req = replace(
-                    req, prompt=format_h3_reference_prompt(req.prompt, [r["name"] for r in opts["reference_images"]]),
+            def from_photos(req: GenerationRequest, photos: list[str], names: list[str]) -> GenerationRequest:
+                return replace(
+                    req, reference_images=photos, prompt=format_h3_reference_prompt(req.prompt, names),
                     reference_model_path=self._reference_model(opts.get("reference_model") or ""), lora_paths=self._reference_loras(req.lora_paths or []),
                 )
+
+            if req.reference_images:
+                req = from_photos(req, req.reference_images, [r["name"] for r in opts["reference_images"]])
             out_dir = self.config.media_dir / "takes" / shot["project_id"]
             def report(progress: float) -> None:
                 if self._is_cancelled(job_id):
@@ -2331,10 +2564,42 @@ class MythicStudio:
                 self.db.update_job(job_id, progress=progress)
 
             local = backend.name == "torch_cuda" and resolved_stack is not None and self._photo_settings("fast") is not None
-            people = self._people_in(shot, opts, bible_entries) if local and not (req.start_image or req.reference_images) else []
-            if people and req.task == "t2i" and req.architecture == "sensenova":
+            swap = opts.get("source_video")
+            people = self._people_in({**shot, "prompt": ""}, opts, []) if swap else self._people_in(shot, opts, bible_entries) if local and not (req.start_image or req.reference_images) else []
+            before = self._take_before(shot) if opts.get("continues") and req.task != "t2i" and not swap else None
+            if before is not None:  # it starts from the last second of that clip, so no photo of the scene is needed
+                if req.architecture != "minimax-h3":
+                    raise RuntimeError("Going on from the shot before works with MiniMax H3 only. Pick H3, or switch it off for this shot.")
+                if Path(before["media_path"]).suffix.lower() not in (".mp4", ".mov", ".webm"):
+                    raise RuntimeError("The shot before is a photo, so there is no movement to go on from. Switch it off for this shot.")
+                req = replace(req, task="t2v", start_image=None, end_image=None, context_video=before["media_path"])
+                people = people or (self._people_in(shot, opts, bible_entries) if local and not req.reference_images else [])
+                if people and self._reference_model():
+                    req = from_photos(replace(req, prompt=req.prompt.replace("@", "")), self._faces(people, backend, job_id, report), [p["name"] for p in people])
+            elif swap:
                 faces = self._faces(people, backend, job_id, report)
-                req = replace(req, reference_images=faces, prompt=scene_prompt(req.prompt, [p["name"] for p in people]))
+                if not faces:
+                    raise RuntimeError("That person has no photo yet. Add one under Characters")
+                p = people[0]["persona"]
+                req = replace(
+                    req, source_video=swap, source_start=float(opts.get("source_start") or 0), reference_images=faces, steps=8,
+                    prompt=swap_prompt(shot["prompt"], p["name"], ", ".join(x for x in (p["traits"], p["marks"], p["wardrobe"]) if x)),
+                    reference_model_path=self._reference_model(), lora_paths=[*self._reference_speed(), self._swap_lora()],
+                )
+            elif people and req.task == "t2i" and req.architecture in ("sensenova", "qwen-image"):
+                qwen = req.architecture == "qwen-image"  # its first portrait takes the slow way for real skin, and every later photo keeps that skin
+                own = {"model_id": resolved_stack.model_id, "steps": 25, "lora_paths": [], "accel_profile": req.accel_profile} if qwen else None
+                faces = self._faces(people, backend, job_id, report, own)
+                req = replace(req, reference_images=faces, prompt=scene_prompt(req.prompt, [p["name"] for p in people], req.architecture))
+                quick = self._photo_settings("fast")
+                if faces and qwen and not req.lora_paths:  # 25 steps without its 8-step LoRA burnt the picture in 2 of 3 scenes with a person
+                    speed = resolve_stack_for_request(resolved_stack.model_id, self.db.list_models()).lora_paths
+                    req = replace(req, lora_paths=speed or None)
+                if faces and req.architecture == "sensenova" and not req.lora_paths and quick["lora_paths"]:  # 8 steps keep the face better than 50 (match 0.53 against 0.32, 5 of 5 pairs)
+                    req = replace(req, steps=quick["steps"], lora_paths=quick["lora_paths"])
+            elif people and req.task == "t2v" and req.architecture == "minimax-h3" and not (photo_only or opts.get("photo_first") or opts.get("scene_photo")) and self._reference_model():
+                # Their own photos keep the face twice as well as a photo of the scene (match 0.57 against 0.24) and save a step.
+                req = from_photos(replace(req, prompt=req.prompt.replace("@", "")), self._faces(people, backend, job_id, report), [p["name"] for p in people])
             elif local and req.task == "t2v" and not (req.start_image or req.reference_images) and (people or photo_only or opts.get("photo_first")):
                 photo = self._scene_photo(shot, opts, req.prompt, people, backend, job_id, report)
                 if photo_only:
@@ -2350,6 +2615,9 @@ class MythicStudio:
             provenance = dict(res.provenance)
             provenance["prompt_hash"] = compiled_prompt["prompt_hash"]
             provenance["bible_entries"] = compiled_prompt["entries_used"]
+            provenance["made_from"] = self._made_from(shot, bible_entries, before)
+            if before is not None:
+                provenance["goes_on_from"] = before["id"]
             if people:
                 provenance["characters"] = [p["name"] for p in people]
             if opts.get("scene_photo") and req.start_image == opts["scene_photo"]["path"]:
@@ -2372,6 +2640,8 @@ class MythicStudio:
                 seed=shot["seed"],
                 provenance=provenance,
             )
+            if opts.get("take_id"):
+                self.set_shot_options(shot["id"], take_id=None)  # the new clip is the one in the film now
             if res.media_path.suffix.lower() in (".mp4", ".mov", ".webm"):
                 try:
                     generate_poster_webp(res.media_path, res.media_path.with_name(f"{res.media_path.stem}_poster.webp"))
@@ -2501,6 +2771,9 @@ class MythicStudio:
             "negative_prompt": str(args.get("negative_prompt", "")),
             "seed": args.get("seed"),
             "start_image": args.get("start_image") or None,
+            "source_video": args.get("source_video") or None,
+            "source_start": float(args.get("source_start") or 0),
+            "characters": args.get("characters") or None,
             "end_image": args.get("end_image") or None,
             "reference_images": args.get("reference_images") or None,
             "reference_model": str(args.get("reference_model") or ""),
@@ -2917,6 +3190,7 @@ class MythicStudio:
                 str(args["profile_id"]),
                 pack_id=str(args.get("pack_id", "carousel-4")),
                 fmt_id=str(args.get("fmt_id", "feed-4x5")),
+                ideas=[str(x) for x in args["ideas"]] if args.get("ideas") else None,
             )
             return {"profile_id": res["profile_id"], "queued_count": res["queued_count"]}
         raise ValueError(f"Unknown MCP tool: {name}")
@@ -3226,6 +3500,12 @@ def create_http_server(
             if p == "/api/autopilot/n8n-template":
                 self._send_json(200, build_n8n_workflow_template())
                 return
+            if p == "/api/director/writer":
+                self._send_json(200, {"model": writer.writer_model()})
+                return
+            if p.startswith("/api/director/brief/"):
+                self._send_json(200, studio.brief(p.split("/")[4]))
+                return
             if p == "/api/director/blueprints":
                 self._send_json(200, list_director_meta())
                 return
@@ -3233,7 +3513,7 @@ def create_http_server(
                 self._send_json(200, {"voice_profiles": VOICE_PROFILES, "sample_script": SAMPLE_THRILLER_SCRIPT})
                 return
             if p == "/api/creator/meta":
-                self._send_json(200, get_creator_meta())
+                self._send_json(200, {**get_creator_meta(), "model": studio.db.get_setting("creator_model") or "auto"})
                 return
             if p == "/api/creator/profiles":
                 self._send_json(200, {"profiles": [studio._decorate_creator_profile(x) for x in studio.db.list_creator_profiles()]})
@@ -3413,6 +3693,8 @@ def create_http_server(
                 return
             if p.startswith("/api/shots/"):
                 sid = p.split("/")[3]
+                if "continues" in body and studio.db.get_shot(sid):
+                    studio.set_shot_options(sid, continues=True if body.pop("continues") else None)
                 shot = studio.db.update_shot(sid, **body)
                 if not shot:
                     self._send_json(404, {"error": "Shot not found"})
@@ -3490,6 +3772,8 @@ def create_http_server(
                         characters=body.get("characters") or None,
                         photo_first=str(body.get("photo_first") or ""),
                         quality=str(body.get("quality") or ""),
+                        source_video=body.get("source_video") or None,
+                        source_start=float(body.get("source_start") or 0),
                         project_name=body.get("project_name") or None,
                         hires_fix=bool(body.get("hires_fix", False)),
                         lora_paths=body.get("lora_paths"),
@@ -3601,6 +3885,8 @@ def create_http_server(
                         characters=body.get("characters") or None,
                         photo_first=str(body.get("photo_first") or ""),
                         quality=str(body.get("quality") or ""),
+                        source_video=body.get("source_video") or None,
+                        source_start=float(body.get("source_start") or 0),
                         lora_paths=body.get("lora_paths"),
                     )
                     self._send_json(202, res)
@@ -3707,7 +3993,8 @@ def create_http_server(
                     prof = studio.db.create_creator_profile(
                         str(body.get("name", "Maya")),
                         niche=str(body.get("niche", "Lifestyle / Travel")),
-                        age=int(body.get("age", 25)),
+                        age=max(18, int(body.get("age", 25))),
+                        persona_id=str(body["persona_id"]) if body.get("persona_id") else None,
                         city=str(body.get("city", "")),
                         personality=str(body.get("personality", "")),
                         interests=str(body.get("interests", "")),
@@ -3733,8 +4020,9 @@ def create_http_server(
                             lighting=str(body.get("lighting", "")),
                             expression=str(body.get("expression", "")),
                             model_name=body.get("model_name") or None,
-                            steps=int(body.get("steps", 12)),
+                            steps=int(body.get("steps") or 0),
                             quality=str(body.get("quality", "")),
+                            ideas=[str(x) for x in body["ideas"]] if isinstance(body.get("ideas"), list) else None,
                         )
                         self._send_json(202, res)
                         return
@@ -3755,7 +4043,7 @@ def create_http_server(
                             iid,
                             fmt_id=str(body.get("fmt_id", "feed-4x5")),
                             model_name=body.get("model_name") or None,
-                            steps=int(body.get("steps", 12)),
+                            steps=int(body.get("steps") or 0),
                             quality=str(body.get("quality", "")),
                         )
                         self._send_json(202, res)
@@ -4065,7 +4353,7 @@ def create_http_server(
                         self._send_json(201, res)
                         return
                     if action == "generate-all":
-                        res = studio.generate_all_pending(pid, str(body.get("backend", "auto")), str(body.get("quality", "")))
+                        res = studio.generate_all_pending(pid, str(body.get("backend", "auto")), str(body.get("quality", "")), body.get("shot_ids"))
                         self._send_json(202, res)
                         return
                     if action == "upload-reference":
@@ -4089,9 +4377,32 @@ def create_http_server(
                             normalize_lufs=bool(body.get("normalize_lufs", False)),
                             music_path=body.get("music_path") or None,
                             music_volume=float(body.get("music_volume", 0.22)),
+                            every_shot=bool(body.get("every_shot", False)),
                         )
                         self._send_json(200, res)
                         return
+                    if action == "order":
+                        studio.db.order_shots(pid, [str(x) for x in body.get("shot_ids") or []])
+                        self._send_json(200, studio.get_project(pid))
+                        return
+                    if action == "style":
+                        studio.set_film_style(pid, str(body.get("text", "")))
+                        self._send_json(200, studio.get_project(pid))
+                        return
+
+                if p == "/api/director/brief":
+                    self._send_json(202, studio.start_brief(
+                        str(body.get("idea", "")), kind=str(body.get("kind") or ""), seconds=float(body["seconds"]) if body.get("seconds") else None,
+                        people=[str(x) for x in body.get("people") or []], exact=bool(body.get("exact")),
+                    ))
+                    return
+                if p.startswith("/api/director/brief/") and p.endswith("/stop"):
+                    studio.stop_brief(p.split("/")[4])
+                    self._send_json(200, {"stopped": True})
+                    return
+                if p == "/api/director/make":
+                    self._send_json(201, studio.make_story(body))
+                    return
 
                 if p == "/api/director/plan":
                     res = plan_director_storyboard(
@@ -4118,6 +4429,7 @@ def create_http_server(
                         resolution=str(body.get("resolution", "480p")),
                         auto_queue=bool(body.get("auto_queue", True)),
                         quality=str(body.get("quality", "good")),
+                        continuous=bool(body.get("continuous", False)),
                     )
                     self._send_json(201, res)
                     return
@@ -4164,6 +4476,8 @@ def create_http_server(
                 if p.startswith("/api/takes/") and p.endswith("/review"):
                     tid = p.split("/")[3]
                     take = studio.db.review_take(tid, str(body["status"]), str(body.get("note", "")))
+                    if take and body["status"] == "approved":
+                        studio.set_shot_options(take["shot_id"], take_id=tid)
                     if not take:
                         self._send_json(404, {"error": "Take not found"})
                         return

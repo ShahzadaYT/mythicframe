@@ -87,7 +87,7 @@ def _recommended_backends(fmt: str) -> list[str]:
     return ["torch_cuda", "sd_cpp"]
 
 
-_DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan", "sensenova"})
+_DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan", "sensenova", "qwen-image"})
 
 _FOLDER_ROLE_MAP: dict[str, tuple[str, str | None]] = {
     "loras": ("lora", None),
@@ -193,6 +193,10 @@ def classify_component_role(
     lower_arch = (arch or "").lower()
     lower_keys = [k.lower() for k in (keys or [])]
 
+    if lower_arch == "qwen-image":  # its name looks like a Qwen text encoder
+        return "diffusion", "qwen-image"
+    if "qwen" in lower_stem and "vae" in lower_stem and lower_arch == "vae":
+        return "vae", "vae-qwen"
     if lower_arch == "lora" or "lora" in lower_stem:
         return "lora", None
 
@@ -318,6 +322,12 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
         return "lora"
     if any("language_model.model.layers.0.self_attn.q_proj_mot_gen" in k for k in lower_keys):
         return "sensenova"
+    if "txt_in.text_norm.weight" in lower_keys and "transformer_blocks.0.attn.to_q.weight" in lower_keys:
+        return "qwen-image"  # 2.1; the first Qwen-Image is built differently
+    if any(k.endswith("cap_embedder.0.weight") for k in lower_keys) and any(k.endswith("x_pad_token") for k in lower_keys):
+        return "z-image"  # also when somebody else's version has another name
+    if "qwen" in lower_stem and "vae" in lower_stem:
+        return "vae"
     if any(tok in lower_stem for tok in ("vocoder", "hifigan", "bigvgan")):
         return "vocoder"
     if any(tok in lower_stem for tok in ("whisper", "wav2vec", "hubert", "audioclip", "audio_encoder", "audio-encoder", "beatnet")):

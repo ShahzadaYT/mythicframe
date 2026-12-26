@@ -43,17 +43,19 @@ def _engine(width: int, height: int):
     return vsr
 
 
-def _enlarge(vsr, pixels):
-    """(H, W, 3) uint8 array -> enlarged (H, W, 3) uint8 array."""
+def _enlarge(vsr, pixels, edit=None):
+    """(H, W, 3) uint8 array -> enlarged (H, W, 3) uint8 array. edit changes the enlarged (3, H, W) picture first."""
     import torch
 
     x = torch.from_numpy(pixels).cuda().permute(2, 0, 1).float().div_(255).contiguous()
     y = torch.from_dlpack(vsr.run(x).image).clone()  # the library reuses its output buffer
+    if edit is not None:
+        y = edit(y.clamp(0, 1))
     return y.clamp_(0, 1).mul_(255).round_().byte().permute(1, 2, 0).contiguous().cpu().numpy()
 
 
-def upscale(src: Path, dst: Path, width: int, height: int) -> Path:
-    """Enlarge a clip (sound and frame rate stay) or a picture to exactly width x height."""
+def upscale(src: Path, dst: Path, width: int, height: int, edit=None) -> Path:
+    """Enlarge a clip (sound and frame rate stay) or a picture to exactly width x height. edit(frame, number) changes each enlarged frame."""
     import numpy as np
 
     if src.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
@@ -88,7 +90,7 @@ def upscale(src: Path, dst: Path, width: int, height: int) -> Path:
     frames, size = 0, w * h * 3
     try:
         while len(raw := decode.stdout.read(size)) == size:
-            encode.stdin.write(_enlarge(vsr, np.frombuffer(bytearray(raw), dtype=np.uint8).reshape(h, w, 3)).tobytes())
+            encode.stdin.write(_enlarge(vsr, np.frombuffer(bytearray(raw), dtype=np.uint8).reshape(h, w, 3), edit and (lambda y, i=frames: edit(y, i))).tobytes())
             frames += 1
     except BrokenPipeError:
         pass  # the encoder stopped; its exit code is checked below

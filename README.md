@@ -43,17 +43,20 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.9.0)
+## Highlights (v2.10.0)
 
 - **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed: blocks stay in ordinary memory between steps and the next one loads while the card computes. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
 - **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Advanced in Video and Photo; only LoRAs that fit the chosen model are offered, grouped by purpose. Speed-up LoRAs set their own step count.
 - **Home, and one way to work:** Home shows what you can make and what you made lately. Characters keep one face in videos, photos, dramas and films. Clips start from a sharp photo of the scene, so faces stay clean.
 - **Short Drama in three steps:** type who says what, check a photo of every scene, then make the clips and join them. The chosen voice is described to the video model.
+- **Director:** type one idea and get an editable plan of people, spoken lines, shots and lengths, then open it as a photo, clip, drama or film. The writer is a language model in [Ollama](https://ollama.com) on your own PC (`hermes3:8b`), run on the processor so the graphics card stays free.
+- **Social Creator photos that look real:** choose the photo model, use a ready-made set, or describe up to 12 photos of your own, one per line. The same face is kept in all of them.
 - **Quality buttons** (Preview, Good, Best) set model, LoRA, steps and profile together, with the expected time. H3's 4-step LoRA is only used for Preview, because faces and teeth can smear.
 - **Shares the GPU politely:** free GPU memory is shown at the top, a render can be stopped at any step, a render waits while less than 5 GB is free and then starts by itself, and models are released after 3 idle minutes.
 - **Start and end photos:** pick your own photo for a clip to start on; with MiniMax H3 also one to end on, or both for a smooth move between two shots.
 - **Reference photos (MiniMax H3):** up to 4 photos keep a person or product the same in every clip. Works with MiniMax's own reference model and with Singularity V1.3.
 - **SenseNova-U1.6 photos** (INT8 file from Comfy-Org, 8-step LoRA picked automatically): realistic pictures up to 2048 px and readable text on signs and posters. It also changes a photo you choose: describe the edit in plain words.
+- **Qwen-Image 2.1 photos** (INT8 file, 8-step LoRA picked automatically, Qwen3-VL 8B text encoder): photos up to 2048 px from words, and changes to a photo you choose. Its licence allows non-commercial use only.
 - **RTX upscaling** to 1080p or 4K in seconds with NVIDIA's RTX Video Super Resolution (optional, installed by `setup.ps1` under NVIDIA's own licence).
 - **Opens normal ComfyUI workflow files**, matches the model and LoRAs with what you have, and saves them as one-click presets.
 - **Quality renders 720p for real** on 16 GB and larger NVIDIA cards; the faster profiles render smaller and enlarge.

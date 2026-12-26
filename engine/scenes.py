@@ -22,8 +22,23 @@ def still_prompt(video_prompt: str) -> str:
     return " ".join(kept).replace("@", "")
 
 
-def scene_prompt(video_prompt: str, people: list[str]) -> str:
+def swap_prompt(who: str, name: str, looks: str) -> str:
+    """Words for the H3 character-swap LoRA. Without "nothing of ... remains" and the new person's own looks, the old hair stays.
+
+    who may be named only once: a second "long red hair" brought the hair back (same seed, with and without)."""
+    who = re.sub(r"^(the|a|an)\s+", "", who.strip().rstrip("."), flags=re.I) or "person"
+    looks = f": {looks.strip().rstrip('.')}" if looks.strip() else ""
+    return (
+        f"Replace the {who} in <Video 1> with the character in <Picture 1>, {name}{looks}. The character's head, hairstyle, face and clothing come only from <Picture 1>; "
+        f"nothing of the original person's hair or clothes remains. Follow the source performance's pose, gaze, expression and movement. Preserve the scene and the other people."
+    )
+
+
+def scene_prompt(video_prompt: str, people: list[str], family: str = "") -> str:
     """people: one name per character photo handed to the model, in the same order."""
+    if people and family == "qwen-image":  # it also edits photos: with the person first it only changed their photo
+        who = f"the attached picture only to know what {people[0]} looks like" if len(people) == 1 else "the attached pictures only to know what people look like: " + ", ".join(f"picture {i} is {n}" for i, n in enumerate(people, 1))
+        return f"{still_prompt(video_prompt)} No captions, no lettering. Use {who}. Keep the same face, hair and age. Do not copy the pose, clothes, background or light."
     scene = f"{still_prompt(video_prompt)} A sharp photo with natural skin texture. No captions, no lettering."
     if not people:
         return scene

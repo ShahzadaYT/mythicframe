@@ -43,7 +43,8 @@ class GenerationRequest:
     end_image: str | None = None
     reference_images: list[str] | None = None
     reference_model_path: str | None = None
-    source_video: str | None = None
+    source_video: str | None = None  # a clip whose person is replaced by reference_images[0]
+    source_start: float = 0.0
     context_video: str | None = None
     character_sheet: str | None = None
     audio_vae_path: str | None = None
@@ -53,6 +54,7 @@ class GenerationRequest:
     accel_profile: str = "balanced"
     inference_preset: dict | None = None
     hires_fix: bool = False
+    face_finder: str | None = None  # face_yolov8*.pt: small faces in a finished clip are drawn again in close-up
     title: str = ""
 
 
