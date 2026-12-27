@@ -4390,7 +4390,7 @@ document.getElementById("home-idea").onsubmit = (e) => {
 
 // --- Long Video: one button. The engine writes, renders and joins; this page only shows how far it is. ---
 const long = { brief: null, pid: localStorage.getItem("mf-long") || null, timer: 0, drawn: "" };
-const LONG_SPEED = { preview: 12, good: 78, best: 94 }; // seconds of work for one second of video, measured on an RTX 4080 Super
+const LONG_SPEED = { preview: 12, good: 47, best: 94 }; // seconds of work for one second of video, measured on an RTX 4080 Super
 const longPick = (id) => $id(id).querySelector(".active").dataset.v;
 
 function initLong() {

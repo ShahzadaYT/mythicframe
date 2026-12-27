@@ -479,6 +479,7 @@ def shot_words(shot: dict) -> str:
     parts = [str(shot.get("what") or "").strip().rstrip(".")]
     line = str(shot.get("line") or "").strip().replace('"', "'")
     if line and shot.get("speaker"):
+        parts.append(f"Medium shot, {str(shot['speaker']).strip()}'s face is in view")  # else a man said his line while the camera looked at his hands
         parts.append(f'{str(shot["speaker"]).strip()} says "{line}"')
     if str(shot.get("place") or "").strip() and "Setting: " not in parts[0]:
         parts.append(f"Setting: {str(shot['place']).strip().rstrip('.')}")
