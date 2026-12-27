@@ -5066,13 +5066,14 @@ async function initShortDrama() {
 
 // --- Director: an idea becomes a plan; the plan opens on the page that makes it ---
 const KIND_WORDS = { photo: "Photo", clip: "Short clip", drama: "Short drama", film: "Film" };
-const director = { kind: "", brief: null, use: "better", quality: "preview", continuous: false, look: "Live-action, cinematic, natural colours", timer: null };
+const director = { kind: "", brief: null, seen: null, // seen: the reference video, { id, name, state, step, error, card }
+  use: "better", quality: "preview", continuous: false, look: "Live-action, cinematic, natural colours", timer: null };
 const isStory = (kind) => kind === "drama" || kind === "film";
 
 function directorKeep() { // a plan can take minutes to write, so it survives a reload
-  const { kind, brief, use, quality, continuous, look } = director;
+  const { kind, brief, seen, use, quality, continuous, look } = director;
   try {
-    localStorage.setItem("mf-director", JSON.stringify({ kind, brief, use, quality, continuous, look, idea: $id("dr-idea").value, length: $id("dr-length").value, shape: $id("dr-shape").value, exact: $id("dr-exact").checked, people: [...chosenPeople.director] }));
+    localStorage.setItem("mf-director", JSON.stringify({ kind, brief, seen: seen?.id ? seen : null, use, quality, continuous, look, idea: $id("dr-idea").value, length: $id("dr-length").value, shape: $id("dr-shape").value, exact: $id("dr-exact").checked, people: [...chosenPeople.director] }));
   } catch {}
 }
 
@@ -5088,14 +5089,15 @@ function directorKind(kind) {
 
 async function directorPlan() {
   const idea = $id("dr-idea").value.trim();
-  if (!idea) {
+  const card = director.seen?.state === "done" ? director.seen.card : null;
+  if (!idea && !card) {
     $id("dr-idea").focus();
     return showToast("Write your idea first", "error");
   }
   if (director.brief?.edited && !confirm("Make a new plan? Your changes to this one are lost.")) return;
   pickNamed("director", idea);
   try {
-    director.brief = await api("/api/director/brief", { method: "POST", body: JSON.stringify({ idea, kind: director.kind, seconds: Number($id("dr-length").value) || null, people: [...chosenPeople.director], exact: $id("dr-exact").checked }) });
+    director.brief = await api("/api/director/brief", { method: "POST", body: JSON.stringify({ idea, kind: director.kind, seconds: Number($id("dr-length").value) || null, people: [...chosenPeople.director], exact: $id("dr-exact").checked, card }) });
     director.started = Date.now();
     director.use = "better";
     directorKeep();
@@ -5120,6 +5122,7 @@ async function directorFollow() {
   }
   if (director.brief.state === "working") director.timer = setTimeout(directorFollow, 1000);
   if (director.brief.state !== "working") {
+    if (director.brief.card?.style && director.brief.state === "done") director.look = director.brief.card.style;
     directorKeep();
     drawDirector();
     if (director.brief.state === "done" && !$id("view-director").classList.contains("hidden")) {
@@ -5136,9 +5139,128 @@ function directorStatus() {
   $id("dr-status").textContent = working ? `${b.step}${spent}` : b?.state === "failed" ? b.error : "";
   $id("dr-status").classList.toggle("film-problem", b?.state === "failed");
   $id("dr-stop-btn").classList.toggle("hidden", !working);
-  $id("dr-plan-btn").disabled = working;
+  $id("dr-plan-btn").disabled = working || ["sending", "working"].includes(director.seen?.state);
   $id("dr-plan-btn").textContent = b?.state === "done" ? "Make a new plan" : "Make a plan";
   $id("dr-plan-btn").className = b?.state === "done" ? "btn-secondary lg" : "btn-primary lg";
+}
+
+// A reference video: read into a card the user corrects; the card and the words then make the plan.
+async function directorWatch(file) {
+  if (!file) return;
+  if (file.size > 290e6) return showToast("That video is too big. Use one smaller than 290 MB.", "error");
+  if (director.seen?.edited && !confirm("Read another video? Your changes to this card are lost.")) return;
+  const seen = (director.seen = { name: file.name, state: "sending" });
+  drawSeen();
+  $id("dr-video-stop").focus();
+  try {
+    const up = await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: await readFileAsBase64(file), kind: "video" }) });
+    if (director.seen !== seen) return; // stopped while it was sent
+    const got = await api("/api/director/watch", { method: "POST", body: JSON.stringify({ video: up.url }) });
+    if (director.seen !== seen) return void api(`/api/director/watch/${got.id}/stop`, { method: "POST", body: "{}" }).catch(() => {});
+    Object.assign(seen, got, { started: Date.now() });
+    directorKeep();
+    directorSeenFollow();
+  } catch (err) {
+    if (director.seen !== seen) return;
+    Object.assign(seen, { state: "failed", error: err.message });
+    drawSeen();
+  }
+}
+
+async function directorSeenFollow() {
+  const seen = director.seen;
+  if (seen?.state !== "working") return;
+  try {
+    const got = await api(`/api/director/watch/${seen.id}`);
+    if (director.seen !== seen) return;
+    Object.assign(seen, got);
+  } catch (err) {
+    if (director.seen !== seen) return;
+    if (/replaced|not found/i.test(err.message)) Object.assign(seen, { state: "failed", error: "Reading was stopped because the app restarted. Choose the video again." });
+  }
+  if (seen.state === "working") {
+    setTimeout(directorSeenFollow, 1000);
+    return drawSeenStatus();
+  }
+  if (seen.state === "done") {
+    $id("dr-shape").value = seen.card.tall ? "9:16" : "16:9";
+    if (["photo", "clip"].includes(director.kind)) directorKind("");
+  }
+  directorKeep();
+  drawSeen();
+  if (seen.state === "done" && !$id("view-director").classList.contains("hidden")) $id("dr-seen").focus();
+}
+
+function drawSeenStatus() {
+  const seen = director.seen;
+  const busy = ["sending", "working"].includes(seen?.state);
+  const spent = busy && seen.started ? `, ${Math.round((Date.now() - seen.started) / 1000)} s` : "";
+  $id("dr-video-status").textContent = seen?.state === "sending" ? "Opening your video" : busy ? `${seen.step}${spent}` : seen?.state === "failed" ? seen.error : seen ? seen.name || "" : "Optional. Get new people and a new story like a video you have, up to 5 minutes long.";
+  $id("dr-video-status").classList.toggle("film-problem", seen?.state === "failed");
+  $id("dr-video-btn").classList.toggle("hidden", busy);
+  if (!busy && document.activeElement === $id("dr-video-stop")) $id("dr-video-btn").focus();
+  $id("dr-video-btn").textContent = seen?.state === "done" ? "Use another video" : "Start from a video";
+  $id("dr-video-stop").classList.toggle("hidden", !busy);
+  directorStatus();
+}
+
+function drawSeen() {
+  drawSeenStatus();
+  const box = $id("dr-seen");
+  const card = director.seen?.state === "done" ? director.seen.card : null;
+  box.classList.toggle("hidden", !card);
+  $id("dr-idea-label").textContent = card ? "What should be different? (optional)" : "Your idea";
+  $id("dr-idea").placeholder = card ? "The same feeling, but two brothers in a desert town." : director.ideaHint;
+  for (const kind of ["photo", "clip"]) document.querySelector(`#dr-kind [data-kind="${kind}"]`).disabled = Boolean(card);
+  $id("dr-exact").disabled = Boolean(card);
+  if (!card) return box.replaceChildren();
+  const input = (tag, props, get, set) => {
+    const node = el(tag, { ...props, value: get() || "" });
+    node.oninput = () => {
+      set(node.value);
+      director.seen.edited = true;
+      directorKeep();
+    };
+    return node;
+  };
+  const field = (key, label, rows) => {
+    const id = `dr-seen-${key}`;
+    return el("div", {}, el("label", { className: "dock-label", htmlFor: id, textContent: label }), input(rows ? "textarea" : "input", { id, maxLength: rows ? 1500 : 600, ...(rows ? { rows } : { type: "text" }) }, () => card[key], (v) => (card[key] = v)));
+  };
+  const redraw = (focus) => {
+    director.seen.edited = true;
+    directorKeep();
+    drawSeen();
+    focus()?.focus();
+  };
+  const people = card.people.map((p, i) => {
+    const part = (key, more) => input("input", { type: "text", ...more }, () => p[key], (v) => (p[key] = v));
+    return el("div", { className: "dr-seen-person" },
+      part("name", { maxLength: 40, ariaLabel: `New name of person ${i + 1}` }),
+      part("role", { maxLength: 80, placeholder: "Who they are", ariaLabel: `Who person ${i + 1} is` }),
+      part("look", { maxLength: 300, className: "dr-look", placeholder: "Looks like: age, hair, clothes", ariaLabel: `What person ${i + 1} looks like` }),
+      el("button", { type: "button", className: "btn-secondary dr-x", textContent: "×", ariaLabel: `Take ${p.name} off the card`, title: `Take ${p.name} off the card`, onclick: () => {
+        card.people.splice(i, 1);
+        redraw(() => box.querySelectorAll(".dr-x")[Math.min(i, card.people.length - 1)] || box.querySelector(".btn-link"));
+      } }));
+  });
+  const add = el("button", { type: "button", className: "btn-link", textContent: "+ Add person", disabled: card.people.length >= 6, onclick: () => {
+    card.people.push({ name: `Person ${card.people.length + 1}`, role: "", look: "" });
+    redraw(() => box.querySelector(".dr-seen-person:last-of-type input"));
+  } });
+  box.replaceChildren(
+    el("div", { className: "row-between" }, el("h2", { id: "dr-seen-title", textContent: "What I saw" }), el("button", { type: "button", className: "btn-link", textContent: "Go on without the video", onclick: () => {
+      if (director.seen.edited && !confirm("Remove this card? Your changes to it are lost.")) return;
+      director.seen = null;
+      directorKeep();
+      drawSeen();
+      $id("dr-video-btn").focus();
+    } })),
+    el("p", { className: "muted", textContent: "Correct what is wrong, colours above all. The people get new names and new faces." }),
+    el("div", {}, el("div", { className: "dock-label", textContent: "People" }), ...people, add),
+    field("story", "Story", 3), field("places", "Places"),
+    el("div", { className: "drama-fields" }, field("mood", "Mood"), field("camera", "How it is filmed")),
+    field("style", "Look"));
 }
 
 const directorTime = (secs) => (secs < 90 ? `${Math.max(5, Math.round(secs / 5) * 5)} seconds` : secs < 5400 ? `${Math.round(secs / 60)} minutes` : `${(secs / 3600).toFixed(1)} hours`);
@@ -5404,7 +5526,8 @@ function initDirector() {
   try {
     kept = JSON.parse(localStorage.getItem("mf-director")) || {};
   } catch {}
-  for (const k of ["brief", "use", "quality", "continuous", "look"]) if (kept[k] !== undefined) director[k] = kept[k];
+  for (const k of ["brief", "seen", "use", "quality", "continuous", "look"]) if (kept[k] !== undefined) director[k] = kept[k];
+  director.ideaHint = $id("dr-idea").placeholder;
   $id("dr-idea").value = kept.idea || "";
   $id("dr-length").value = kept.length || "";
   $id("dr-shape").value = kept.shape || "16:9";
@@ -5421,6 +5544,20 @@ function initDirector() {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !$id("dr-plan-btn").disabled) directorPlan();
   });
   $id("dr-plan-btn").onclick = directorPlan;
+  $id("dr-video-btn").onclick = () => $id("dr-video-file").click();
+  $id("dr-video-file").onchange = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    directorWatch(file);
+  };
+  $id("dr-video-stop").onclick = () => {
+    const id = director.seen?.id;
+    director.seen = null;
+    directorKeep();
+    drawSeen();
+    $id("dr-video-btn").focus();
+    if (id) api(`/api/director/watch/${id}/stop`, { method: "POST", body: "{}" }).catch(() => {});
+  };
   $id("dr-stop-btn").onclick = async () => {
     const id = director.brief?.id;
     clearTimeout(director.timer);
@@ -5436,6 +5573,8 @@ function initDirector() {
   }));
   drawDirector();
   directorFollow();
+  drawSeen();
+  directorSeenFollow();
 }
 
 function setModelsTab(tab) {

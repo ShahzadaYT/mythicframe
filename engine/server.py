@@ -46,7 +46,7 @@ from engine.chainer import (
     run_swap_chain,
 )
 from engine.compiler import compile_comfy_workflow
-from engine import config as engine_config, writer
+from engine import config as engine_config, watcher, writer
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
 from engine.mcp_server import McpDispatcher, build_openapi_schema
@@ -191,6 +191,7 @@ class MythicStudio:
         self.config.ensure_dirs()
         self.db = StudioDB(self.config.db_path)
         self._brief: dict[str, Any] = {}  # the Director's plan being written: one at a time
+        self._seen: dict[str, Any] = {}  # the reference video being read: one at a time
         self.registry = BackendRegistry(providers_file=self.config.data_dir / "api_providers.json")
         self.pipeline = PipelineManager()
         cuda_be = self.registry._by_name.get("torch_cuda")
@@ -1736,14 +1737,19 @@ class MythicStudio:
             )
         return {"template_id": template_id, "shots_added": len(created), "shots": created}
 
-    def start_brief(self, idea: str, *, kind: str = "", seconds: float | None = None, people: list[str] | None = None, exact: bool = False, then: Callable[[dict], None] | None = None) -> dict[str, Any]:
+    def start_brief(self, idea: str, *, kind: str = "", seconds: float | None = None, people: list[str] | None = None, exact: bool = False, card: dict | None = None, then: Callable[[dict], None] | None = None) -> dict[str, Any]:
         """then: called with the finished plan, before it is said to be done. The Director reads an idea and makes a plan in the background: see brief. A new one replaces the one being written. exact: only split the user's own words."""
         idea = idea.strip()[:6000]
-        if not idea:
+        if not idea and not card:
             raise ValueError("Write your idea first")
+        if card:  # what was seen in a reference video, corrected by the user
+            if kind in ("photo", "clip"):
+                raise ValueError("A video can start a short drama or a film. Choose one of those.")
+            kind, exact = kind or "film", False
+            seconds = seconds or writer.read_length(idea) or max(10.0, min(float(writer.LONGEST), float(card.get("seconds") or 60)))
         if kind and kind not in writer.KINDS:
             raise ValueError(f"Unknown kind {kind!r}")
-        brief: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Reading your idea", "idea": idea, "asked": kind, "exact": exact}
+        brief: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Reading your idea", "idea": idea, "asked": kind, "exact": exact, "card": card}
         self._brief = brief
         names = [p["name"] for p in self.db.list_personas() if p["id"] in set(people or [])]
         threading.Thread(target=self._write_brief, args=(brief, kind, seconds, names, then), daemon=True, name="director-brief").start()
@@ -1753,6 +1759,38 @@ class MythicStudio:
         if self._brief.get("id") != brief_id:
             raise KeyError("That plan was replaced by a newer one")
         return dict(self._brief)
+
+    def watch(self, video: str) -> dict[str, Any]:
+        """Reads a reference video in the background: see seen. A new one replaces the one being read."""
+        path, w, h = self._resolve_clip(video)
+        seen: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Opening the video"}
+        self._seen = seen
+
+        def step(text: str) -> None:
+            if self._seen is not seen:
+                raise writer.Stopped
+            seen["step"] = text
+
+        def work() -> None:
+            try:
+                card = watcher.read(path, {p["name"].strip().lower() for p in self.db.list_personas()}, step)
+                seen.update(card={**card, "tall": h > w}, step="", state="done")
+            except writer.Stopped:
+                pass
+            except Exception as err:  # noqa: BLE001
+                seen.update(state="failed", error=str(err) if isinstance(err, RuntimeError) else f"The video could not be read: {err}")
+
+        threading.Thread(target=work, daemon=True, name="director-watch").start()
+        return dict(seen)
+
+    def seen(self, watch_id: str) -> dict[str, Any]:
+        if self._seen.get("id") != watch_id:
+            raise KeyError("That video was replaced by a newer one")
+        return dict(self._seen)
+
+    def stop_watch(self, watch_id: str) -> None:
+        if self._seen.get("id") == watch_id:
+            self._seen = {}
 
     def stop_brief(self, brief_id: str) -> None:
         if self._brief.get("id") == brief_id:
@@ -1780,10 +1818,18 @@ class MythicStudio:
             found = found or "clip"
             seconds = 0 if found == "photo" else max(1.0, min(15.0 if found == "clip" else writer.LONGEST, seconds or writer.USUAL_SECONDS[found]))
             plan: dict[str, Any] = {}
+            cast = None
+            if brief["card"]:
+                if not model:
+                    raise RuntimeError("The writer (Ollama) is not running. Start Ollama and try again.")
+                step("Thinking of a new story")
+                new = watcher.retell(brief["card"], idea, names, {p["name"].strip().lower() for p in self.db.list_personas()}, model)
+                idea, cast, script = new["idea"], new["cast"], False
+                why = "like your video"
             if found in ("drama", "film"):
                 if model and not script:
                     step("Planning the story")
-                    plan = writer.write_story(idea, found, seconds, names, model, step)
+                    plan = writer.write_story(idea, found, seconds, names, model, step, cast)
                 else:
                     shots = writer.from_script(idea)
                     who = dict.fromkeys([*names, *(s["speaker"] for s in shots if s["speaker"])])
@@ -3696,6 +3742,9 @@ def create_http_server(
             if p == "/api/director/writer":
                 self._send_json(200, {"model": writer.writer_model(studio.db.get_setting("writer_model")), "models": writer.installed()})
                 return
+            if p.startswith("/api/director/watch/"):
+                self._send_json(200, studio.seen(p.split("/")[4]))
+                return
             if p.startswith("/api/director/brief/"):
                 self._send_json(200, studio.brief(p.split("/")[4]))
                 return
@@ -4644,7 +4693,15 @@ def create_http_server(
                     self._send_json(202, studio.start_brief(
                         str(body.get("idea", "")), kind=str(body.get("kind") or ""), seconds=float(body["seconds"]) if body.get("seconds") else None,
                         people=[str(x) for x in body.get("people") or []], exact=bool(body.get("exact")),
+                        card=body["card"] if isinstance(body.get("card"), dict) else None,
                     ))
+                    return
+                if p == "/api/director/watch":
+                    self._send_json(202, studio.watch(str(body.get("video", ""))))
+                    return
+                if p.startswith("/api/director/watch/") and p.endswith("/stop"):
+                    studio.stop_watch(p.split("/")[4])
+                    self._send_json(200, {"stopped": True})
                     return
                 if p.startswith("/api/director/brief/") and p.endswith("/stop"):
                     studio.stop_brief(p.split("/")[4])

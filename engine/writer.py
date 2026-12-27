@@ -5,6 +5,7 @@ Nothing here starts a render: the user sees and changes the plan first."""
 
 from __future__ import annotations
 
+import base64
 import itertools
 import json
 import math
@@ -43,11 +44,12 @@ def writer_model(chosen: str | None = None) -> str | None:
     return next((m for m in (chosen, *MODELS) if m in have), None)
 
 
-def _ask(model: str, system: str, user: str, shape: dict, most: int, seed: int = 3) -> dict:
+def _ask(model: str, system: str, user: str, shape: dict, most: int, seed: int = 3, files: list[bytes] | None = None, keep: str | int = "2m") -> dict:
+    """files: pictures or wav sound, for a model that can see and hear."""
     body = {
-        "model": model, "stream": False, "think": False, "format": shape, "keep_alive": "2m",
+        "model": model, "stream": False, "think": False, "format": shape, "keep_alive": keep,
         "options": {"num_gpu": 0, "num_thread": 8, "temperature": 0.4, "seed": seed, "num_ctx": 4096, "num_predict": most},
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user, **({"images": [base64.b64encode(f).decode() for f in files]} if files else {})}],
     }
     req = urllib.request.Request(f"{OLLAMA}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
     for again in (False, True):
@@ -296,8 +298,11 @@ Each shot shows something new that follows from the shot before. Never repeat a 
 Marks like [1] are lines from the user: put the mark alone in line.'''
 
 
-def write_story(idea: str, kind: str, seconds: float, names: list[str], model: str, said_so: Callable[[str], None] = lambda _: None) -> dict[str, Any]:
-    """{"title", "people": [{name, look}], "shots": [{title, place, what, speaker, line, seconds}], "note"}. said_so gets the step in words and may raise Stopped."""
+def write_story(idea: str, kind: str, seconds: float, names: list[str], model: str, said_so: Callable[[str], None] = lambda _: None, cast: list[dict] | None = None) -> dict[str, Any]:
+    """{"title", "people": [{name, look}], "shots": [{title, place, what, speaker, line, seconds}], "note"}. said_so gets the step in words and may raise Stopped.
+    cast: people [{name, look}] who are in the story already; their looks stay word for word."""
+    looks = {p["name"].lower(): p["look"] for p in cast or []}
+    names = [*names, *(p["name"] for p in cast or [])]
     masked, lines = _mask(_aloud(idea))
     lines = [l.strip('"“”') for l in lines]
     count = max(2, min(70, round(seconds / 4.5)))
@@ -318,6 +323,8 @@ def write_story(idea: str, kind: str, seconds: float, names: list[str], model: s
     for n in names:
         if not any(p["name"].lower() == n.lower() for p in people):
             people.append({"name": n, "look": ""})
+    for p in people:
+        p["look"] = looks.get(p["name"].lower()) or p["look"]
     shots: list[dict[str, Any]] = []
     for i, scene in enumerate(plan["scenes"]):
         said_so(f"Writing the shots, part {i + 1} of {parts}")

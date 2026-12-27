@@ -231,7 +231,16 @@
         </div>
         <div class="card dr-card">
           <div>
-            <label for="dr-idea" class="dock-label">Your idea</label>
+            <div class="row-gap dr-go">
+              <button id="dr-video-btn" type="button" class="btn-secondary">Start from a video</button>
+              <button id="dr-video-stop" type="button" class="btn-secondary hidden">Stop</button>
+              <span id="dr-video-status" class="muted" role="status">Optional. Get new people and a new story like a video you have, up to 5 minutes long.</span>
+              <input id="dr-video-file" type="file" accept="video/*" aria-label="Reference video" hidden />
+            </div>
+            <div id="dr-seen" class="dr-seen hidden" role="group" aria-labelledby="dr-seen-title" tabindex="-1"></div>
+          </div>
+          <div>
+            <label for="dr-idea" id="dr-idea-label" class="dock-label">Your idea</label>
             <textarea id="dr-idea" rows="5" maxlength="6000" placeholder="A 1 minute story. Lena finds a letter from her brother Tom, who vanished ten years ago, and goes to the lighthouse where he was last seen."></textarea>
           </div>
           <div>
