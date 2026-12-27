@@ -40,3 +40,6 @@ Thumbs.db
 # Compiled desktop wrapper binary (track MythicFrame.exe release launcher)
 *.exe
 !MythicFrame.exe
+
+# README screenshots
+!docs/assets/*.jpg
