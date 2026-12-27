@@ -54,6 +54,39 @@ def _enlarge(vsr, pixels, edit=None):
     return y.clamp_(0, 1).mul_(255).round_().byte().permute(1, 2, 0).contiguous().cpu().numpy()
 
 
+def fitted_sound(wav: Path, duration: float) -> list[str]:
+    """Sound options for save_clip: as long as the picture. (-shortest drops the last frames.)"""
+    return ["-i", str(wav), "-map", "1:a", "-af", f"apad=whole_dur={duration:.6f},atrim=end={duration:.6f}"]
+
+
+def save_clip(frames, dst: Path, rate: int, sound: list[str], size: tuple[int, int] | None = None, edit=None) -> Path:
+    """Write (N, H, W, 3) floats from 0 to 1 as one clip, enlarged to size on the way, so the picture is compressed only once.
+    sound: FFmpeg options for the sound input (number 1) and how to use it."""
+    h, w = frames.shape[1:3]
+    width, height = size or (w, h)
+    sw, sh = _cover(w, h, width, height) if size else (w, h)
+    vsr = _engine(sw, sh) if size else None
+    encode = subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{sw}x{sh}", "-r", str(rate), "-i", "-", *sound,
+         "-map", "0:v", "-vf", f"crop={width}:{height}", "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(dst)],
+        stdin=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    try:
+        for i, frame in enumerate(frames):
+            pixels = (frame * 255).round().astype("uint8")
+            encode.stdin.write((_enlarge(vsr, pixels, edit and (lambda y, i=i: edit(y, i))) if vsr else pixels).tobytes())
+    except BrokenPipeError:
+        pass  # the encoder stopped; its exit code is checked below
+    finally:
+        if vsr:
+            vsr.close()
+    trouble = encode.communicate()[1]
+    if encode.returncode:
+        dst.unlink(missing_ok=True)
+        raise RuntimeError(f"Could not save the clip: {trouble.decode(errors='replace')[-300:]}")
+    return dst
+
+
 def upscale(src: Path, dst: Path, width: int, height: int, edit=None) -> Path:
     """Enlarge a clip (sound and frame rate stay) or a picture to exactly width x height. edit(frame, number) changes each enlarged frame."""
     import numpy as np

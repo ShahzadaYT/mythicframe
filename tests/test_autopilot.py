@@ -7,9 +7,12 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 from urllib import request as urlrequest
 
+from engine.autopilot import AutopilotScheduler
 from engine.config import EngineConfig
 from engine.mcp_server import TOOLS
 from engine.server import MythicStudio, create_http_server
@@ -98,6 +101,20 @@ class TestAutopilotAndPublish(unittest.TestCase):
                 studio.close()
                 hook_srv.shutdown()
                 hook_srv.server_close()
+
+    def test_a_failing_rule_waits_before_it_tries_again(self) -> None:
+        tries: list[str] = []
+
+        def fail(rule_id: str) -> dict:
+            tries.append(rule_id)
+            raise RuntimeError("no address")
+
+        db = mock.Mock()
+        db.list_autopilot_rules.return_value = [{"id": "r", "enabled": 1, "schedule_minutes": 60, "last_run_at": None}]
+        sched = AutopilotScheduler(db, fail, poll_sec=0.01)
+        time.sleep(0.3)
+        sched.stop()
+        self.assertEqual(tries, ["r"])
 
     def test_local_folder_auto_drop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

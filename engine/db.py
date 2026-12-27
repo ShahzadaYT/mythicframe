@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
 import sqlite3
 import threading
 import uuid
@@ -90,6 +91,8 @@ class StudioDB:
             cc_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(creator_calendar)").fetchall()}
             if cc_cols and "published_at" not in cc_cols:
                 self._conn.execute("ALTER TABLE creator_calendar ADD COLUMN published_at TEXT")
+            if "auto_join" not in {r[1] for r in self._conn.execute("PRAGMA table_info(projects)").fetchall()}:
+                self._conn.execute("ALTER TABLE projects ADD COLUMN auto_join TEXT NOT NULL DEFAULT ''")  # a Long Video: "photos" waits for the user, "join" joins the clips when all are there
 
     def close(self) -> None:
         with self._lock:
@@ -423,6 +426,7 @@ class StudioDB:
     def delete_project(self, project_id: str) -> bool:
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            self._conn.execute("DELETE FROM drama_episodes WHERE project_id = ?", (project_id,))  # its shots were the episode
         return cur.rowcount > 0
 
     def list_projects(self) -> list[dict]:
@@ -580,6 +584,10 @@ class StudioDB:
         with self._lock, self._conn:
             cur = self._conn.execute("DELETE FROM shots WHERE id = ?", (shot_id,))
         return cur.rowcount > 0
+
+    def set_auto_join(self, project_id: str, value: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("UPDATE projects SET auto_join = ? WHERE id = ?", (value, project_id))
 
     def last_jobs(self, project_id: str) -> dict[str, dict]:
         """Shot id to the state and error of its newest job."""
@@ -920,6 +928,36 @@ class StudioDB:
         with self._lock:
             row = self._conn.execute("SELECT * FROM takes WHERE id = ?", (take_id,)).fetchone()
         return self._decode_take(dict(row)) if row else None
+
+    def forget_result(self, result_id: str, media_path: str | None) -> None:
+        """Drop a photo, clip, finished film or drama episode video from every list. The files are the caller's job."""
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM takes WHERE id = ?", (result_id,))
+            self._conn.execute("DELETE FROM cuts WHERE id = ?", (result_id,))
+            self._conn.execute("UPDATE drama_episodes SET output_mp4 = NULL, output_srt = NULL, output_fcpxml = NULL WHERE id = ?", (result_id,))
+            if media_path:
+                self._conn.execute("DELETE FROM dataset_items WHERE media_path = ?", (media_path,))
+                self._conn.execute("DELETE FROM creator_calendar WHERE media_path = ? AND day_num = 0", (media_path,))  # a planned day stays, without its photo
+                self._conn.execute("UPDATE creator_calendar SET media_path = NULL, job_id = NULL WHERE media_path = ?", (media_path,))
+
+    def take_of_file(self, media_path: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute("SELECT id FROM takes WHERE media_path = ? ORDER BY created_at DESC", (media_path,)).fetchone()
+        return row["id"] if row else None
+
+    def finished_episodes(self) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT e.*, s.title AS series_title FROM drama_episodes e JOIN drama_series s ON s.id = e.series_id WHERE e.output_mp4 IS NOT NULL"
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def creator_words(self) -> dict[str, str]:
+        """job id -> what the user asked for in Social Creator, instead of the long text sent to the model."""
+        with self._lock:
+            rows = self._conn.execute("SELECT job_id, scene FROM creator_calendar WHERE job_id IS NOT NULL AND scene != ''").fetchall()
+        # the scene is kept as a video line: "Handheld ... video of Nia. <the words>. Subtle natural camera shake, ..."
+        return {r["job_id"]: re.sub(r"^Handheld [^.]*\. | Subtle natural camera shake.*$", "", r["scene"]) for r in rows}
 
     def review_take(self, take_id: str, status: str, note: str = "") -> dict | None:
         if status not in ("approved", "rejected", "pending_review"):
@@ -1357,6 +1395,10 @@ class StudioDB:
             "updated_at": ts,
         }
 
+    def clear_model_override(self, model_id: str) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM model_overrides WHERE model_id = ?", (model_id,))
+
     def list_model_overrides(self) -> dict[str, dict]:
         with self._lock:
             rows = self._conn.execute("SELECT * FROM model_overrides").fetchall()
@@ -1438,7 +1480,7 @@ class StudioDB:
             episodes = [
                 dict(r)
                 for r in self._conn.execute(
-                    "SELECT * FROM drama_episodes WHERE series_id = ? ORDER BY episode_number ASC, created_at ASC",
+                    "SELECT * FROM drama_episodes WHERE series_id = ? AND project_id IN (SELECT id FROM projects) ORDER BY episode_number ASC, created_at ASC",
                     (series_id,),
                 ).fetchall()
             ]
@@ -1721,6 +1763,13 @@ class StudioDB:
             out.append(d)
         return out
 
+    def update_creator_item(self, item_id: str, **fields: str) -> dict | None:
+        names = [k for k in ("hook", "scene", "wardrobe", "location", "caption", "prompt", "format") if k in fields]
+        if names:
+            with self._lock, self._conn:
+                self._conn.execute(f"UPDATE creator_calendar SET {', '.join(f'{n} = ?' for n in names)} WHERE id = ?", [*(str(fields[n]) for n in names), item_id])
+        return self.get_creator_item(item_id)
+
     def set_creator_item_kept(self, item_id: str, kept: bool) -> dict | None:
         with self._lock, self._conn:
             self._conn.execute("UPDATE creator_calendar SET kept = ? WHERE id = ?", (1 if kept else 0, item_id))
@@ -1869,6 +1918,17 @@ class StudioDB:
         return [dict(r) for r in rows]
 
     # --- App Settings (Default & Last Working Pairing, etc.) ---
+
+    def photo_seconds(self, model_path: str) -> list[int] | None:
+        """The quickest and the slowest of this model's last photos: already loaded, and loaded first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT render_ms FROM takes WHERE media_path LIKE '%.png' AND render_ms > 0"
+                " AND json_extract(provenance_json, '$.model_path') = ? ORDER BY created_at DESC LIMIT 8",
+                (model_path,),
+            ).fetchall()
+        times = [round(r["render_ms"] / 1000) for r in rows]
+        return [min(times), max(times)] if len(times) > 1 else None
 
     def get_setting(self, key: str) -> Any | None:
         with self._lock:

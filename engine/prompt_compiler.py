@@ -101,6 +101,8 @@ def _frame_grid_timecodes(duration_sec: float, fps: int, story: str) -> list[dic
 
 _SPEECH = re.compile(r'(?P<who>@?[\w\'-]+(?: \([^)]*\))?) (?P<how>says?|asks?|shouts?|whispers?|replies|sings?|yells?|calls out)(?P<voice> in an? [^".<>]{2,60} voice)?[,:]? "(?P<line>[^"]+)"', re.I)
 _SOUND_LINE = re.compile(r"\b(hear|sounds?|audio|ambien\w+)\b", re.I)
+_TALK = re.compile(r"<d>|\"|\b(speak|talk|say|said|tell|told|sing|sang|shout|whisper|yell|scream|laugh|ask|repl|call|chat|argu|discuss|announc|narrat|voice|interview|read\w* (?:it )?aloud)", re.I)
+_CUT = re.compile(r"Cut at ([\d.]+) s: ")  # several scenes in one clip: "Lena reads. Cut at 4 s: Lena looks up."
 _MUSIC_LINE = re.compile(r"\b(background music|soundtrack|musical score|film score)\b", re.I)
 _SCRIPTS = (("Japanese", r"[\u3040-\u30ff]"), ("Korean", r"[\uac00-\ud7af]"), ("Chinese", r"[\u4e00-\u9fff]"), ("Russian", r"[\u0400-\u04ff]"), ("Arabic", r"[\u0600-\u06ff]"))
 
@@ -119,10 +121,11 @@ def end_photo_line(photos: int, seconds: float) -> str:
     return f"{how}<Picture 1> (from [Shot 1]) aligns with the {seconds:.2f}-second mark of the target video."
 
 
-def format_h3_reference_prompt(text: str, names: list[str]) -> str:
+def format_h3_reference_prompt(text: str, names: list[str], *, place: bool = False, nobody_else: bool = False) -> str:
     """MiniMax's six-part layout for clips with reference photos (VIDEO_PROMPT_WRITING_GUIDE_ref_en.md).
 
     names: what each photo shows ("the woman"), one per photo; the same name twice means the same subject.
+    place: one more photo follows them and shows the empty place. nobody_else: only these people may be seen.
     """
     if "subject_definitions:" in text:
         return text
@@ -133,18 +136,31 @@ def format_h3_reference_prompt(text: str, names: list[str]) -> str:
     story, sound, music = (part.split(": ", 1)[1] for part in base.split("\n\n")[-3:])
     story = story.removeprefix("[Shot 1] ")
     look, _, action = story.partition(". ")
+    action, *cuts = re.split(r"\n(?=\[Shot \d+\])", action)
+    seen = ", ".join(f"[Shot {n}]" for n in range(1, len(cuts) + 2))
     labels = []
     for n, (name, pictures) in enumerate(subjects.items(), start=1):
         labels.append(f"<Subject {n}>")
         bare = re.sub(r"^(the|a|an)\s+", "", name, flags=re.I)
         action, found = re.subn(rf"(?i)\b(?:the|a|an)?\s*\b{re.escape(bare)}\b", f" <Subject {n}>, {name},", action, count=1)
-        if not found:
+        cuts = [re.sub(rf"(?i)\b(?:the|a|an)?\s*\b{re.escape(bare)}\b", f" <Subject {n}>, {name},", cut, count=1) for cut in cuts]
+        if not found and not any(f"<Subject {n}>" in cut for cut in cuts):
             action = f"<Subject {n}>, {name}, is in the scene. {action}"
-    action = re.sub(r"\s{2,}", " ", action).strip()
+    definitions = [f"<Subject {n}> is {name} in {' and '.join(p)}." for n, (name, p) in enumerate(subjects.items(), start=1)]
+    kept = [f"{x} (appears in {seen}): fully_preserved - face, shape, colours, clothing and details are retained." for x in labels]
+    if nobody_else:
+        who = " and ".join(subjects)
+        action += f" {who} {'is the only person' if len(subjects) == 1 else 'are the only people'} in the scene, seen once, nobody else is there." if who else " Nobody is in the scene."
+    if place:
+        labels.append(f"<Subject {len(labels) + 1}>")
+        definitions.append(f"{labels[-1]} is the place in <Picture {len(names) + 1}>.")
+        kept.append(f"{labels[-1]} (appears in {seen}): partially_preserved - the same room or place, furniture, colours and light are retained, seen from the camera angle of this shot.")
+        action += f" It happens in {labels[-1]}, the place."
+    action = "\n".join(re.sub(r"\s{2,}", " ", part).strip() for part in (action, *cuts))
     return "\n\n".join([
-        "subject_definitions:\n" + "\n".join(f"<Subject {n}> is {name} in {' and '.join(p)}." for n, (name, p) in enumerate(subjects.items(), start=1)),
-        f"summary:\n[reference generation] The target video shows {' and '.join(labels)} in one continuous shot.",
-        "retention_analysis:\n" + "\n".join(f"{x} (appears in [Shot 1]): fully_preserved - face, shape, colours, clothing and details are retained." for x in labels),
+        "subject_definitions:\n" + "\n".join(definitions),
+        f"summary:\n[reference generation] The target video shows {' and '.join(labels)} in {f'{len(cuts) + 1} shots of one continuous scene' if cuts else 'one continuous shot'}.",
+        "retention_analysis:\n" + "\n".join(kept),
         f"detailed_description:\nThe target video uses this style: {look}.\n[Shot 1] {action}",
         f"overall_soundscape:\n{sound}",
         f"non_diegetic_music:\n{music}",
@@ -164,7 +180,8 @@ def format_h3_prompt(
     """
     if is_h3_prompt(text):
         return text
-    shared = re.search(r"\s*Style — (?:Look: )?([^.\n]+)\.?", text)
+    text = re.sub(r"\s*(?=\bCut at [\d.]+ s: )", "\n", text)
+    shared = re.search(r"\s*\bStyle(?:: | — (?:Look: )?)([^.\n]+)\.?", text)
     if shared and not style:  # the film's own look (compile_shot_prompt) goes first, instead of "Live-action, cinematic"
         style, text = shared[1], text[: shared.start()] + text[shared.end() :]
     speakers: dict[str, str] = {}
@@ -182,15 +199,25 @@ def format_h3_prompt(
         if not re.search(r"\w", part):
             continue
         spoken = _SPEECH.sub(speech, part)
-        target = scored if _MUSIC_LINE.search(part) else heard if _SOUND_LINE.search(part) and '"' not in part else story
+        target = story if _CUT.match(part) else scored if _MUSIC_LINE.search(part) else heard if _SOUND_LINE.search(part) and '"' not in part else story
         target.append(spoken if spoken.endswith((".", "!", "?", "</d>")) else spoken + ".")
     look = style.strip().rstrip(".") or "Live-action, cinematic"
+    if not _TALK.search(" ".join(story)):  # without this a silent scene got a voice that said made-up words
+        story[-1:] = [f"{story[-1]} Nobody speaks."] if story else []
+        heard = heard or ["Only quiet room tone and the small sounds of what is seen: cloth, steps, objects. There is no human voice in the whole clip."]
+    number = 1
+    for i, part in enumerate(story):
+        if cut := _CUT.match(part):
+            number += 1
+            view = "a new camera angle" if number % 2 else "a medium close-up"
+            story[i] = f"\n[Shot {number}] At {int(float(cut[1]) // 60):02d}:{float(cut[1]) % 60:06.3f}, the shot cuts to {view}, going on from the same moment: {part[cut.end():]}"
     if camera.strip():
         story.append(camera.strip().rstrip(".") + ".")
     if lighting.strip():
         story.append(f"Lighting: {lighting.strip().rstrip('.')}.")
+    told = " ".join(story).replace(" \n", "\n")
     fields = [
-        f"integrated_multimodal_description: [Shot 1] {look}. {' '.join(story)}",
+        f"integrated_multimodal_description: [Shot 1] {look}. {told}",
         f"overall_soundscape: {' '.join(heard) or 'Natural sound of the scene and of the visible actions.'}",
         f"non_diegetic_music: {' '.join(scored) or 'N/A'}",
     ]
@@ -302,7 +329,7 @@ def compile_model_prompt(
     else:
         # FLUX / Z-Image / SDXL: natural photographic brief, zero tag spam, no logos/lettering
         body = _expand_tags_inline(clean_story)
-        opt = clean_cam if clean_cam else "35mm candid lens, natural depth of field"
+        opt = camera.strip() or "35mm candid lens, natural depth of field"  # a photo has no camera move
         parts = [body.rstrip(".") + ".", f"Shot on {opt}, {clean_light}."]
         if clean_style:
             parts.append(f"{clean_style}.")

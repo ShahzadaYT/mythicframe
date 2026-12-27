@@ -22,6 +22,17 @@ class WriterRules(unittest.TestCase):
         }.items():
             self.assertEqual(writer.read_kind(text, writer.read_length(text)), want, text)
 
+    def test_reported_words_become_a_spoken_line(self):
+        self.assertEqual(writer._aloud("Lena waits and says that she will go and find him."), 'Lena waits and says "I will go and find him."')
+        self.assertEqual(writer._aloud("Tom says he is late for his train. He runs."), 'Tom says "I am late for my train." He runs.')
+        for unclear in ("Lena waits. She looks up and says that he is late.", "Lena waits. Omar arrives and says he is late."):
+            self.assertEqual(writer._aloud(unclear), unclear)
+        self.assertEqual(writer._aloud('Tom says "she is late."'), 'Tom says "she is late."')
+
+    def test_a_word_that_opens_a_sentence_is_not_a_person(self):
+        said = ["With determination, Lena stands up.", "Returning to the table, Lena sits.", "Emily waves.", "Tom's hands shake."]
+        self.assertEqual(writer._first_names(said, "Lena drinks with a cup of tea. " + " ".join(said)), ["Emily", "Tom"])
+
     def test_improve_never_loses_a_spoken_line_or_a_name(self):
         with mock.patch.object(writer, "_ask", return_value={"kind": "clip", "better": "Lena stands at the door and says [1]"}):
             self.assertEqual(writer.improve('Lena says "Hello."', ["Lena"], "m")["better"], 'Lena stands at the door and says "Hello."')
@@ -29,6 +40,25 @@ class WriterRules(unittest.TestCase):
             got = writer.improve('Lena says "Hello."', ["Lena"], "m")
         self.assertEqual(got["better"], "")
         self.assertTrue(got["note"])
+
+    def test_the_chosen_writer_is_used_while_ollama_has_it(self) -> None:
+        with mock.patch.object(writer, "installed", return_value=["dolphin3:8b", "hermes3:8b"]):
+            self.assertEqual([writer.writer_model(x) for x in ("dolphin3:8b", "gone:1b", None, "")], ["dolphin3:8b", "hermes3:8b", "hermes3:8b", "hermes3:8b"])
+
+    def test_improve_button_keeps_names_and_lines_and_a_photo_has_no_camera_move(self):
+        def says(kind, idea, people, answer):
+            with mock.patch.object(writer, "_ask", return_value={"better": answer}):
+                return writer.improve_words(kind, idea, people, "m")
+        self.assertEqual(says("photo", "having tea", ["Nia"], "Nia holds a cup. The camera slowly moves to the side."), "Nia holds a cup.")
+        self.assertEqual(says("photo", "having tea", ["Nia"], "A woman holds a cup."), "")
+        self.assertEqual(says("photo", 'a shop with a sign "BREAD"', [], "A small shop with a sign."), "")
+        with mock.patch.object(writer, "_ask", return_value={"place": "A small kitchen", "clothes": "", "action": "Lena waves and says [1]", "light": "Morning light."}):
+            self.assertEqual(writer.improve_words("clip", 'Lena says "Hello."', [], "m"), 'A small kitchen. Lena waves and says "Hello." Morning light.')
+        self.assertEqual(says("clip", 'Lena says "Hello."', [], "Lena waves and says [1]"), 'Lena waves and says "Hello."')
+        self.assertEqual(says("clip", 'Lena says "Hello."', [], "Lena waves."), "")
+        with mock.patch.object(writer, "_ask", return_value={"events": ["Lena opens a drawer.", "She waves."]}):
+            self.assertEqual(writer.improve_words("story", "Lena finds a letter. She shows it to Omar.", [], "m"), "Lena opens a drawer. She shows it to Omar.")
+        self.assertEqual(says("lines", "tea\n\nrun", [], "Better."), "Better.\nBetter.")
 
     def test_story_gets_back_the_line_and_the_person_the_model_left_out(self):
         plan = {"title": "The Lighthouse", "people": [{"name": "Lena", "look": "red hair"}], "scenes": [{"place": "lighthouse", "what_happens": "Lena finds Tom."}]}
@@ -42,6 +72,11 @@ class WriterRules(unittest.TestCase):
         self.assertEqual((got["shots"][3]["speaker"], got["shots"][3]["line"]), ("Lena", "I knew it."))
         self.assertIn("I knew it.", got["note"])
         self.assertAlmostEqual(sum(s["seconds"] for s in got["shots"]), 18, delta=2)
+
+    def test_a_short_story_can_move_to_another_place(self):
+        with mock.patch.object(writer, "_ask", side_effect=StopIteration) as ask, self.assertRaises(StopIteration):
+            writer.write_story("Lena finds a letter in the kitchen. She shows it to Omar. They burn it in the garden.", "drama", 30, [], "m")
+        self.assertIn("exactly 2 scenes", ask.call_args[0][2])
 
     def test_own_line_replaces_an_invented_one_and_speech_leaves_the_action(self):
         shots = [{"title": "a", "place": "p", "what": "Tom grabs Lena. 'I've been waiting for you, Lena,' he whispers.", "speaker": "Tom", "line": "'I had to hide our family's secret.'"}]

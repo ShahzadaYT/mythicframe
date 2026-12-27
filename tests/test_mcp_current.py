@@ -115,7 +115,8 @@ class TestMcpCurrent(unittest.TestCase):
                         self.studio.quick_create("x", **{"reference_images": [str(photo)], **bad})
         files = ["C:/l/h3_ref2v_turbo_8step_v1.safetensors", "C:/l/h3_ref2v_flex_4step_lite.safetensors", "C:/l/h3_fl2v_turbo_4step.safetensors"]
         with mock.patch.object(self.studio.db, "list_models", return_value=[{"path": p, "name": p, "architecture": "lora"} for p in files]):
-            self.assertEqual(self.studio._reference_loras([files[2], "C:/l/style.safetensors@0.8"]), [files[0], "C:/l/style.safetensors@0.8"])
+            self.assertEqual(self.studio._reference_loras([files[2], "C:/l/style.safetensors@0.8"]), [files[1], "C:/l/style.safetensors@0.8"])
+            self.assertEqual(self.studio._reference_speed(), [files[0]])  # face swap draws 8 steps
             self.assertEqual(self.studio._reference_loras([files[1]]), [files[1]])
             self.assertEqual(self.studio._reference_loras(["C:/l/style.safetensors"]), ["C:/l/style.safetensors"])
         big, small = self.data / "a_ref2v_turbo_8step.safetensors", self.data / "b_ref2v_turbo_8step.safetensors"

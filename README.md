@@ -43,15 +43,20 @@ No ComfyUI required. No MongoDB. No cloud SaaS wrapper. One standalone Windows d
 
 ---
 
-## Highlights (v2.10.0)
+## Highlights (v2.11.0)
+
+- **Simple and Pro:** one switch at the top. Simple shows a few clear steps on every page, Pro shows every setting. Both work with the same people, photos and films.
+- **Long Video, 15 seconds to 2 minutes, from one idea:** the writer plans the scenes, and scenes in the same place are made together with real cuts, so the face, the room and the seat stay the same. A 28-second film with sound took about 7 minutes on an RTX 4080 SUPER.
+- **Looks that mean something:** Real life, Cinema, Anime, 3D cartoon and more are written out for the model. A saved person can also be drawn as anime.
+- **Faster H3 clips:** 5 seconds at 720p with sound in about 90 seconds in Fast, and under 4 minutes in Good (RTX 4080 SUPER, 4 and 14 steps).
 
 - **Runs the model files you already have, with no ComfyUI** (tested on an RTX 4080 SUPER 16 GB): Z-Image Turbo photos, Wan 2.2 5B video, and MiniMax H3 and LTX 2.5 (distilled) video with sound from the condensed INT8 files. Files larger than VRAM are streamed: blocks stay in ordinary memory between steps and the next one loads while the card computes. Scan your model folders and Auto picks one that can run; the others are greyed out with the reason.
 - **LoRAs with a strength setting** (Diffusers and kohya naming). Pick one or several per clip under Advanced in Video and Photo; only LoRAs that fit the chosen model are offered, grouped by purpose. Speed-up LoRAs set their own step count.
 - **Home, and one way to work:** Home shows what you can make and what you made lately. Characters keep one face in videos, photos, dramas and films. Clips start from a sharp photo of the scene, so faces stay clean.
 - **Short Drama in three steps:** type who says what, check a photo of every scene, then make the clips and join them. The chosen voice is described to the video model.
-- **Director:** type one idea and get an editable plan of people, spoken lines, shots and lengths, then open it as a photo, clip, drama or film. The writer is a language model in [Ollama](https://ollama.com) on your own PC (`hermes3:8b`), run on the processor so the graphics card stays free.
+- **Director:** type one idea and get an editable plan of people, spoken lines, shots and lengths, then open it as a photo, clip, drama or film. The writer is a language model in [Ollama](https://ollama.com) on your own PC (get it with `ollama pull huihui_ai/gemma-4-abliterated:e4b`; `hermes3:8b` also works and starts faster), run on the processor so the graphics card stays free. Your own spoken lines stay word for word, with the person you gave them to.
 - **Social Creator photos that look real:** choose the photo model, use a ready-made set, or describe up to 12 photos of your own, one per line. The same face is kept in all of them.
-- **Quality buttons** (Preview, Good, Best) set model, LoRA, steps and profile together, with the expected time. H3's 4-step LoRA is only used for Preview, because faces and teeth can smear.
+- **Quality buttons** (Fast, Good, Best) set model, LoRA, steps and profile together, with the expected time. Fast uses a 4-step LoRA: with a saved person, LightX2V's Turbo Fusion file for reference photos makes 5 seconds in about 100 seconds on an RTX 4080 SUPER. Good keeps the face closest and also redraws small faces.
 - **Shares the GPU politely:** free GPU memory is shown at the top, a render can be stopped at any step, a render waits while less than 5 GB is free and then starts by itself, and models are released after 3 idle minutes.
 - **Start and end photos:** pick your own photo for a clip to start on; with MiniMax H3 also one to end on, or both for a smooth move between two shots.
 - **Reference photos (MiniMax H3):** up to 4 photos keep a person or product the same in every clip. Works with MiniMax's own reference model and with Singularity V1.3.

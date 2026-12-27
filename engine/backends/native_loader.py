@@ -125,7 +125,7 @@ class PackedLinear(nn.Module):
         if self.bias is not None:
             out.add_(self.bias.to(x.dtype))
         for down, up in self.loras:
-            out.add_(F.linear(F.linear(x, down.to(x.dtype)), up.to(x.dtype)))
+            out.view(-1, out.shape[-1]).addmm_(F.linear(x, down.to(x.dtype)).reshape(-1, down.shape[0]), up.to(x.dtype).T)
         return out
 
 

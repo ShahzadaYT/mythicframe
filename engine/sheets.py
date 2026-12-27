@@ -180,7 +180,7 @@ def compile_asset_sheet(
     overrides = part_prompts or {}
 
     if clean_kind == "scene":
-        framing_text = SCENE_FRAMINGS.get(camera, SCENE_FRAMINGS["medium"])
+        framing_text = SCENE_FRAMINGS.get(camera) or camera.strip() or SCENE_FRAMINGS["medium"]  # a key, or the user's own words
         parts = [f"Cinematic {framing_text}"]
         if character_desc.strip():
             parts.append(f"Character: {character_desc.strip()}")

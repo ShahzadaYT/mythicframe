@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import random
+import re
 from typing import Any
 import zipfile
 
@@ -290,6 +291,7 @@ def get_creator_meta() -> dict[str, Any]:
         "rooms": ROOM_PRESETS,
         "lighting": LIGHTING_PRESETS,
         "expressions": EXPRESSION_PRESETS,
+        "styles": [{"id": k, "label": v[0]} for k, v in PHOTO_STYLES.items()],
         "packs": [{"id": p["id"], "label": p["label"], "count": len(p["shots"])} for p in INSTA_SHOT_PACKS.values()],
     }
 
@@ -317,15 +319,28 @@ def randomize_creator_story(niche: str = "Lifestyle / Travel") -> dict[str, Any]
 
 MAX_OWN_PHOTOS = 12
 # Plain phone wording: "photorealistic", "editorial" and "perfect" are what make faces look like plastic.
+CLOTHED = "Everyone is explicitly clothed, no logos and no lettering."  # scenes.dressed adds what that means
 REAL_PHOTO = (
     "An unedited photo straight from a phone: real skin with visible pores and fine hairs, natural colours, slight sensor noise. "
-    "No beauty filter, no retouching, no studio light. Everyone is explicitly clothed, no logos and no lettering."
+    f"No beauty filter, no retouching, no studio light. {CLOTHED}"
 )
+# id -> (name on the page, how the picture is called, what makes it look like that)
+PHOTO_STYLES: dict[str, tuple[str, str, str]] = {
+    "phone": ("Phone photo", "Candid phone photo", REAL_PHOTO),
+    "camera": ("Good camera", "Photo", f"Taken with a full-frame camera and a 50 mm lens: sharp eyes, soft background, natural colours, real skin with visible pores. No retouching. {CLOTHED}"),
+    "film": ("Old film camera", "35 mm film photo", f"Shot on colour negative film: visible grain, soft contrast, slightly faded colours, real skin texture. {CLOTHED}"),
+    "studio": ("Magazine studio", "Magazine photo", f"A fashion magazine shoot: planned light, strong composition, real skin with visible pores. {CLOTHED}"),
+    "free": ("Only what I write", "Picture", CLOTHED),
+}
 
 
-def _finish(prompt: str) -> str:
-    mirror = "The camera sees only the reflection in the mirror, so the person is in the picture once, phone in hand. " if "mirror" in prompt.lower() else ""
-    return f"{prompt}{mirror}{REAL_PHOTO}"
+def _finish(prompt: str, end: str = REAL_PHOTO) -> str:
+    # Every word "mirror" drew a mirror with a second, different woman in it, also after "no mirror frame". So the picture is
+    # asked for as it would look in the mirror. The phone's screen would show the person again with a face small enough to melt.
+    prompt, found = re.subn(r"\b(?:full-length mirror shot|(?:mirror (?:selfie|photo|picture|shot)))\b", "Full-length outfit photo", prompt, flags=re.I)
+    prompt = re.sub(r",? (?:with|in front of|in|at) (?:a|the|her|his|their) (?:\w+ )?mirror\b", "", prompt, flags=re.I) if found else prompt
+    phone = "One person alone, facing the camera, holding a phone at chest height, its back with the lenses towards us, its screen not visible. " if found else ""
+    return f"{prompt}{phone}{end}"
 
 
 def _describe_look(profile: dict[str, Any]) -> str:
@@ -333,7 +348,7 @@ def _describe_look(profile: dict[str, Any]) -> str:
     parts = [str(profile.get("name") or "creator")]
     if not profile.get("persona_id"):  # a saved face already shows the age; other words would change it
         parts.append(f"{profile.get('age', 25)} years old")
-    for k in ("hair", "eyes", "skin", "marks"):
+    for k in ("words", "hair", "eyes", "skin", "marks"):
         v = str(look.get(k) or "").strip()
         if v:
             parts.append(v)
@@ -350,10 +365,12 @@ def build_instagram_shot_prompts(
     lighting: str = "",
     expression: str = "",
     ideas: list[str] | None = None,
+    style: str = "phone",
+    note: str = "",
 ) -> list[dict[str, str]]:
-    """Build cohesive multi-shot Instagram prompts locked to a creator profile. ideas: your own photos in your own words, one each."""
+    """Build cohesive multi-shot Instagram prompts locked to a creator profile. ideas: your own photos in your own words, one each; note is added to all of them."""
     if ideas is not None:
-        return _own_shot_prompts(profile, ideas, camera, location, wardrobe, lighting, expression)
+        return _own_shot_prompts(profile, ideas, style, note)
     pack = INSTA_SHOT_PACKS.get(pack_id) or INSTA_SHOT_PACKS["carousel-4"]
     look_desc = _describe_look(profile)
     wardrobe_list = profile.get("wardrobe") if isinstance(profile.get("wardrobe"), list) else []
@@ -394,7 +411,19 @@ def build_instagram_shot_prompts(
     return out
 
 
-def _own_shot_prompts(profile: dict[str, Any], ideas: list[str], camera: str, location: str, wardrobe: str, lighting: str, expression: str) -> list[dict[str, str]]:
+def post_words(post: dict[str, Any]) -> str:
+    """The details of one planned photo as the words the photo model gets. Every detail may be empty."""
+    get = lambda k: " ".join(str(post.get(k) or "").split()).strip(" .")  # noqa: E731
+    parts = [get("what"), get("place") and f"Place: {get('place')}", get("outfit") and f"Wearing {get('outfit')}", get("light") and f"Light: {get('light')}", get("face") and f"Expression: {get('face')}", get("how") and f"Taken as: {get('how')}"]
+    return ". ".join(p for p in parts if p)
+
+
+def own_day(profile: dict[str, Any], scene: str, location: str, wardrobe: str, style: str = "phone") -> str:
+    """The prompt of one day of the month, from words the user can change."""
+    return _own_shot_prompts(profile, [post_words({"what": scene, "place": location, "outfit": wardrobe})], style, "")[0]["prompt"]
+
+
+def _own_shot_prompts(profile: dict[str, Any], ideas: list[str], style: str, note: str) -> list[dict[str, str]]:
     ideas = [" ".join(str(x).split()).rstrip(" .") for x in ideas]
     ideas = [x for x in ideas if x]
     if not ideas:
@@ -402,16 +431,17 @@ def _own_shot_prompts(profile: dict[str, Any], ideas: list[str], camera: str, lo
     if len(ideas) > MAX_OWN_PHOTOS:
         raise ValueError(f"At most {MAX_OWN_PHOTOS} photos at a time")
     name = str(profile.get("name") or "creator")
-    # Only what was chosen is added, so nothing argues with the user's own words.
-    extra = "".join(f"{label}: {value.strip()}. " for label, value in (("Wearing", wardrobe), ("Setting", location), ("Expression", expression), ("Lighting", lighting)) if value.strip())
+    _, called, end = PHOTO_STYLES.get(style) or PHOTO_STYLES["phone"]
+    note = " ".join(note.split()).rstrip(" .")
+    note = f"{note}. " if note else ""
     return [
         {
             "index": str(i),
             "label": idea if len(idea) <= 48 else idea[:48].rsplit(" ", 1)[0] + "…",
-            "camera": camera.strip() or "Candid phone photo",
-            "prompt": _finish(f"{camera.strip() or 'Candid phone photo'} of {_describe_look(profile)}. {idea}. {extra}"),
+            "camera": called,
+            "prompt": _finish(f"{called} of {_describe_look(profile)}. {idea}. {note}", end),
             "caption": idea,
-            "reel_motion_prompt": f"Handheld 9:16 smartphone video of {name}. {idea}. {extra}Subtle natural camera shake, natural breathing and blink motion.",
+            "reel_motion_prompt": f"Handheld 9:16 smartphone video of {name}. {idea}. {note}Subtle natural camera shake, natural breathing and blink motion.",
         }
         for i, idea in enumerate(ideas, 1)
     ]

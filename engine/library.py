@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import shutil
 import string
+import sys
+import time
 
 from engine.models import _fast_fingerprint
 
@@ -95,3 +97,32 @@ def same_file_keys(path: str, fingerprint: str, size: int) -> list[tuple]:
     p = Path(path)
     st = p.stat()
     return [(st.st_dev, st.st_ino), (fingerprint, int(size), p.name.lower())]
+
+
+def throw_away(paths: list[Path], kept_in: Path) -> str:
+    """Take files off the disk in a way the user can undo: the Recycle Bin, or the folder kept_in where there is none."""
+    paths = [p.resolve() for p in paths if p.is_file()]
+    if not paths:
+        return ""
+    if sys.platform == "win32":
+        import ctypes
+        from ctypes import wintypes
+
+        if all(ctypes.windll.kernel32.GetDriveTypeW(p.anchor) == 3 for p in paths):  # only fixed disks have a Recycle Bin
+
+            class Op(ctypes.Structure):
+                _fields_ = [
+                    ("hwnd", wintypes.HWND), ("func", wintypes.UINT), ("source", wintypes.LPCWSTR), ("target", wintypes.LPCWSTR), ("flags", ctypes.c_ushort),
+                    ("aborted", wintypes.BOOL), ("mappings", ctypes.c_void_p), ("title", wintypes.LPCWSTR),
+                ]
+
+            # delete; no progress window, no question, no error window, but ask when a file is too big for the Recycle Bin
+            op = Op(None, 3, "\0".join(map(str, paths)) + "\0", None, 0x40 | 0x4 | 0x10 | 0x400 | 0x4000, False, None, None)
+            failed = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+            if failed or op.aborted or any(p.exists() for p in paths):
+                raise OSError("Windows could not delete a file. Close it in other programs and try again")
+            return "Recycle Bin"
+    kept_in.mkdir(parents=True, exist_ok=True)
+    for p in paths:
+        shutil.move(str(p), str(kept_in / f"{time.time_ns()}_{p.name}"))
+    return str(kept_in)

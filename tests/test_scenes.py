@@ -44,6 +44,8 @@ class SceneTests(unittest.TestCase):
                 self.assertNotIn(word, still)
         self.assertIn("Image-2 is Kai", scene_prompt("A roof.", ["Maya", "Kai"]))
         self.assertTrue(scene_prompt("A roof.", ["Maya"], "qwen-image").startswith("A roof."))  # person first made it copy their photo
+        self.assertIn("T-shirt", scene_prompt("Maya in a long coat and jeans.", ["Maya"], "qwen-image"))
+        self.assertNotIn("T-shirt", scene_prompt("Maya in a blazer over a black top.", ["Maya"], "qwen-image"))
         self.assertIn("picture 2 is Kai", scene_prompt("A roof.", ["Maya", "Kai"], "qwen-image"))
 
     def setUp(self):
@@ -151,6 +153,19 @@ class SceneTests(unittest.TestCase):
         self.assertLessEqual(req.duration_sec, 5.2)
         self.assertIn("Replace the man in the black suit in <Video 1> with the character in <Picture 1>, Lena: wavy red hair.", req.prompt)
         self.assertEqual(req.prompt.count("black suit"), 1)  # named twice, the old look comes back
+
+
+class TestWritingInPhotos(unittest.TestCase):
+    def test_writing_is_blank_unless_the_user_asks_for_it(self) -> None:
+        from engine.scenes import lettering, scene_prompt, still_prompt
+        self.assertIn("plain and blank", scene_prompt("She reads a book in the park", ["Nia"], "qwen-image"))
+        self.assertEqual(lettering("She walks in the park"), "")  # naming signs here put signs into the picture
+        sign = 'A cafe with a sign that says "OPEN" above the door'
+        self.assertEqual(still_prompt(sign), sign)
+        self.assertIn("spelled exactly", lettering(sign))
+        self.assertNotIn("Hello", still_prompt('Lena says "Hello." She waves.'))
+        self.assertNotIn("key", still_prompt('Night. Lena says in a warm, calm female voice "You kept the key.". Tall framing.'))  # a drama photo had the line painted on it
+        self.assertNotIn("Wait", still_prompt('Omar whispers softly to Lena: "Wait." He turns.'))
 
 
 if __name__ == "__main__":

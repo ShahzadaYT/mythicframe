@@ -282,19 +282,6 @@ def level_sound(audio):
     return audio * max(1.0, min(0.1 / loud, 0.89 / peak, 5.6))
 
 
-def add_sound(video: Path, wav: Path, out: Path, duration: float) -> None:
-    """Join picture and sound, fitting the sound to the picture. (-shortest with a copied picture drops the last frames.)"""
-    import subprocess
-
-    res = subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-i", str(video), "-i", str(wav), "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-         "-af", f"apad=whole_dur={duration:.6f},atrim=end={duration:.6f}", str(out)],
-        capture_output=True, text=True, timeout=120,
-    )
-    if res.returncode != 0:
-        raise RuntimeError(f"Could not add the sound track: {res.stderr[-300:]}")
-
-
 class TorchCudaBackend(EngineBackend):
     """Native PyTorch CUDA pipeline adapter (LightX2V / Diffusers + SageAttention + cache-dit + Nunchaku)."""
 
@@ -442,7 +429,6 @@ class TorchCudaBackend(EngineBackend):
         import gc
         import wave
 
-        from diffusers.utils import export_to_video  # type: ignore[import-not-found]
         from PIL import Image, ImageOps  # type: ignore[import-not-found]
         import torch  # type: ignore[import-not-found]
 
@@ -478,7 +464,7 @@ class TorchCudaBackend(EngineBackend):
             extra = {
                 "text_encoder": req.text_encoders["qwen"], "tokenizer": native_loader._tokenizer(arch, data_dir), "steps": steps,
                 "end_image": photo(req.end_image), "references": [_reference_photo(p) for p in req.reference_images or []],
-                "face_finder": req.face_finder if steps >= 8 else None,
+                "face_finder": req.face_finder, "largest_face": 160 if steps >= 8 else 120,  # a fast clip only pays for faces that would smear
                 "start_photo": ImageOps.exif_transpose(Image.open(req.start_image)).convert("RGB") if image is not None else None,
             }
             if req.context_video:
@@ -510,38 +496,38 @@ class TorchCudaBackend(EngineBackend):
         torch.cuda.empty_cache()
         weight_stream.free_locked_memory()
         audio = level_sound(out["audio"])
-        silent, wav = output_dir / f"{req.job_id}_silent.mp4", output_dir / f"{req.job_id}.wav"
-        media_path = output_dir / f"{req.job_id}.mp4"
-        paste, enlarge = None, plan["upscale_needed"]
+        wav, media_path = output_dir / f"{req.job_id}.wav", output_dir / f"{req.job_id}.mp4"
+        duration = len(out["frames"]) / engine.FPS
+        full, paste, enlarge = (plan["target_width"], plan["target_height"]), None, plan["upscale_needed"]
         if out.get("faces"):
             def paste(frame, number):
                 return face_fix.paste_all(frame, number, out["faces"], *size)
 
-            if not (enlarge and rtx_upscale.available()):  # FFmpeg enlarges the whole clip at once, so the faces go in before
-                for i, f in enumerate(out["frames"]):
-                    out["frames"][i] = paste(torch.from_numpy(f).cuda().permute(2, 0, 1).float(), i).permute(1, 2, 0).cpu().numpy()
-                paste = None
-        export_to_video(list(out["frames"]), str(silent), fps=engine.FPS, quality=9)  # the usual 5 smears fine detail, and the next shot may go on from this file
         with wave.open(str(wav), "wb") as f:
             f.setnchannels(audio.shape[0])
             f.setsampwidth(2)
             f.setframerate(out["sampling_rate"])
             f.writeframes((audio.clamp(-1, 1) * 32767).short().T.contiguous().numpy().tobytes())
         if req.source_video:  # the clip keeps its own sound
-            import subprocess
-
-            subprocess.run(
-                ["ffmpeg", "-y", "-v", "error", "-ss", f"{req.source_start:.3f}", "-i", req.source_video, "-i", str(silent), "-map", "1:v", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-                 "-t", f"{len(out['frames']) / engine.FPS:.6f}", str(media_path)],
-                capture_output=True, text=True, timeout=300, check=True,
-            )
+            sound = ["-ss", f"{req.source_start:.3f}", "-i", req.source_video, "-map", "1:a:0?", "-t", f"{duration:.6f}"]
         else:
-            add_sound(silent, wav, media_path, len(out["frames"]) / engine.FPS)
-        silent.unlink(missing_ok=True)
+            sound = rtx_upscale.fitted_sound(wav, duration)
+        sound += ["-c:a", "aac", "-b:a", "192k"]
+        saved = None
+        if enlarge and rtx_upscale.available():
+            try:
+                saved = rtx_upscale.save_clip(out["frames"], output_dir / f"{req.job_id}_hd.mp4", engine.FPS, sound, full, paste)
+            except Exception:  # more than 4x, or the card is busy: the plain resize below always works
+                pass
+        if saved is None:
+            if paste is not None:
+                for i, f in enumerate(out["frames"]):
+                    out["frames"][i] = paste(torch.from_numpy(f).cuda().permute(2, 0, 1).float(), i).permute(1, 2, 0).cpu().numpy()
+            saved = rtx_upscale.save_clip(out["frames"], media_path, engine.FPS, sound)
+            if enlarge:
+                saved = hires_upscale_media(saved, output_dir / f"{req.job_id}_hd.mp4", *full)
+        media_path = saved
         wav.unlink(missing_ok=True)
-        if plan["upscale_needed"]:
-            media_path = hires_upscale_media(media_path, output_dir / f"{req.job_id}_hd.mp4", plan["target_width"], plan["target_height"], paste)
-        duration = len(out["frames"]) / engine.FPS
         return GenerationResult(
             backend=self.name,
             media_path=media_path,
@@ -803,6 +789,19 @@ class TorchCudaBackend(EngineBackend):
                         if hasattr(pipe.vae, "enable_slicing"):
                             pipe.vae.enable_slicing()
                     return pipe(**call_kwargs), oom_rec
+
+            if native and arch == "z-image":
+                # A 12 GB Z-Image file leaves no room to turn the result into a picture: Windows then swaps for minutes. It steps aside for that moment.
+                pipe.transformer.to("cuda")
+                decode = type(pipe.vae).decode
+
+                def _decode(*args, **kw):
+                    if torch.cuda.mem_get_info()[0] < 4 * 1024**3:
+                        pipe.transformer.to("cpu")
+                        torch.cuda.empty_cache()
+                    return decode(pipe.vae, *args, **kw)
+
+                pipe.vae.decode = _decode
 
             hd_plan = video_size_plan(req, req.architecture, accel_profile, vcfg) if req.task != "t2i" else compute_turbo_hd_plan(
                 req.width,

@@ -54,6 +54,18 @@ class TestShortDramaStudio(unittest.TestCase):
             self.assertIn("00:00:03,500 --> 00:00:06,500", text)
             self.assertIn("KAI: I had no choice.", text)
 
+    def test_a_deleted_film_takes_its_episode_with_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            studio = MythicStudio(EngineConfig(data_dir=Path(tmp)))
+            try:
+                pid, series = studio.db.create_project("Film", "")["id"], studio.db.create_drama_series("S")["id"]
+                studio.db.create_drama_episode(series, pid, 1, "One", "", "")
+                self.assertEqual(len(studio.db.get_drama_series(series)["episodes"]), 1)
+                studio.db.delete_project(pid)
+                self.assertEqual(studio.db.get_drama_series(series)["episodes"], [])
+            finally:
+                studio.close()
+
     def test_rest_and_mcp_drama_e2e(self) -> None:
         self.assertEqual(len(TOOLS), 42)
         names = {t["name"] for t in TOOLS}

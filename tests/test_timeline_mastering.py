@@ -1,6 +1,7 @@
 """Real FFmpeg mastering tests: crossfade + color look + -14 LUFS loudness + FCPXML 1.9."""
 
 from pathlib import Path
+import importlib.util
 import shutil
 import subprocess
 import tempfile
@@ -88,17 +89,18 @@ class TestTimelineMastering(unittest.TestCase):
 
 
 
-    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe") and importlib.util.find_spec("numpy"), "needs ffmpeg and numpy")
     def test_adding_sound_keeps_every_frame(self) -> None:
-        from engine.backends.torch_cuda import add_sound
+        import numpy as np
+
+        from engine.backends.rtx_upscale import fitted_sound, save_clip
 
         with tempfile.TemporaryDirectory() as tmp:
-            v, out = Path(tmp) / "v.mp4", Path(tmp) / "out.mp4"
-            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=320x176:r=24", "-frames:v", "25", "-pix_fmt", "yuv420p", str(v)], check=True)
+            out = Path(tmp) / "out.mp4"
             for seconds in (1.01, 1.5):  # sound shorter and longer than the picture
                 wav = Path(tmp) / f"{seconds}.wav"
                 subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"sine=d={seconds}", str(wav)], check=True)
-                add_sound(v, wav, out, 25 / 24)
+                save_clip(np.zeros((25, 176, 320, 3), "float32"), out, 24, fitted_sound(wav, 25 / 24))
                 probe = subprocess.run(
                     ["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=nb_frames:format=duration", "-of", "csv=p=0", str(out)],
                     capture_output=True, text=True, check=True,

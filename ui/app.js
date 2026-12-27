@@ -72,10 +72,18 @@ function showBox(id, text) {
 const FILM_VIEWS = new Set(["bible", "shots", "takes", "cut"]);
 let showAllProjects = false;
 
-function switchView(viewName) {
-  if (viewName === "drop") refreshPipeline().catch(() => {});
+let currentView = "home";
+const isPro = () => document.body.classList.contains("pro");
+function switchView(viewName, exact = false) {
+  if (viewName === "long" && isPro() && !exact) viewName = "bible"; // Pro: the film pages with every step by hand
+  currentView = viewName;
+  if (viewName === "drop") {
+    refreshPipeline().catch(() => {});
+    setTimeout(() => proWriter.draw());
+  }
+  if (viewName === "long") drawLong().catch(console.error);
   if (viewName === "home") refreshHome().catch(console.error);
-  if (["quick", "photo", "assets", "creator", "director"].includes(viewName)) refreshCharacters().catch(console.error);
+  if (["quick", "photo", "assets", "creator", "director", "long"].includes(viewName)) refreshCharacters().catch(console.error);
   document.getElementById(viewName === "drama" ? "drama-film" : "film-home").append(document.querySelector(".film-card")); // one timeline, on both pages
   document.querySelectorAll(".view").forEach((v) => {
     v.querySelectorAll("video").forEach((vid) => {
@@ -85,14 +93,16 @@ function switchView(viewName) {
     });
     v.classList.add("hidden");
   });
-  const target = document.getElementById(`view-${viewName}`);
+  const target = (!isPro() && document.getElementById(`view-s-${viewName}`)) || document.getElementById(`view-${viewName}`);
   if (target) target.classList.remove("hidden");
+  if (!isPro() && typeof simplePages === "object") callSimple(viewName, "show");
   const ws = document.querySelector(".workspace");
   if (ws) ws.scrollTop = 0;
   document.querySelectorAll(".nav-btn").forEach((b) => {
     const isFilmBtn = b.dataset.group === "film";
     const on = b.dataset.view === viewName || (isFilmBtn && FILM_VIEWS.has(viewName));
     b.classList.toggle("active", on);
+    on ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current");
     if (on && innerWidth <= 640) requestAnimationFrame(() => b.scrollIntoView({ block: "nearest", inline: "center" }));
   });
   document.querySelector(".rail-projects").classList.toggle("hidden", !FILM_VIEWS.has(viewName)); // they are films
@@ -115,7 +125,7 @@ function switchView(viewName) {
 }
 
 document.querySelectorAll(".film-step-btn").forEach((btn) => {
-  btn.onclick = () => switchView(btn.dataset.filmView);
+  btn.onclick = () => switchView(btn.dataset.filmView, true);
 });
 const shortcutsOpenBtn = document.getElementById("shortcuts-open-btn");
 if (shortcutsOpenBtn) {
@@ -138,28 +148,53 @@ document.querySelectorAll(".nav-btn").forEach((btn) => {
 });
 document.getElementById("mcp-jump-btn").onclick = () => switchView("agents");
 
+// One lit button in a group.
+function pressOne(boxId, btn) {
+  for (const b of document.getElementById(boxId).children) {
+    b.classList.toggle("active", b === btn);
+    b.setAttribute("aria-pressed", String(b === btn));
+  }
+}
+
+// Simple hides the fine settings, Pro shows them, on every page.
+function setPro(on) {
+  const same = isPro() === on;
+  document.body.classList.toggle("pro", on);
+  if (!same) switchView(!on && FILM_VIEWS.has(currentView) ? "long" : currentView); // the other design of the same page
+  localStorage.setItem("mf-pro", on ? "1" : "");
+  document.querySelectorAll("[data-pro]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.pro === "1") === on)));
+}
+document.querySelectorAll("[data-pro]").forEach((b) => (b.onclick = () => {
+  setPro(b.dataset.pro === "1");
+  if (["home", "director", "drama", "cloud", "agents", "playbooks"].includes(currentView)) // one design for both, so say that the press did something
+    showToast(`${isPro() ? "Pro" : "Simple"} is on. This page is the same in both. Photo, Video, Long Video, Social Creator, Characters, Edit a Clip and Models change.`, "ok");
+}));
+setPro(Boolean(localStorage.getItem("mf-pro")));
+
 // Segmented controls & style cards
-document.querySelectorAll("#style-cards .style-card").forEach((card) => {
-  card.onclick = () => {
-    document.querySelectorAll("#style-cards .style-card").forEach((c) => c.classList.remove("active"));
-    card.classList.add("active");
-    document.getElementById("quick-style").value = card.dataset.style;
+const ownStyle = document.getElementById("quick-own-style");
+document.querySelectorAll("#style-cards .choice").forEach((btn) => {
+  btn.onclick = () => {
+    pressOne("style-cards", btn);
+    const own = "own" in btn.dataset;
+    ownStyle.classList.toggle("hidden", !own);
+    document.getElementById("quick-style").value = own ? ownStyle.value : btn.dataset.style;
+    if (own) ownStyle.focus();
   };
 });
+ownStyle.oninput = () => (document.getElementById("quick-style").value = ownStyle.value);
 
-document.querySelectorAll("#aspect-pills .seg").forEach((btn) => {
+document.querySelectorAll("#aspect-pills button").forEach((btn) => {
   btn.onclick = () => {
-    document.querySelectorAll("#aspect-pills .seg").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
+    pressOne("aspect-pills", btn);
     document.getElementById("quick-aspect").value = btn.dataset.aspect;
     updateVideoResUI();
   };
 });
 
-document.querySelectorAll("#duration-pills .seg").forEach((btn) => {
+document.querySelectorAll("#duration-pills button").forEach((btn) => {
   btn.onclick = () => {
-    document.querySelectorAll("#duration-pills .seg").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
+    pressOne("duration-pills", btn);
     document.getElementById("quick-duration").value = btn.dataset.duration;
     drawQuality("video");
   };
@@ -208,7 +243,8 @@ const loraSummary = (picker) => (picker?.refs().length ? ` · ${picker.refs().le
 function syncSteps(prefix, picker) {
   const slider = document.getElementById(`${prefix}-steps`);
   slider.min = picker?.minSteps() || 4;
-  const fixed = picker?.fixedSteps(Number(slider.value));
+  const own = picker?.refs().length ? null : modelChoices.find((c) => c.model_id === document.getElementById(`${prefix}-model`).value)?.steps;
+  const fixed = picker?.fixedSteps(Number(slider.value)) || own;
   const steps = fixed || Number(slider.value);
   slider.disabled = Boolean(fixed);
   slider.title = fixed ? "Set by the model or its speed-up LoRA" : "";
@@ -251,7 +287,7 @@ function drawQuality(kind) {
   if (box.children.length !== list.length) {
     box.replaceChildren(...list.map((q) => {
       const btn = document.createElement("button");
-      Object.assign(btn, { type: "button", className: "seg", textContent: q.label });
+      Object.assign(btn, { type: "button", className: kind === "video" ? "choice" : "seg", textContent: q.label });
       btn.dataset.quality = q.id;
       btn.onclick = () => {
         localStorage.setItem(`mf-quality-${kind}`, q.id);
@@ -264,7 +300,7 @@ function drawQuality(kind) {
     btn.classList.toggle("active", btn.dataset.quality === active?.id);
     btn.setAttribute("aria-pressed", String(btn.dataset.quality === active?.id));
   }
-  let note = "Your own settings from Advanced. Pick a button to go back to tested ones.";
+  let note = "Your own settings are on. Pick a button to go back to tested ones.";
   if (active) {
     const [one, five] = active.seconds;
     let seconds = five ? one + ((five - one) / 4) * (Math.min(5, Number(document.getElementById("quick-duration").value)) - 1) : one; // longer clips are drawn smaller, so they take about as long as 5 s
@@ -307,7 +343,7 @@ document.getElementById("video-model").addEventListener("change", updateAdvSumma
 document.getElementById("photo-resolution").addEventListener("change", () => { updatePhotoResUI(); updateAdvSummaries(); });
 document.getElementById("photo-width").addEventListener("input", updatePhotoResUI);
 document.getElementById("photo-height").addEventListener("input", updatePhotoResUI);
-document.getElementById("photo-model").addEventListener("change", updateAdvSummaries);
+document.getElementById("photo-model").addEventListener("change", () => { updateAdvSummaries(); drawFaceNote(); });
 
 document.getElementById("video-steps").addEventListener("input", (e) => {
   document.getElementById("video-steps-val").textContent = e.target.value;
@@ -344,14 +380,14 @@ document.querySelectorAll("#photo-accel-pills .seg").forEach((btn) => {
   };
 });
 
-document.querySelectorAll("#video-mode-pills .seg").forEach((btn) => {
+document.querySelectorAll("#video-mode-pills button").forEach((btn) => {
   btn.onclick = () => {
     setVideoMode(btn.dataset.mode);
   };
 });
 
 function setVideoMode(mode) {
-  document.querySelectorAll("#video-mode-pills .seg").forEach((b) => b.classList.toggle("active", b.dataset.mode === mode));
+  pressOne("video-mode-pills", document.querySelector(`#video-mode-pills [data-mode="${mode}"]`));
   document.getElementById("video-mode").value = mode;
   document.getElementById("start-frame-group").classList.toggle("hidden", mode !== "i2v");
   document.getElementById("reference-group").classList.toggle("hidden", mode !== "t2v");
@@ -515,9 +551,24 @@ document.querySelectorAll("#photo-style-cards .style-card").forEach((card) => {
   card.onclick = () => {
     document.querySelectorAll("#photo-style-cards .style-card").forEach((c) => c.classList.remove("active"));
     card.classList.add("active");
+    setPhotoOwnStyle(false);
     document.getElementById("photo-style").value = card.dataset.style;
   };
 });
+
+function setPhotoOwnStyle(on) {
+  const btn = document.getElementById("photo-own-btn"), words = document.getElementById("photo-own-style");
+  btn.classList.toggle("active", on);
+  btn.setAttribute("aria-pressed", String(on));
+  words.classList.toggle("hidden", !on);
+}
+document.getElementById("photo-own-btn").onclick = () => {
+  document.querySelectorAll("#photo-style-cards .style-card").forEach((c) => c.classList.remove("active"));
+  setPhotoOwnStyle(true);
+  document.getElementById("photo-style").value = document.getElementById("photo-own-style").value;
+  document.getElementById("photo-own-style").focus();
+};
+document.getElementById("photo-own-style").oninput = (e) => (document.getElementById("photo-style").value = e.target.value);
 
 document.querySelectorAll("#photo-aspect-pills .seg").forEach((btn) => {
   btn.onclick = () => {
@@ -593,7 +644,7 @@ document.addEventListener("keydown", (e) => {
     document.getElementById("shortcuts-modal").classList.toggle("hidden");
     return;
   }
-  const views = ["home", "director", "quick", "photo", "drama", "bible", "creator", "assets", "editing"];
+  const views = ["home", "director", "photo", "quick", "long", "drama", "creator", "assets", "editing"];
   const idx = Number(e.key) - 1;
   if (idx >= 0 && idx < views.length && e.key.length === 1) {
     switchView(views[idx]);
@@ -673,7 +724,12 @@ async function refreshHealth() {
     .join("");
 }
 
-setInterval(() => document.hidden || refreshHealth().catch(() => {}), 30000); // free GPU memory changes with other programs
+// Free GPU memory changes with other programs, and work can be started by an AI agent or another window.
+setInterval(() => {
+  if (document.hidden) return;
+  refreshHealth().catch(() => {});
+  if (!activePollTimer) refreshJobs().catch(() => {});
+}, 10000);
 
 document.getElementById("gate-toggle-btn").onclick = async () => {
   try {
@@ -702,7 +758,7 @@ function syncModelDropdown(selectId, kind, choices) {
     const og = document.createElement("optgroup");
     og.label = label;
     for (const c of list) {
-      const opt = new Option(c.blocker ? `${c.name} — ${c.blocker}` : `${c.name} (${c.architecture})`, c.model_id);
+      const opt = new Option(c.blocker ? `${c.name} — ${c.blocker}` : `${c.name} (${c.architecture})${c.far ? ", on a network drive: slow to start" : ""}`, c.model_id);
       opt.disabled = Boolean(c.blocker);
       og.appendChild(opt);
     }
@@ -771,6 +827,7 @@ function createLoraPicker(boxId, selectId, kind, onChange = () => {}) {
     }
     add.onchange = () => add.value && set([...refs(), add.value]);
     box.appendChild(add);
+    if (fits.length) box.appendChild(el("p", { className: "tiny muted lora-help", textContent: `${fits.length === 1 ? "1 LoRA on this PC fits" : `${fits.length} LoRAs on this PC fit`} this model. The Quality button turns on the right speed one by itself. You can add more, for example for skin, looks or camera, each with its own strength.` }));
   };
   sel.addEventListener("change", () => {
     picked = null;
@@ -812,9 +869,9 @@ async function refreshModels() {
   syncModelDropdown("asset-model", "photo", choices);
   syncModelDropdown("dir-model-select", "video", choices);
   drawCreatorModels();
-  // Start on the button used last time, or the normal one. A panel that was already changed by hand is left alone.
+  // Start on the button used last time, or on Fast. A panel that was already changed by hand is left alone.
   if (first) {
-    for (const [kind, usual] of [["video", "good"], ["photo", "fast"]]) {
+    for (const [kind, usual] of [["video", "preview"], ["photo", "fast"]]) {
       const saved = localStorage.getItem(`mf-quality-${kind}`);
       const q = qualityChoices[kind].find((x) => x.id === saved) || qualityChoices[kind].find((x) => x.id === usual) || qualityChoices[kind][0];
       if (q && document.getElementById(`${kind}-model`).value === "auto") setQuality(kind, q);
@@ -822,6 +879,7 @@ async function refreshModels() {
   }
   if (typeof refreshPipeline === "function") refreshPipeline().catch(() => {});
   if (first) drawDirector(); // it needs the quality buttons
+  if (!isPro()) callSimple(currentView, "people"); // and these the list of models
   renderUsableModels();
   const el = document.getElementById("models-list");
   document.getElementById("models-count").textContent = models.length ? `${models.length} files` : "";
@@ -957,10 +1015,10 @@ async function refreshStarterModels() {
       tr.innerHTML = `
         <td>
           <div style="font-weight:600">${m.name}</div>
-          <div class="muted tiny" style="font-size:11px">${m.notes}</div>
+          <div class="muted tiny" style="font-size:13px">${m.notes}</div>
         </td>
         <td><span class="kind-tag" style="${kindCls}">${m.kind}</span></td>
-        <td class="mono muted" style="font-size:11px">~${m.vram_gb}G / ${m.size_gb}G</td>
+        <td class="mono muted" style="font-size:13px">~${m.vram_gb}G / ${m.size_gb}G</td>
         <td style="text-align:right" class="dl-cell"></td>
       `;
       const cell = tr.querySelector(".dl-cell");
@@ -1016,7 +1074,7 @@ function applyRecipe(r) {
   if (!photo) {
     document.querySelector(`#video-mode-pills [data-mode="${c.task}"]`)?.click();
     const want = (c.frames || 49) / (c.fps || 24);
-    const pills = [...document.querySelectorAll("#duration-pills .seg")];
+    const pills = [...document.querySelectorAll("#duration-pills button")];
     pills.sort((a, b) => Math.abs(a.dataset.duration - want) - Math.abs(b.dataset.duration - want))[0]?.click();
   }
   // Only Quality renders large videos at their real size; it also resets the steps, so it goes first.
@@ -1183,7 +1241,29 @@ async function refreshProjects() {
 }
 
 // Progress & Jobs
+// The top bar says on every page what is being made, how far it is and for how long.
+let workSince = [null, 0];
+function showWork(jobs) {
+  const now = jobs.find((j) => j.state === "running") || jobs.findLast((j) => j.state === "queued");
+  const label = document.getElementById("work-label");
+  const stop = document.getElementById("work-stop");
+  label.classList.toggle("hidden", !now);
+  stop.classList.toggle("hidden", !now);
+  document.getElementById("backend-pill").classList.toggle("working", Boolean(now));
+  if (!now) return;
+  if (workSince[0] !== now.id + now.state) workSince = [now.id + now.state, now.admission?.started * 1000 || Date.now()];
+  const what = /photo/.test(now.backend) || now.task === "t2i" ? "photo" : "video";
+  const waiting = jobs.filter((j) => j.state === "queued" && j !== now).length;
+  const pct = Math.round((now.progress || 0) * 100);
+  const doing = now.state === "running" ? `Making a ${what} · ${pct ? `${pct}%` : "getting ready"} · ${fmtTime(Date.now() - workSince[1])}`
+    : now.admission?.status === "waiting" ? `Waiting: ${now.admission.reasons[0]}` : `Next: a ${what}`;
+  label.textContent = doing + (waiting ? ` · ${waiting} more waiting` : "");
+  label.title = label.textContent;
+  stop.onclick = () => stopJob(now.id);
+}
+
 function updateGlobalProgress(jobs) {
+  showWork(jobs);
   const bar = document.getElementById("global-progress");
   const fill = document.getElementById("global-progress-fill");
   const active = jobs.filter((j) => j.state === "queued" || j.state === "running");
@@ -1337,7 +1417,7 @@ function renderPhotoStrip(takes) {
     btn.className = "film-thumb";
     btn.innerHTML = `<img src="${t.media_url}" alt="Photo thumbnail"/><div class="film-thumb-cap">${esc(takeLabel(t.backend, t.provenance))} · ${fmtTime(t.render_ms)}</div>`;
     btn.onclick = () => showPhotoOnStage(t, t.provenance?.prompt || "");
-    track.appendChild(btn);
+    track.appendChild(withBin(btn, t.id));
   }
 }
 
@@ -1345,8 +1425,11 @@ function showPhotoOnStage(take, promptHint = "") {
   const url = take.media_url;
   const emptyEl = document.getElementById("photo-empty");
   const preview = document.getElementById("photo-preview");
+  preview.dataset.take = take.id;
+  callSimple("photo", "showTake", take, promptHint);
   emptyEl.classList.add("hidden");
-  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="edit-photo-btn">Change this photo</button><button type="button" class="btn-link" id="animate-photo-btn">Animate it →</button></span></div>`;
+  preview.innerHTML = `<img src="${url}" alt="Generated photo"/><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${url}" download>Download PNG</a><button type="button" class="btn-link" id="edit-photo-btn">Change this photo</button><button type="button" class="btn-link" id="animate-photo-btn">Animate it →</button><button type="button" class="btn-link danger-text" id="delete-photo-btn">Delete</button></span></div>`;
+  preview.querySelector("#delete-photo-btn").onclick = () => askDelete([take.id]);
   preview.querySelector("img").onclick = () => openLightbox(url);
   preview.querySelector("#edit-photo-btn").onclick = (e) => {
     e.stopPropagation();
@@ -1371,9 +1454,33 @@ function showPhotoOnStage(take, promptHint = "") {
 
 function showVideoOnStage(take) {
   const preview = document.getElementById("quick-preview");
+  preview.dataset.take = take.id;
   document.getElementById("stage-empty").classList.add("hidden");
-  preview.innerHTML = `<video controls autoplay src="${take.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span><span class="stage-meta-pill"><a href="${take.media_url}" target="_blank">Open MP4</a></span></div>`;
+  preview.innerHTML = `<video controls autoplay src="${take.media_url}"></video><div class="stage-meta-bar"><span class="stage-meta-pill">${esc(takeLabel(take.backend, take.provenance))} · ${fmtTime(take.render_ms)}</span></div>`;
   preview.classList.remove("hidden");
+  const act = (text, onclick, cls = "") => el("button", { type: "button", className: `btn-secondary ${cls}`, textContent: text, onclick });
+  const box = document.getElementById("video-actions");
+  box.replaceChildren(
+    act("Edit this clip", () => openInEditor(take)),
+    el("a", { className: "btn-secondary", href: take.media_url, download: "", textContent: "Save" }),
+    act("Try again", () => document.getElementById("quick-create-btn").click()),
+    act("Delete", () => askDelete([take.id]), "danger-text"),
+  );
+  box.classList.remove("hidden");
+}
+let openInEditor = () => {}; // set by the Edit a Clip page
+
+// Nothing on the stage any more: its clip was deleted.
+function clearStage(ids) {
+  const done = (id) => ids.includes(id);
+  for (const [box, empty] of [["quick-preview", "stage-empty"], ["photo-preview", "photo-empty"]]) {
+    const node = document.getElementById(box);
+    if (!done(node.dataset.take)) continue;
+    node.replaceChildren();
+    node.classList.add("hidden");
+    document.getElementById(empty).classList.remove("hidden");
+    if (box === "quick-preview") document.getElementById("video-actions").classList.add("hidden");
+  }
 }
 
 function renderFilmstrip(takes) {
@@ -1393,7 +1500,7 @@ function renderFilmstrip(takes) {
     btn.className = "film-thumb";
     btn.innerHTML = `${t.poster_url || t.contact_sheet_url ? `<img src="${t.poster_url || t.contact_sheet_url}" alt=""/>` : ""}<div class="film-thumb-cap">${esc(takeLabel(t.backend, t.provenance))} · ${fmtTime(t.render_ms)}</div>`;
     btn.onclick = () => showVideoOnStage(t);
-    track.appendChild(btn);
+    track.appendChild(withBin(btn, t.id));
   }
 }
 
@@ -1563,7 +1670,7 @@ async function selectProject(id) {
         }
       };
       badBtn.onclick = () => reviewTake(t.id, "rejected", noteInput.value);
-      actions.append(okBtn, badBtn, hdBtn);
+      actions.append(okBtn, badBtn, hdBtn, binButton(t.id));
 
       body.append(metaRow, prov, noteInput, actions);
       card.append(mediaWrap, body);
@@ -1594,6 +1701,10 @@ async function selectProject(id) {
         )
         .join("")
     : `<div class="muted tiny">No mastered cuts rendered yet.</div>`;
+  (proj.cuts || []).forEach((c, i) => cutsEl.children[i].querySelector(".item-actions").append(binButton(c.id, () => {
+    const shown = document.querySelector("#cut-preview video");
+    if (shown?.getAttribute("src") === c.cut_url) document.getElementById("cut-preview").replaceChildren();
+  })));
 }
 
 async function transitionTask(taskId, state) {
@@ -1680,7 +1791,6 @@ async function createFrom(button, payload, prefix, overlayId, emptyId, onDone, c
     const jobs = res.jobs || [res.job];
     overlay.classList.remove("hidden");
     document.getElementById(emptyId).classList.add("hidden");
-    activeProjectId = res.project_id;
     const follow = (i) => watchJob(jobs[i].id, res.project_id, prefix, (take) => {
       onDone(take);
       if (!jobs[i + 1]) return;
@@ -2054,7 +2164,7 @@ function drawFilmShot(always) {
   const button = (text, cls, onclick, disabled = false) => el("button", { type: "button", className: `${cls} btn-sm`, textContent: text, onclick, disabled });
   const old = box.querySelector("video");
   let view;
-  if (take && !(take.media_url || "").endsWith(".png")) {
+  if (take?.media_url && !take.media_url.endsWith(".png")) {
     view = old && box.dataset.id === id && old.getAttribute("src") === take.media_url ? old : el("video", { controls: true, preload: "metadata", poster: take.poster_url || "", src: take.media_url }); // the same clip keeps playing
   } else if (take?.media_url || s.photo_url) view = el("img", { src: take?.media_url || s.photo_url, alt: `Shot ${i + 1}` });
   else view = el("div", { className: "film-blank", textContent: "This shot has no clip yet" });
@@ -2090,7 +2200,7 @@ function drawFilmShot(always) {
     el("div", { className: "film-view" }, view),
     el("div", { className: "film-fields" }, note,
       el("div", {}, el("label", { htmlFor: "film-title", className: "dock-label", textContent: `Shot ${i + 1} of ${film.shots.length}` }), title),
-      el("div", {}, el("label", { htmlFor: "film-words", className: "dock-label", textContent: "What happens" }), words),
+      el("div", {}, el("label", { htmlFor: "film-words", className: "dock-label", textContent: "What happens" }), words, improveButton(words, "clip")),
       s.task === "t2i" ? "" : el("div", {}, el("div", { className: "dock-label-row" }, el("label", { htmlFor: "film-long", className: "dock-label", textContent: "Length" }), secs), long),
       i && s.task !== "t2i" ? el("label", { className: "switch-row" }, goes, el("span", { textContent: `Goes on from the end of shot ${i}: same place, clothes and movement` })) : "",
       el("div", { className: "row-gap" }, busy ? button("Stop", "btn-secondary", () => stopJob(s.job.id).then(() => filmSave(() => {}, "Stopped"))) : make, busy || s.continues && i || s.task === "t2i" ? "" : photo, button("Earlier", "btn-secondary", () => filmMove(id, i - 1), i === 0), button("Later", "btn-secondary", () => filmMove(id, i + 1), i === last), see,
@@ -2476,6 +2586,10 @@ async function initAssetBuilder() {
             const saveLabel = assetKind === "scene" ? "Add as Shot" : "Save to Story Bible";
             previewEl.innerHTML = `<img src="${take.media_url}" alt="Generated sheet"/><div class="stage-meta-bar"><span class="stage-meta-pill">${res.compiled.width}×${res.compiled.height} · ${res.compiled.megapixels} MP</span><span class="stage-meta-pill" style="display:flex;gap:10px"><a href="${take.media_url}" download>Download PNG</a><button type="button" class="btn-link" id="asset-save-bible-btn">${saveLabel}</button><button type="button" class="btn-link" id="asset-animate-btn">Animate it →</button></span></div>`;
             previewEl.querySelector("img").onclick = () => openLightbox(take.media_url);
+            previewEl.querySelector(".stage-meta-bar").lastChild.append(binButton(take.id, () => {
+              previewEl.classList.add("hidden");
+              emptyEl.classList.remove("hidden");
+            }));
             previewEl.querySelector("#asset-animate-btn").onclick = (e) => {
               e.stopPropagation();
               setStartFrame(take.media_url, subject);
@@ -2600,6 +2714,7 @@ async function loadPersona(id) {
       await loadPersona(id);
     };
     body.appendChild(toggle);
+    if (it.media_url) body.appendChild(binButton(it.media_url, () => loadPersona(id)));
     grid.appendChild(card);
   }
 }
@@ -2828,6 +2943,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initCharacters();
   initShortDrama().catch(console.error);
   initDirector();
+  initLong();
   refreshHome().catch(console.error);
   initPromptOptimizer();
   initCreatorStudio();
@@ -3096,7 +3212,6 @@ function initPlaybooks() {
     const go = document.createElement("button");
     go.type = "button";
     go.className = "btn-link";
-    go.style.fontSize = "11px";
     go.textContent = "Go →";
     go.onclick = () => switchView(lab.view);
     row.appendChild(lbl);
@@ -3223,7 +3338,7 @@ function initPlaybooks() {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = `pb-portal-item ${idx === 0 ? "active" : ""}`;
-      btn.innerHTML = `<img src="${f.img}" alt="${esc(f.title)}" loading="lazy" decoding="async" /><div style="min-width:0"><div class="mono muted" style="font-size:11px">${f.num}</div><strong class="tiny" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.title)}</strong></div>`;
+      btn.innerHTML = `<img src="${f.img}" alt="${esc(f.title)}" loading="lazy" decoding="async" /><div style="min-width:0"><div class="mono muted" style="font-size:13px">${f.num}</div><strong class="tiny" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(f.title)}</strong></div>`;
       btn.onclick = () => renderPortal(idx);
       pList.appendChild(btn);
     });
@@ -3341,6 +3456,11 @@ function initEditingRoom() {
     }
   };
   loadRecent();
+  openInEditor = (take) => {
+    recentSel.value = take.media_url; // empty when it is not in the list yet
+    setSource(take.media_url, take.media_url, "The clip you picked");
+    switchView("editing");
+  };
 
   recentSel.onchange = () => {
     if (!recentSel.value) return;
@@ -3421,6 +3541,13 @@ function initEditingRoom() {
         if (dlLink) {
           dlLink.href = res.output_url;
           dlLink.classList.remove("hidden");
+          dlLink.parentElement.querySelector(".edit-bin")?.remove();
+          const bin = binButton(res.output_url, () => {
+            bin.remove();
+            setSource(currentSourceRef, currentSourceRef, "The clip before the edit");
+          });
+          bin.classList.add("edit-bin");
+          dlLink.after(bin);
         }
       }
       if (statusPill) {
@@ -4117,7 +4244,7 @@ function initPipelineUI() {
 
 // --- Home, characters and Short Drama ---
 let characters = [];
-const chosenPeople = { quick: new Set(), photo: new Set(), director: new Set() };
+const chosenPeople = { quick: new Set(), photo: new Set(), director: new Set(), long: new Set() };
 const MAX_PEOPLE = 3;
 
 document.addEventListener("click", (e) => {
@@ -4131,28 +4258,323 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
+// Delete beside any result. id: a result id, or the address of its picture.
+function binButton(id, after) {
+  const b = el("button", { type: "button", className: "btn-secondary btn-sm danger-text", textContent: "Delete" });
+  b.onclick = async (e) => {
+    e.stopPropagation();
+    if ((await askDelete([id])) && after) await after();
+  };
+  return b;
+}
+function withBin(node, id, after) {
+  const b = binButton(id, after);
+  b.className = "home-bin";
+  return el("div", { className: "bin-wrap" }, node, b);
+}
+
+const home = { kind: "", limit: 60, picking: false, picked: new Set(), takes: [] };
+
 async function refreshHome() {
-  const { takes } = await api("/api/recent");
-  const box = document.getElementById("home-recent");
-  if (!takes.length) {
-    box.replaceChildren(el("p", { className: "muted", textContent: "Your photos and videos show up here." }));
-    return;
+  home.takes = (await api(`/api/recent?limit=${home.limit}`)).takes;
+  for (const t of home.takes) t.kind ||= t.media_url.split("?")[0].endsWith(".mp4") ? "video" : "photo";
+  drawHome();
+}
+
+function drawHome() {
+  const box = $id("home-recent");
+  const shown = home.takes.filter((t) => !home.kind || t.kind === home.kind);
+  for (const id of home.picked) if (!shown.some((t) => t.id === id)) home.picked.delete(id);
+  $id("home-more").classList.toggle("hidden", home.takes.length < home.limit || home.limit >= 500);
+  $id("home-select").textContent = home.picking ? "Stop selecting" : "Select several";
+  $id("home-select").setAttribute("aria-pressed", String(home.picking));
+  $id("home-select").classList.toggle("hidden", !shown.length);
+  $id("home-delete").classList.toggle("hidden", !home.picking);
+  $id("home-delete").disabled = !home.picked.size;
+  $id("home-delete").textContent = home.picked.size ? `Delete ${home.picked.size}` : "Delete selected";
+  if (!shown.length) {
+    const what = { photo: "photos", video: "videos", long: "long videos" }[home.kind] || "photos and videos";
+    return box.replaceChildren(el("p", { className: "muted", textContent: `Your ${what} show up here. Type an idea above, or pick a page from the menu.` }));
   }
-  box.replaceChildren(...takes.map((t) => {
-    const video = t.media_url.split("?")[0].endsWith(".mp4");
-    const still = video ? t.poster_url || t.contact_sheet_url : t.media_url;
-    const words = t.prompt?.match(/ says[^"]*"([^"]+)"/)?.[1] || plainPrompt(t.prompt) || (video ? "Video" : "Photo");
-    const btn = el("button", { type: "button", className: "home-take", title: words });
-    if (still) btn.append(el("img", { src: still, alt: "", loading: "lazy" }));
-    btn.append(el("span", { className: "home-take-text", textContent: `${video ? "▶ " : ""}${words}` }));
-    btn.onclick = () => {
-      switchView(video ? "quick" : "photo");
-      if (video) showVideoOnStage(t);
+  box.replaceChildren(...shown.map((t) => {
+    const words = t.prompt?.match(/ says[^"]*"([^"]+)"/)?.[1] || plainPrompt(t.prompt) || (t.kind === "photo" ? "Photo" : "Video");
+    const still = t.kind === "photo" ? t.media_url : t.poster_url || t.contact_sheet_url;
+    const open = el("button", { type: "button", className: "home-open", title: words });
+    if (still) open.append(el("img", { src: still, alt: "", loading: "lazy" }));
+    else open.append(el("video", { src: `${t.media_url}#t=0.5`, preload: "metadata", muted: true, tabIndex: -1 }));
+    open.append(el("span", { className: "home-words", textContent: `${t.kind === "photo" ? "" : "▶ "}${words}` }));
+    const tile = el("div", { className: `home-tile${home.picked.has(t.id) ? " picked" : ""}` }, open);
+    if (home.picking) {
+      open.setAttribute("aria-pressed", String(home.picked.has(t.id)));
+      open.onclick = () => {
+        home.picked.has(t.id) ? home.picked.delete(t.id) : home.picked.add(t.id);
+        drawHome();
+        box.children[shown.indexOf(t)].firstChild.focus();
+      };
+      return tile;
+    }
+    open.onclick = () => {
+      if (t.kind === "long") return playVideo(t.media_url);
+      switchView(t.kind === "video" ? "quick" : "photo");
+      if (t.kind === "video") showVideoOnStage(t);
       else showPhotoOnStage(t, words);
     };
-    return btn;
+    const bin = el("button", { type: "button", className: "home-bin", textContent: "Delete", onclick: () => askDelete([t.id]) });
+    bin.setAttribute("aria-label", `Delete ${words.slice(0, 60)}`);
+    tile.append(bin);
+    return tile;
   }));
 }
+
+function playVideo(url) {
+  const box = $id("player-dialog");
+  const film = box.querySelector("video");
+  film.src = url;
+  box.onclose = () => film.removeAttribute("src") || film.load();
+  box.showModal();
+  film.play().catch(() => {});
+}
+
+// Ask once, then take the results out of every list and their files off the disk.
+async function askDelete(ids) {
+  const box = $id("delete-dialog");
+  try {
+    const plan = await api("/api/results/delete", { method: "POST", body: JSON.stringify({ ids, check: true }) });
+    if (!plan.count) return showToast(plan.kept[0] || "It is already gone", "error");
+    $id("delete-title").textContent = plan.count === 1 ? "Delete this one?" : `Delete these ${plan.count}?`;
+    const film = plan.in_film ? `${plan.in_film === 1 ? "One is" : `${plan.in_film} are`} used in a long video or drama. That scene is empty until you make it again.` : "";
+    $id("delete-note").textContent = [film, ...plan.kept].filter(Boolean).join(" ");
+    box.returnValue = "";
+    box.showModal();
+    await new Promise((done) => box.addEventListener("close", done, { once: true }));
+    if (box.returnValue !== "delete") return;
+    clearStage(ids);
+    const open = plan.urls.map((u) => u.split("?")[0]);
+    for (const v of document.querySelectorAll("video")) if (open.includes((v.getAttribute("src") || "").split(/[?#]/)[0])) v.pause(), v.removeAttribute("src"), v.load(); // an open video keeps its file in use
+    const res = await api("/api/results/delete", { method: "POST", body: JSON.stringify({ ids }) });
+    showToast(`Deleted ${res.deleted.length === 1 ? "it" : res.deleted.length}. ${res.where ? `The file is in the ${res.where === "Recycle Bin" ? res.where : `folder ${res.where}`}.` : ""}`, "ok");
+    home.picked.clear();
+    home.picking = false;
+    await refreshHome();
+    if (activeProjectId) await selectProject(activeProjectId);
+    return true;
+  } catch (err) {
+    showToast(err.message, "error");
+  }
+}
+
+document.querySelectorAll("#home-filter button").forEach((b) => (b.onclick = () => {
+  pressOne("home-filter", b);
+  home.kind = b.dataset.kind;
+  drawHome();
+}));
+document.getElementById("home-select").onclick = () => {
+  home.picking = !home.picking;
+  home.picked.clear();
+  drawHome();
+};
+document.getElementById("home-delete").onclick = () => askDelete([...home.picked]);
+document.getElementById("home-more").onclick = () => {
+  home.limit = Math.min(500, home.limit + 60);
+  refreshHome().catch(console.error);
+};
+document.getElementById("home-idea").onsubmit = (e) => {
+  e.preventDefault();
+  const idea = $id("home-idea-input").value.trim();
+  if (!idea) return $id("home-idea-input").focus();
+  $id("dr-idea").value = idea;
+  document.querySelector('#dr-kind [data-kind=""]').click();
+  switchView("director");
+  directorPlan();
+};
+
+// --- Long Video: one button. The engine writes, renders and joins; this page only shows how far it is. ---
+const long = { brief: null, pid: localStorage.getItem("mf-long") || null, timer: 0, drawn: "" };
+const LONG_SPEED = { preview: 12, good: 78, best: 94 }; // seconds of work for one second of video, measured on an RTX 4080 Super
+const longPick = (id) => $id(id).querySelector(".active").dataset.v;
+
+function initLong() {
+  $id("long-look").replaceChildren(...[...document.querySelectorAll("#style-cards .choice")].map((c) => {
+    const b = el("button", { type: "button", className: `choice${c.dataset.style === "Cinematic" ? " active" : ""}`, textContent: c.textContent });
+    b.dataset.v = "own" in c.dataset ? "own" : c.dataset.style;
+    b.setAttribute("aria-pressed", String(b.className.includes("active")));
+    return b;
+  }));
+  const eta = () => {
+    const mins = Number(longPick("long-length")) * LONG_SPEED[longPick("long-quality")] / 60 + 2;
+    $id("long-eta").textContent = `About ${mins < 90 ? `${Math.round(mins)} minutes` : `${(mins / 60).toFixed(1)} hours`} on an RTX 4080. It goes on when you close this page, as long as the app runs.`;
+  };
+  for (const id of ["long-kind", "long-look", "long-shape", "long-quality", "long-length", "long-flow"])
+    $id(id).querySelectorAll("button").forEach((b) => (b.onclick = () => {
+      pressOne(id, b);
+      if (id === "long-look") {
+        $id("long-own-look").classList.toggle("hidden", b.dataset.v !== "own");
+        if (b.dataset.v === "own") $id("long-own-look").focus();
+      }
+      eta();
+    }));
+  eta();
+  $id("long-by-hand").onclick = () => switchView("bible");
+  $id("long-form").onsubmit = async (e) => {
+    e.preventDefault();
+    const story = $id("long-story").value.trim();
+    if (!story) {
+      showToast("Write the story first. One or two sentences are enough.", "error");
+      return $id("long-story").focus();
+    }
+    pickNamed("long", story);
+    const look = longPick("long-look");
+    const kind = longPick("long-kind");
+    $id("long-go").disabled = true;
+    try {
+      long.brief = await api("/api/long-video", { method: "POST", body: JSON.stringify({
+        story: kind ? `${kind} ${story}` : story, seconds: Number(longPick("long-length")), people: [...chosenPeople.long], shape: longPick("long-shape"),
+        quality: longPick("long-quality"), look: look === "own" ? $id("long-own-look").value.trim() : look, photos_first: $id("long-photos").checked, one_take: Boolean(longPick("long-flow")) }) });
+      long.pid = null;
+      await drawLong();
+      if (innerWidth <= 1040) $id("long-side").scrollIntoView({ block: "start" });
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      $id("long-go").disabled = false;
+    }
+  };
+}
+
+async function drawLong() {
+  clearTimeout(long.timer);
+  const again = (ms) => { long.timer = setTimeout(() => $id("view-long").classList.contains("hidden") || drawLong().catch(() => again(5000)), ms); };
+  const box = $id("long-side");
+  const show = (...nodes) => { long.drawn = ""; box.replaceChildren(el("div", { className: "card long-card" }, ...nodes)); };
+  const button = (text, onclick, cls = "btn-secondary") => el("button", { type: "button", className: cls, textContent: text, onclick });
+  if (long.brief) {
+    const b = (long.brief = await api(`/api/director/brief/${long.brief.id}`).catch(() => ({ state: "failed", error: "The plan was stopped or replaced by a newer one." })));
+    if (b.state === "working") {
+      show(el("h2", { textContent: "Writing the scenes" }), el("p", { textContent: `${b.step || "Almost ready"}…` }), el("p", { className: "step-hint", textContent: "This runs on the processor and takes one to three minutes." }),
+        button("Stop", async () => {
+          await api(`/api/director/brief/${b.id}/stop`, { method: "POST", body: "{}" });
+          long.brief = null;
+          drawLong();
+        }));
+      return again(1500);
+    }
+    if (b.state === "failed") {
+      long.brief = null;
+      return show(el("h2", { textContent: "The scenes could not be written" }), el("p", { textContent: b.error }), el("p", { className: "step-hint", textContent: "Your story is still on the left. Press the button to try again." }));
+    }
+    long.brief = null;
+    long.pid = b.project_id;
+    localStorage.setItem("mf-long", long.pid);
+    refreshProjects().catch(() => {});
+    refreshJobs().catch(() => {});
+  }
+  const p = long.pid && (await api(`/api/projects/${long.pid}`).catch(() => null));
+  if (!p?.shots.length) {
+    return show(el("h2", { textContent: "What happens when you press the button" }), el("ol", { className: "long-how" },
+      ...["The app writes the scenes from your story.", "It makes one picture of each place, so a kitchen stays the same kitchen.", "It makes a clip of about 4 seconds for each scene, with the faces you picked and sound.", "It joins the clips and evens out the sound."].map((t) => el("li", { textContent: t }))),
+      el("p", { className: "step-hint", textContent: "If one scene is bad, make only that one again. The video is joined again by itself." }));
+  }
+  const busy = p.shots.filter((s) => ["queued", "running"].includes(s.job?.state));
+  const clips = p.shots.filter((s) => s.take_id).length;
+  const waits = p.auto_join === "photos";
+  const photos = p.shots.filter((s) => s.photo_url).length;
+  const film = p.cuts[0];
+  const key = JSON.stringify([film?.id, clips, photos, waits, p.shots.map((s) => [s.id, s.title, s.job?.state, s.take_id, s.photo_url])]);
+  const now = busy.find((s) => s.job.state === "running");
+  const doing = busy.length ? `${waits ? "Scene photos" : "Clips"}: ${waits ? photos : p.shots.length - busy.length} of ${p.shots.length} ready${now ? ` · scene ${p.shots.indexOf(now) + 1} at ${Math.round(now.job.progress * 100)}%` : ""}`
+    : waits ? (photos < p.shots.length ? "Some scene photos are missing" : "The scene photos are ready. Look at them, then make the clips.")
+    : clips < p.shots.length ? `${p.shots.length - clips} ${p.shots.length - clips === 1 ? "scene has" : "scenes have"} no clip` : film ? "Ready" : "Joining the clips…";
+  const share = ((waits ? photos : p.shots.length - busy.length) + (now?.job.progress || 0)) / p.shots.length;
+  if (busy.length) again(2000);
+  else if (!waits && clips === p.shots.length && !film) again(3000);
+  if (key === long.drawn) { // only the numbers moved: leave a playing video and the focus alone
+    $id("long-doing").textContent = doing;
+    $id("long-bar").value = share;
+    return;
+  }
+  const quality = longPick("long-quality");
+  const run = (work) => async () => {
+    try {
+      await work();
+      await refreshJobs();
+      await drawLong();
+    } catch (err) {
+      showToast(err.message, "error");
+    }
+  };
+  const post = (url, body) => api(url, { method: "POST", body: JSON.stringify(body) });
+  const redo = (s) => run(() => (waits ? post("/api/jobs", { shot_id: s.id, backend: "scene-photo", fresh: true }) : post(`/api/projects/${p.id}/long-video`, { quality, shot_ids: [s.id] })));
+  const rows = p.shots.map((s, i) => {
+    const take = p.takes.find((t) => t.id === s.take_id);
+    const still = take?.poster_url || s.photo_url;
+    const words = plainPrompt(s.prompt) || s.title;
+    const pic = still ? el("img", { src: still, alt: "", loading: "lazy" }) : el("span", { className: "long-blank" });
+    const [word, tone] = waits && s.photo_url && !s.job?.state?.match(/queued|running/) ? ["Photo ready", "done"] : filmState(s);
+    const li = el("li", { className: "long-row" }, el("b", { textContent: i + 1 }),
+      take ? Object.assign(el("button", { type: "button", className: "long-play", title: "Play this scene", onclick: () => playVideo(take.media_url) }, pic), { ariaLabel: `Play scene ${i + 1}` }) : pic,
+      el("div", {}, el("strong", { textContent: s.title }), el("span", { className: "long-words", textContent: words }), el("span", { className: `badge-status ${tone ? `status-${tone}` : ""}`, textContent: word }),
+        s.job?.state === "failed" ? el("span", { className: "warn-text", textContent: s.job.error || "" }) : ""),
+      ["queued", "running"].includes(s.job?.state) ? "" : Object.assign(button(take || (waits && s.photo_url) ? "Redo" : "Make", redo(s)), { ariaLabel: `Make scene ${i + 1} again` }));
+    return li;
+  });
+  const top = [el("h2", { textContent: p.name })];
+  if (film) top.push(el("video", { controls: true, preload: "metadata", src: film.cut_url, className: "long-film" }));
+  top.push(el("p", { id: "long-doing", role: "status", textContent: doing }));
+  if (busy.length) top.push(Object.assign(el("progress", { id: "long-bar", max: 1, value: share }), { ariaLabel: "How far it is" }));
+  else top.push(el("progress", { id: "long-bar", className: "hidden", max: 1, value: share }));
+  const acts = el("div", { className: "video-actions" });
+  if (busy.length) acts.append(button("Stop", run(() => Promise.all(busy.map((s) => api(`/api/jobs/${s.job.id}/cancel`, { method: "POST", body: "{}" }))))));
+  else if (waits || clips < p.shots.length) acts.append(button(waits ? "Make the clips" : "Make what is missing", run(() => post(`/api/projects/${p.id}/long-video`, { quality })), "btn-primary"));
+  if (film) acts.append(el("a", { className: "btn-secondary", href: film.cut_url, download: "", textContent: "Save" }), el("a", { className: "btn-secondary", href: film.fcpxml_url, download: "", textContent: "For DaVinci Resolve" }));
+  acts.append(button("Change scenes, music, order", async () => {
+    await selectProject(p.id);
+    switchView("shots");
+  }));
+  if (film) acts.append(button("Delete", () => {
+    box.querySelector(".long-film")?.removeAttribute("src");
+    box.querySelector(".long-film")?.load();
+    return askDelete([film.id]).then(() => { long.drawn = ""; return drawLong(); });
+  }, "btn-secondary danger-text"));
+  box.replaceChildren(el("div", { className: "card long-card" }, ...top, acts, el("ol", { className: "long-rows" }, ...rows)));
+  long.drawn = key;
+}
+
+// "Improve my words" on every page: the writer on this PC fills in what is missing. Press again for another version.
+// kind: photo, clip, story, person, outfit, clothes, place or lines (a photo per line). kind and people may be functions.
+function improveButton(box, kind, people = () => [], cls = "btn-link") {
+  const btn = el("button", { type: "button", className: cls, textContent: "Improve my words", title: "Fills in what is missing. Press again for another version" });
+  const back = el("button", { type: "button", className: `${cls} hidden`, textContent: "Back to my words" });
+  let mine = "", last = null;
+  const write = (text) => {
+    box.value = text;
+    for (const e of ["input", "change"]) box.dispatchEvent(new Event(e, { bubbles: true }));
+  };
+  back.onclick = () => { write(mine); last = null; back.classList.add("hidden"); btn.focus(); };
+  btn.onclick = async () => {
+    const now = box.value.trim(), k = typeof kind === "function" ? kind() : kind;
+    if (!k) return;
+    if (!now) return showToast("Write a few words first", "error"), box.focus();
+    const idea = now === last ? mine : now; // another version starts from the user's own words
+    btn.disabled = true;
+    btn.textContent = k === "lines" ? "Writing… about 15 seconds a line" : "Writing… about 20 seconds";
+    try {
+      const { better } = await api("/api/prompts/improve", { method: "POST", body: JSON.stringify({ kind: k, idea, people: people() }) });
+      if (box.value.trim() !== now) return showToast("You changed the words meanwhile, so they stay as they are.", "ok");
+      if (!better) return showToast("The writer lost a name or something in quotes, so your words stay. Press again to try once more.", "error");
+      write(box.maxLength > 0 ? better.slice(0, box.maxLength) : better);
+      mine = idea;
+      last = box.value.trim();
+      back.classList.remove("hidden");
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Improve my words";
+    }
+  };
+  return el("div", { className: "row-gap improve-row" }, btn, back);
+}
+const photoWordsKind = () => (selectedEditPhoto ? void showToast("An edit works best in your own words: say what to change and what to keep.", "ok") : "photo");
 
 // The user's own words out of a prompt that was put into a model's layout.
 function plainPrompt(text) {
@@ -4168,14 +4590,91 @@ async function refreshCharacters() {
   drawPeoplePicker("quick");
   drawPeoplePicker("photo");
   drawPeoplePicker("director");
+  drawPeoplePicker("long");
   if (!$id("dr-plan").contains(document.activeElement)) drawDirector();
   drawCharacterLibrary();
+  if (!isPro()) callSimple(currentView, "people");
   const face = document.getElementById("creator-persona"), keep = face.value;
   face.replaceChildren(new Option("Make a new person", ""), ...characters.map((c) => new Option(c.name, c.id)));
   face.value = characters.some((c) => c.id === keep) ? keep : "";
 }
 
+// "Remove" at the end of every list of people: press it, then press who should go. Press it again to stop.
+let removingPeople = false;
+async function removePerson(c) {
+  if (!confirm(`Delete ${c.name}? They leave every list. Photos and videos already made stay.`)) return false;
+  try {
+    await api(`/api/personas/${c.id}`, { method: "DELETE" });
+    if (editedCharacter?.id === c.id) editCharacter(null);
+    if (characters.length < 2) removingPeople = false;
+    await refreshCharacters();
+    showToast(`${c.name} is deleted`, "ok");
+    return true;
+  } catch (err) {
+    showToast(err.message, "error");
+    return false;
+  }
+}
+function removeChip(redraw) {
+  const chip = el("button", { type: "button", className: `person-chip person-remove${removingPeople ? " active" : ""}`, textContent: removingPeople ? "Done removing" : "Remove" });
+  chip.setAttribute("aria-pressed", String(removingPeople));
+  chip.onclick = () => {
+    const box = chip.parentElement;
+    removingPeople = !removingPeople;
+    redraw();
+    box.querySelector(".person-remove")?.focus();
+  };
+  return characters.length ? chip : "";
+}
+function goingChip(chip, c) {
+  chip.classList.remove("active");
+  chip.classList.add("going");
+  chip.disabled = false;
+  chip.removeAttribute("aria-pressed");
+  chip.ariaLabel = `Delete ${c.name}`;
+  chip.append(el("span", { textContent: "×", ariaHidden: "true" }));
+  chip.onclick = async () => {
+    const box = chip.parentElement;
+    (await removePerson(c)) && box.querySelector(".person-remove")?.focus();
+  };
+}
+
+// Shows whose saved picture the next photo is made from. letAppChoose: goes back to the app's own model, which can use a saved face.
+function fillFaceSource(box, letAppChoose) {
+  const picked = characters.filter((c) => chosenPeople.photo.has(c.id)), names = (list) => list.map((c) => c.name).join(" and ");
+  box.hidden = !picked.length || Boolean(selectedEditPhoto);
+  if (box.hidden) return;
+  const app = qualityChoices.photo[0]?.model_id || autoModels.photo, own = document.getElementById("photo-model").value;
+  const can = (id) => FACE_MODELS[modelChoices.find((c) => c.model_id === id)?.architecture];
+  const now = modelChoices.some((c) => c.model_id === own) ? own : app;
+  const say = (text) => el("span", { textContent: text });
+  if (!can(now)) {
+    box.replaceChildren(say(`This model cannot use a saved picture, so ${names(picked)} will look different.`));
+    if (now !== app && can(app)) box.append(el("button", { type: "button", className: "btn-secondary btn-sm", textContent: "Use one that can", onclick: letAppChoose }));
+    return;
+  }
+  const ready = picked.filter((c) => c.face_url), without = picked.filter((c) => !c.face_url);
+  box.replaceChildren(...ready.map((c) => el("img", { src: c.face_url, alt: `Saved picture of ${c.name}` })), say([
+    ready.length && `The next photo is made from the saved picture of ${names(ready)}.`,
+    without.length && `${names(without)} ${without.length > 1 ? "have" : "has"} no picture yet. The app makes one first and keeps it.`].filter(Boolean).join(" ")));
+}
+const drawFaceNote = () => fillFaceSource(document.getElementById("photo-face-note"), () => document.querySelector("#view-photo .pro-auto")?.click());
+
+// A saved person named in the idea is meant, also when nobody was picked. Without this a stranger called Omar played the part.
+function pickNamed(kind, text) {
+  const chosen = chosenPeople[kind], names = new Set(characters.filter((c) => chosen.has(c.id)).map((c) => c.name.trim()));
+  for (const c of characters) {
+    const name = c.name.trim();
+    if (chosen.size >= MAX_PEOPLE || name.length < 2 || names.has(name)) continue; // two people can have one name: the first, or the one picked by hand
+    if (!new RegExp(`(?<![\\p{L}\\p{N}])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(text)) continue;
+    chosen.add(c.id);
+    names.add(name);
+  }
+  drawPeoplePicker(kind);
+}
+
 function drawPeoplePicker(kind) {
+  if (kind === "photo") drawFaceNote();
   const chosen = chosenPeople[kind];
   for (const id of chosen) if (!characters.some((c) => c.id === id)) chosen.delete(id);
   const chips = characters.map((c) => {
@@ -4190,16 +4689,13 @@ function drawPeoplePicker(kind) {
       drawPeoplePicker(kind);
       document.querySelectorAll(`#${kind}-people .person-chip`)[characters.indexOf(c)]?.focus();
     };
+    if (removingPeople) goingChip(chip, c);
     return chip;
   });
-  const add = el("button", { type: "button", className: "person-chip", textContent: "+ New" });
-  add.onclick = () => {
-    switchView("assets");
-    document.querySelector('#asset-kind-pills [data-kind="library"]').click();
-    document.getElementById("character-name").focus();
-  };
-  document.getElementById(`${kind}-people`).replaceChildren(...chips, add);
-  if (kind === "director") return;
+  const add = el("button", { type: "button", className: "person-chip person-new", textContent: "+ New" });
+  add.onclick = () => newPerson();
+  document.getElementById(`${kind}-people`).replaceChildren(...chips, add, removeChip(() => drawPeoplePicker(kind)));
+  if (kind === "director" || kind === "long") return;
   if (kind !== "quick") return drawQuality("photo");
   document.getElementById("photo-first-row").classList.toggle("hidden", chosen.size > 0 || document.getElementById("video-mode").value !== "t2v");
   drawSwapNote();
@@ -4284,16 +4780,7 @@ function drawCharacterLibrary() {
     const edit = el("button", { type: "button", className: "btn-secondary btn-sm", textContent: "Edit" });
     edit.onclick = () => editCharacter(c);
     const del = el("button", { type: "button", className: "btn-icon danger", innerHTML: ICO.trash, title: `Delete ${c.name}`, ariaLabel: `Delete ${c.name}` });
-    del.onclick = async () => {
-      if (!confirm(`Delete ${c.name}? Photos and videos already made stay.`)) return;
-      try {
-        await api(`/api/personas/${c.id}`, { method: "DELETE" });
-        if (editedCharacter?.id === c.id) editCharacter(null);
-        await refreshCharacters();
-      } catch (err) {
-        showToast(err.message, "error");
-      }
-    };
+    del.onclick = () => removePerson(c);
     return el("article", { className: "card character-card" }, photo,
       el("div", { className: "character-text" }, el("h3", { textContent: c.name }), el("p", { className: "muted tiny", textContent: [c.traits, c.marks, c.wardrobe].filter(Boolean).join(", ") || "No description" })),
       el("div", { className: "row-gap" }, use, again, edit, del));
@@ -4334,7 +4821,7 @@ function initCharacters() {
 }
 
 // Short Drama: 1. story, 2. a photo of every scene and then the clips, 3. one finished episode.
-let drama = { series: null, episode: null, voices: [], sample: "", people: {}, timer: null, drawn: "", quality: localStorage.getItem("mf-quality-drama") || "good" };
+let drama = { series: null, episode: null, voices: [], sample: "", people: {}, timer: null, drawn: "", quality: localStorage.getItem("mf-quality-drama") || "preview" };
 const $id = (id) => document.getElementById(id);
 
 function showDramaPhone({ video, photo }) {
@@ -4424,7 +4911,11 @@ async function drawDramaBoard() {
     const link = (href, text) => el("a", { href, textContent: text, download: "" });
     const links = $id("drama-export-links");
     links.classList.remove("hidden");
-    links.replaceChildren(link(ep.output_mp4_url, "Download the video"), ...(ep.output_srt_url ? [link(ep.output_srt_url, "Captions file")] : []), ...(ep.output_fcpxml_url ? [link(ep.output_fcpxml_url, "Timeline for DaVinci Resolve")] : []));
+    links.replaceChildren(link(ep.output_mp4_url, "Download the video"), ...(ep.output_srt_url ? [link(ep.output_srt_url, "Captions file")] : []), ...(ep.output_fcpxml_url ? [link(ep.output_fcpxml_url, "Timeline for DaVinci Resolve")] : []), binButton(ep.id, () => {
+      links.classList.add("hidden");
+      showDramaPhone({});
+      return drawDramaBoard();
+    }));
   }
   clearTimeout(drama.timer);
   if (working) drama.timer = setTimeout(() => drawDramaBoard().catch(() => (drama.timer = setTimeout(drawDramaBoard, 5000))), 2500);
@@ -4575,7 +5066,7 @@ async function initShortDrama() {
 
 // --- Director: an idea becomes a plan; the plan opens on the page that makes it ---
 const KIND_WORDS = { photo: "Photo", clip: "Short clip", drama: "Short drama", film: "Film" };
-const director = { kind: "", brief: null, use: "better", quality: "good", continuous: false, look: "Live-action, cinematic, natural colours", timer: null };
+const director = { kind: "", brief: null, use: "better", quality: "preview", continuous: false, look: "Live-action, cinematic, natural colours", timer: null };
 const isStory = (kind) => kind === "drama" || kind === "film";
 
 function directorKeep() { // a plan can take minutes to write, so it survives a reload
@@ -4602,6 +5093,7 @@ async function directorPlan() {
     return showToast("Write your idea first", "error");
   }
   if (director.brief?.edited && !confirm("Make a new plan? Your changes to this one are lost.")) return;
+  pickNamed("director", idea);
   try {
     director.brief = await api("/api/director/brief", { method: "POST", body: JSON.stringify({ idea, kind: director.kind, seconds: Number($id("dr-length").value) || null, people: [...chosenPeople.director], exact: $id("dr-exact").checked }) });
     director.started = Date.now();
@@ -4868,10 +5360,13 @@ async function directorMakeOne(button, prompt, quality) {
   const people = [...chosenPeople.director];
   switchView(photo ? "photo" : "quick");
   $id(photo ? "photo-prompt-input" : "quick-prompt-input").value = prompt; // ready for another try there
-  chosenPeople[photo ? "photo" : "quick"] = new Set(people);
+  const chosen = chosenPeople[photo ? "photo" : "quick"];
+  chosen.clear();
+  people.forEach((id) => chosen.add(id));
   drawPeoplePicker(photo ? "photo" : "quick");
   document.querySelector(`#view-${photo ? "photo" : "quick"} [data-aspect="${shape}"]`)?.click();
   const body = { task: photo ? "t2i" : "t2v", prompt, style: "", aspect: shape, resolution: photo ? "1080p" : "720p", quality, characters: people, ...(photo ? {} : { duration_sec: Number(b.seconds) || 5 }) };
+  if (photo && !isPro()) return callSimple("photo", "run", body);
   if (photo) return createFrom(button, () => body, "photo", "photo-rendering", "photo-empty", (take) => take?.media_url && showPhotoOnStage(take, prompt));
   return createFrom(button, () => body, "quick", "stage-rendering", "stage-empty", (take) => take?.media_url && showVideoOnStage(take));
 }
@@ -5376,37 +5871,6 @@ function initPromptOptimizer() {
       showToast("Applied compiled prompt", "ok");
     };
   }
-
-  const photoBtn = document.getElementById("photo-compile-prompt-btn");
-  if (photoBtn) {
-    photoBtn.onclick = async () => {
-      if (selectedEditPhoto) return showToast("An edit works best in your own words: say what to change and what to keep.", "ok");
-      const inp = document.getElementById("photo-prompt-input");
-      const story = inp.value.trim();
-      if (!story) {
-        showToast("Write a photo prompt first", "error");
-        return;
-      }
-      photoBtn.disabled = true;
-      try {
-        const res = await api("/api/prompts/compile", {
-          method: "POST",
-          body: JSON.stringify({
-            story,
-            model: document.getElementById("photo-model").value || "flux-1-dev",
-            task: "t2i",
-          }),
-        });
-        inp.value = res.compiled_prompt;
-        document.getElementById("photo-char-count").textContent = `${inp.value.length} chars`;
-        showToast(`Optimized for ${res.family}`, "ok");
-      } catch (err) {
-        showToast(err.message, "error");
-      } finally {
-        photoBtn.disabled = false;
-      }
-    };
-  }
 }
 
 // --- Standalone AI Creator / Instagram Realistic Studio ---
@@ -5457,7 +5921,7 @@ function renderCalendarInspector(prof, item) {
   const insp = document.getElementById("cal-inspector");
   if (!insp) return;
   if (!item) {
-    insp.innerHTML = `<div class="muted tiny">Click Write First 30 Days to populate your visual weekly planner.</div>`;
+    insp.innerHTML = `<div class="muted tiny">Your days show up here once a month is planned.</div>`;
     return;
   }
   const wk = Math.min(4, Math.ceil(Number(item.day_num) / 7));
@@ -5485,32 +5949,20 @@ function renderCalendarInspector(prof, item) {
   hookEl.textContent = item.hook || "";
   insp.appendChild(hookEl);
 
-  const capEl = document.createElement("div");
-  capEl.className = "muted tiny";
-  capEl.style.lineHeight = "1.48";
-  capEl.textContent = item.caption || "";
-  insp.appendChild(capEl);
-
+  const field = (label, value, rows) => {
+    const box = rows ? el("textarea", { rows, value: value || "" }) : el("input", { type: "text", value: value || "" });
+    insp.appendChild(el("label", { className: "day-field" }, label, box));
+    return box;
+  };
+  const day = { scene: field("What happens", item.scene, 3), location: field("Where", item.location), wardrobe: field("Clothes", item.wardrobe), caption: field("Words under the post", item.caption, 3) };
+  const saveDay = async () => {
+    const words = Object.fromEntries(Object.entries(day).map(([k, box]) => [k, box.value.trim()]));
+    if (Object.keys(words).some((k) => words[k] !== (item[k] || "").trim())) Object.assign(item, await api(`/api/creator/items/${item.id}`, { method: "POST", body: JSON.stringify(words) }));
+  };
+  for (const box of Object.values(day)) box.onchange = () => saveDay().then(() => showToast(`Day ${item.day_num} saved`, "ok"), (err) => showToast(err.message, "error"));
   const chips = document.createElement("div");
   chips.className = "creator-chips";
-  if (item.published_at) {
-    const pub = document.createElement("span");
-    pub.className = "badge-status status-done";
-    pub.textContent = "Published ✓";
-    chips.appendChild(pub);
-  }
-  if (item.wardrobe) {
-    const c = document.createElement("span");
-    c.className = "creator-chip";
-    c.textContent = item.wardrobe;
-    chips.appendChild(c);
-  }
-  if (item.location) {
-    const c = document.createElement("span");
-    c.className = "creator-chip";
-    c.textContent = item.location;
-    chips.appendChild(c);
-  }
+  if (item.published_at) chips.append(el("span", { className: "badge-status status-done", textContent: "Posted" }));
   insp.appendChild(chips);
 
   const btns = document.createElement("div");
@@ -5519,8 +5971,9 @@ function renderCalendarInspector(prof, item) {
   const qBtn = document.createElement("button");
   qBtn.type = "button";
   qBtn.className = "btn-primary btn-sm";
-  qBtn.textContent = item.media_url ? "Re-render" : "Queue Shot";
+  qBtn.textContent = item.media_url ? "Make it again" : "Make this photo";
   qBtn.onclick = async () => {
+    await saveDay();
     await api(`/api/creator/items/${item.id}/queue`, { method: "POST", body: JSON.stringify({ quality: "good", model_name: creatorModel }) });
     showToast(`Queued Day ${item.day_num}`, "info");
     pollCreatorProfile(prof.id);
@@ -5547,6 +6000,7 @@ function renderCalendarInspector(prof, item) {
   btns.appendChild(qBtn);
   btns.appendChild(cpBtn);
   btns.appendChild(stBtn);
+  if (item.media_url) btns.appendChild(binButton(item.media_url, () => loadCreatorProfile(prof.id)));
   insp.appendChild(btns);
 }
 
@@ -5679,6 +6133,7 @@ function renderCreatorGalleryAndCalendar(prof) {
             showToast("Loaded into Video Studio (i2v)", "info");
           };
           actions.appendChild(reelBtn);
+          actions.appendChild(binButton(it.media_url, () => loadCreatorProfile(prof.id)));
         }
         card.querySelector(".ds-body").appendChild(actions);
         frag.appendChild(card);
@@ -5698,7 +6153,7 @@ function renderCreatorGalleryAndCalendar(prof) {
   if (calGrid) {
     calGrid.innerHTML = "";
     if (!calItems.length) {
-      calGrid.innerHTML = `<div class="muted tiny">Click Write First 30 Days to generate a story-driven monthly plan.</div>`;
+      calGrid.innerHTML = `<div class="muted tiny">No days yet. Press Plan 30 days, or write your own idea for the month.</div>`;
       renderCalendarInspector(prof, null);
     } else {
       let activeItem = calItems.find((x) => x.id === selectedCalendarDayId) || calItems[0];
@@ -5715,7 +6170,7 @@ function renderCreatorGalleryAndCalendar(prof) {
           `</div>` +
           `<div class="cal-tile-body">` +
           `<div class="cal-tile-hook">${esc(it.hook)}</div>` +
-          (it.published_at ? `<span class="badge-status status-done" style="width:fit-content;font-size:11px">Published ✓</span>` : "") +
+          (it.published_at ? `<span class="badge-status status-done" style="width:fit-content;font-size:13px">Published ✓</span>` : "") +
           `</div>`;
         card.onclick = () => {
           selectedCalendarDayId = it.id;
@@ -5784,7 +6239,12 @@ function pollCreatorProfile(profileId) {
 
 async function initCreatorStudio() {
   document.querySelectorAll("#creator-subtab-pills .seg").forEach((b) => {
-    b.onclick = () => setCreatorSubtab(b.dataset.ctab);
+    b.onclick = () => {
+      const who = document.getElementById("creator-persona").value;
+      // Someone else was picked and not saved yet: save first, or the photos would be of the person before.
+      if (b.dataset.ctab !== "identity" && who && who !== lastCreatorProfile?.persona_id) document.getElementById("creator-save-btn").onclick().then(() => setCreatorSubtab(b.dataset.ctab)).catch((err) => showToast(err.message, "error"));
+      else setCreatorSubtab(b.dataset.ctab);
+    };
   });
   document.querySelectorAll("#creator-qc-filter .seg").forEach((b) => {
     b.onclick = () => {
@@ -5872,6 +6332,10 @@ async function initCreatorStudio() {
     const who = characters.find((c) => c.id === faceSel.value);
     if (who) document.getElementById("creator-name").value = who.name;
     document.getElementById("creator-looks").classList.toggle("hidden", Boolean(who)); // the character already has a look
+    api("/api/creator/profiles").then(({ profiles }) => {
+      const saved = who && profiles.find((p) => p.persona_id === who.id);
+      if (saved && faceSel.value === who.id) return loadCreatorProfile((sel.value = saved.id));
+    }).catch(console.error);
     renderCreatorDossier(null);
   };
 
@@ -6021,8 +6485,8 @@ async function refreshAutopilot() {
   try {
     const data = await api("/api/autopilot");
     const rules = data.rules || [];
-    const runs = data.runs || [];
-    const match = rules.find((r) => r.profile_id === activeCreatorId) || rules[0] || null;
+    const runs = (data.runs || []).filter((r) => r.profile_id === activeCreatorId);
+    const match = rules.find((r) => r.profile_id === activeCreatorId) || null;
     if (match) {
       activeAutopilotRuleId = match.id;
       tSel.value = match.target_type || "n8n_webhook";
@@ -6039,6 +6503,8 @@ async function refreshAutopilot() {
       pill.className = mins > 0 && match.enabled ? "badge-status status-done" : "badge-status";
     } else {
       activeAutopilotRuleId = null;
+      tInp.value = ""; // not the last person's address
+      if (sSel) sSel.value = "0";
       pill.textContent = "Manual";
       pill.className = "badge-status";
     }
@@ -6151,4 +6617,41 @@ function initAutopilot() {
   }
 
   refreshAutopilot();
+}
+
+// Which model writes the words and the plans. The same row stands on both Models pages.
+function writerRow() {
+  const sel = el("select", {}), note = el("p", { className: "step-hint", role: "status" });
+  const box = el("div", { className: "writer-row" }, el("label", {}, el("span", { textContent: "Writer: improves your words and plans stories" }), sel), note);
+  const good = { "huihui_ai/gemma-4-abliterated:e4b": "tested, best plans", "huihui_ai/gemma-4-abliterated:E4b-qat": "tested, smaller and faster", "hermes3:8b": "tested, starts faster", "llama3.2:3b": "small and quick" };
+  box.draw = async () => {
+    const w = await api("/api/director/writer").catch(() => ({ models: [] }));
+    sel.replaceChildren(...w.models.map((m) => new Option(good[m] ? `${m}: ${good[m]}` : m, m)));
+    sel.disabled = !w.models.length;
+    if (w.model) sel.value = w.model;
+    note.textContent = w.models.length ? "Runs on your processor, so the graphics card stays free." : "Ollama is not running, so there is no writer. Start Ollama and open this page again.";
+  };
+  sel.onchange = async () => {
+    try {
+      await api("/api/director/writer", { method: "POST", body: JSON.stringify({ model: sel.value }) });
+      showToast(`${sel.value} writes from now on`, "success");
+    } catch (err) {
+      showToast(err.message, "error");
+      box.draw();
+    }
+  };
+  return box;
+}
+const proWriter = writerRow();
+document.querySelector("#view-drop .page-head").after(proWriter);
+
+// Every description box of the page gets the same button.
+{
+  const old = $id("photo-compile-prompt-btn");
+  old.replaceWith(improveButton($id("photo-prompt-input"), photoWordsKind, () => [...chosenPeople.photo]));
+  $id("video-compile-prompt-btn").closest(".row-gap").prepend(improveButton($id("quick-prompt-input"), "clip", () => [...chosenPeople.quick]));
+  $id("long-story").after(improveButton($id("long-story"), "story", () => [...chosenPeople.long]));
+  $id("creator-ideas").after(improveButton($id("creator-ideas"), "lines"));
+  $id("character-look").after(improveButton($id("character-look"), "person"));
+  $id("asset-subject").after(improveButton($id("asset-subject"), () => ({ location: "place", scene: "photo" })[assetKind] || "outfit"));
 }

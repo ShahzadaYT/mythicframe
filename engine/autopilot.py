@@ -210,6 +210,7 @@ class AutopilotScheduler:
         self.run_rule_fn = run_rule_fn
         self.poll_sec = poll_sec
         self._stop = threading.Event()
+        self._retry_at: dict[str, float] = {}  # a rule that failed waits, instead of trying again at every look
         self._thread = threading.Thread(target=self._loop, daemon=True, name="mf-autopilot")
         self._thread.start()
 
@@ -232,10 +233,10 @@ class AutopilotScheduler:
                     if mins <= 0:
                         continue
                     last = _parse_iso(rule.get("last_run_at"))
-                    if (now - last) >= mins * 60:
+                    if (now - last) >= mins * 60 and now >= self._retry_at.get(rule["id"], 0.0):
                         try:
                             self.run_rule_fn(rule["id"])
                         except Exception:
-                            pass
+                            self._retry_at[rule["id"]] = time.time() + 1800
             except Exception:
                 pass

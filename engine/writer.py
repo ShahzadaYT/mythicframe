@@ -5,14 +5,16 @@ Nothing here starts a render: the user sees and changes the plan first."""
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import re
 import urllib.error
 import urllib.request
 from typing import Any, Callable
 
 OLLAMA = "http://127.0.0.1:11434"
-MODELS = ("hermes3:8b", "llama3.2:3b")  # tested, best first
+MODELS = ("huihui_ai/gemma-4-abliterated:e4b", "huihui_ai/gemma-4-abliterated:E4b-qat", "hermes3:8b", "llama3.2:3b")  # tested, best first
 KINDS = ("photo", "clip", "drama", "film")
 USUAL_SECONDS = {"photo": 0, "clip": 5, "drama": 30, "film": 60}
 LONGEST = 300
@@ -26,20 +28,25 @@ class Stopped(Exception):
     pass
 
 
-def writer_model() -> str | None:
-    """The best tested model Ollama has, or None when Ollama is not running."""
+def installed() -> list[str]:
+    """The models Ollama has; none when it is not running."""
     try:
         with urllib.request.urlopen(f"{OLLAMA}/api/tags", timeout=2) as r:
-            have = {m["name"] for m in json.load(r)["models"]}
+            return sorted(m["name"] for m in json.load(r)["models"] if "embed" not in m["name"])
     except (OSError, ValueError, KeyError):
-        return None
-    return next((m for m in MODELS if m in have), None)
+        return []
 
 
-def _ask(model: str, system: str, user: str, shape: dict, most: int) -> dict:
+def writer_model(chosen: str | None = None) -> str | None:
+    """The model the user chose, else the best tested one Ollama has, or None when Ollama is not running."""
+    have = installed()
+    return next((m for m in (chosen, *MODELS) if m in have), None)
+
+
+def _ask(model: str, system: str, user: str, shape: dict, most: int, seed: int = 3) -> dict:
     body = {
-        "model": model, "stream": False, "format": shape, "keep_alive": "2m",
-        "options": {"num_gpu": 0, "num_thread": 8, "temperature": 0.4, "seed": 3, "num_ctx": 4096, "num_predict": most},
+        "model": model, "stream": False, "think": False, "format": shape, "keep_alive": "2m",
+        "options": {"num_gpu": 0, "num_thread": 8, "temperature": 0.4, "seed": seed, "num_ctx": 4096, "num_predict": most},
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
     }
     req = urllib.request.Request(f"{OLLAMA}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -102,6 +109,23 @@ def read_kind(text: str, seconds: float | None) -> str | None:
     return hits[0] if len(hits) == 1 or (len(hits) == 2 and hits[1] == "clip") else None
 
 
+def _aloud(text: str) -> str:
+    """'says that she will find him' is a spoken line too: says "I will find him". Only when it is clear who "she" is: one named person."""
+    if len(set(re.findall(r"\b[A-Z][a-z]+(?=(?: and)? [a-z]+s\b)", text)) - _NOT_NAMES) > 1:
+        return text
+    me = {"she": "I", "he": "I", "her": "my", "his": "my", "is": "am", "has": "have", "wants": "want", "needs": "need", "knows": "know"}
+
+    def line(m: re.Match) -> str:
+        first, verb, rest = m[2], m[3], m[4].strip()
+        if re.search(r"\b(he|his)\b" if first.lower() == "she" else r"\b(she|her)\b", text[: m.start()], re.I):
+            return m[0]
+        own = {"she": "her", "he": "his"}[first.lower()]
+        rest = re.sub(rf"\b{own}\b(?=\s+[a-z])", "my", rest)
+        return f'{m[1]} "I {me.get(verb, verb)}{" " + rest if rest else ""}."'
+
+    return re.sub(r'\b(says|said|whispers|shouts)(?:\s+that)?\s+(she|he)\s+(\w+)([^.!?"“\n]*)[.!?]?', line, text, flags=re.I)
+
+
 def _mask(text: str) -> tuple[str, list[str]]:
     """Spoken lines out, [1] in: a small model changes or drops them, so it never sees them."""
     said = re.findall(r'"[^"]+"|“[^”]+”', text)
@@ -136,23 +160,137 @@ Examples:
 
 def improve(idea: str, names: list[str], model: str) -> dict[str, str]:
     """{"kind", "better", "note"}. better is empty when the model lost a name or a spoken line: then the user's words stay."""
-    masked, said = _mask(idea)
+    masked, said = _mask(_aloud(idea))
     got = _ask(model, _IMPROVE, masked, _obj(kind={"type": "string", "enum": list(KINDS)}, better=_TEXT), 200)
     better = str(got["better"]).strip()
     kept = all(better.count(f"[{i}]") == 1 for i in range(1, len(said) + 1)) and all(_has(n, better) for n in names if _has(n, idea))
     return {"kind": got["kind"], "better": _unmask(better, said) if kept else "", "note": "" if kept else "The writer lost a name or a spoken line, so your own words are used."}
 
 
+_RICHER = {
+    "photo": '''You write the description of one photo for a painter who sees only your words. Rewrite the request as three or four plain sentences, 45 to 80 words.
+Keep everything the request says: who, what they do, things, clothes, place, mood. Then fill in what is missing, and make it fit together:
+- the exact pose, and what the hands do with the thing
+- the place, with two or three real things in it
+- the clothes with their colours
+- where the light comes from and how it falls
+- how close the camera is and from which side
+It is a still photo: no camera moves, nothing that happens later. Everyone is dressed. No new people.
+Example: "eating an apple" with Sam -> "Sam sits on the back step of a small brick house and bites into a red apple, holding it in the right hand while the left rests on the knee. He wears a faded blue denim shirt and grey trousers. Behind him are a green wooden door and a pot of herbs. Low evening sun comes from the left and warms one side of the step. Seen from the waist up, straight on, a few steps away."''',
+    "clip": '''You write the description of one short video clip of a few seconds for a film crew that sees only your words. Rewrite the request as three or four plain sentences, 40 to 75 words.
+Keep everything the request says, in the same order. Then fill in what is missing: where it is with two real things in it, the clothes with their colours, how the person moves step by step, where the light comes from, and one calm camera: still, or one slow move.
+Only what fits in a few seconds: one or two movements. Keep every mark like [1] exactly where it is said: it stands for spoken words. Everyone is dressed. No new people, no new events.
+Example: "Sam opens a letter and says [1]" -> "Sam stands at a wooden kitchen table in a grey jumper, morning light coming through the window on the left. He tears open a white envelope, unfolds the letter and reads it with a frown. He looks up and says [1] The camera stays still, showing him from the waist up."''',
+    "story": '''You make a story idea clearer for a film maker. You get the events as a numbered list. Write each one again as one or two plain sentences in the present tense, and give back a list of the same length in the same order.
+In every event the same people do the same thing as before: if she shows it to him, she still shows it to him. Keep every name and every mark like [1]: it stands for spoken words.
+Add only what one can see: where it is, one or two real things, weather or time of day, what the hands do. No thoughts, no past, no reasons, no new people, no new events. Things and clothes stay the same from event to event.
+Example: 1. Sam finds a key. 2. He gives it to Ana. -> ["Sam kneels in a dusty attic in the evening light and picks up a small brass key from between the floor boards.", "In the hallway below he holds out the brass key and lays it in Ana's open hand."]''',
+    "person": '''You describe how one person looks, for a painter. Answer with one line of short parts with commas between them, 20 to 40 words: hair colour and cut, eyes, shape of the face, skin, build, and one small thing to remember them by.
+Keep everything the request says. No clothes, no name, no place, no story. An adult, unless the request gives another age.
+Example: "friendly baker" -> "short curly brown hair, warm hazel eyes, round face with laugh lines, light skin with freckles, sturdy build, small gap between the front teeth"''',
+    "outfit": '''You describe one new person from head to toe, for a painter. Answer with one line of short parts with commas between them, 25 to 45 words: what they are, hair, face, build, then the clothes with their colours, shoes, and one thing they carry or wear.
+Keep everything the request says. No name, no place, no story. An adult, unless the request gives another age.''',
+    "clothes": '''You describe one set of clothes, for a painter. Answer with one line of short parts with commas between them, 12 to 30 words: each piece with its colour and cloth, the shoes, one small extra. It covers the body.
+Keep everything the request says. No person, no place.''',
+    "place": '''You describe one place with nobody in it, for a painter. Answer with two or three plain sentences, 35 to 60 words: what kind of place, how big, walls and floor with colours, four or five real things and where they stand, where the light comes from.
+Keep everything the request says. No people, no story.''',
+}
+_PLAIN = "\nLeave out empty words like stunning, cinematic, realistic, high quality, detailed skin, no logos. Never describe the face, hair, body or age of a person who has a name."
+
+
+def improve_words(kind: str, idea: str, people: list[str], model: str, seed: int = 3) -> str:
+    """The "Improve my words" button of every page. "" when the writer lost a name or a spoken line: then the user's words stay. Another seed gives another version."""
+    if kind == "lines":  # one photo per line
+        return "\n".join(improve_words("photo", line, people, model, seed) or line for line in map(str.strip, idea.splitlines()[:12]) if line)
+    speaks = kind in ("clip", "story")
+    asked, said = _mask(_aloud(idea)) if speaks else (idea, re.findall(r'"([^"]+)"', idea))  # in a picture, words in quotes are written on something
+    who = ""
+    if kind in ("photo", "clip", "story"):
+        who = f"\nIn it: {', '.join(people)}. Call them by name." if people else "\nNobody was picked. If someone does something in the request, say a man or a woman. If nobody is in the request, leave people out."
+    if kind == "story":
+        events = [e for e in re.split(r"(?<=[.!?])\s+|(?<=\])\s+(?=[A-Z])|\n+", asked) if e.strip()][:20]
+        told = _ask(model, _RICHER[kind] + _PLAIN, "\n".join(f"{i}. {e}" for i, e in enumerate(events, 1)) + who,
+                    _obj(events={"type": "array", "items": _TEXT, "minItems": len(events), "maxItems": len(events)}), 150 + 90 * len(events), seed)["events"]
+        def whole(e: str, t: str) -> bool:
+            names = [n for n in re.findall(r"\b[A-Z][a-z]+\b", e) if n not in _NOT_NAMES and not e.startswith(n)]
+            return sorted(re.findall(r"\[\d+\]", e)) == sorted(re.findall(r"\[\d+\]", t)) and all(_has(n, t) for n in names)
+        told = [str(t).strip() for t in told] + [""] * len(events)
+        better = " ".join(t if t and whole(e, t) else e for e, t in zip(events, told))  # an event that lost something stays as the user wrote it
+    else:
+        if kind == "clip" and len(asked.split()) <= 25:  # asked for one text, Gemma gives a short request back as it is; part by part it cannot
+            parts = _ask(model, _RICHER[kind] + _PLAIN, f"Request: {asked}{who}\nGive one full plain sentence for each part. The action has everything the request says{', and every mark like [1] stands in it' if said else ''}.",
+                         _obj(place_and_things=_TEXT, clothes_with_colours=_TEXT, action=_TEXT, light_and_camera=_TEXT), 260, seed)
+            better = " ".join(x if x.endswith(("]", "!", "?", ".")) else x + "." for x in (str(v).strip() for v in parts.values()) if x)
+        else:
+            better = str(_ask(model, _RICHER[kind] + _PLAIN, f"Request: {asked}{who}", _obj(better=_TEXT), 260, seed)["better"]).strip()
+    if kind == "photo":  # the small model still likes to move the camera
+        better = " ".join(x for x in re.split(r"(?<=[.!?])\s+", better) if not re.search(r"\bcamera\b.*\b(moves?|moving|pans?|panning|zooms?|zooming|tracks?|follows?)\b", x, re.I))
+    kept = all(better.count(f"[{i}]") == 1 for i in range(1, len(said) + 1)) if speaks else all(_has(t, better) for t in said)
+    if not better or not kept or not all(_has(n, better) for n in people):
+        return ""
+    return _unmask(better, said) if speaks else better
+
+
+_PHOTOS = '''You plan a set of photos of one person for social media. Each photo is made separately, by a painter who sees only its own description.
+Each photo is one or two plain sentences that start with what the person does ("Sitting on a stone wall ..."). Always say the place, the clothes with their colours, the light, and how it is taken: selfie, mirror selfie, close-up, full length, from far away, from the side, from behind.
+Do what the request says: its places, clothes, things and mood go in. When it lists moments, each one gets a photo.
+Every photo has another pose, distance and moment. In the same moment the clothes stay the same.
+Never describe the face, hair, body or age. No names, no hashtags, no text in the picture. Everyone is dressed.'''
+
+
+def plan_photos(brief: str, count: int, model: str) -> list[str]:
+    """One idea as a list of different photos, each complete in its own words."""
+    out: list[str] = []
+    while len(out) < count:
+        n = min(SHOTS_AT_ONCE, count - len(out))
+        done = "Already planned, do not repeat:\n" + "\n".join(f"- {p}" for p in out) + "\n" if out else ""
+        got = _ask(model, _PHOTOS, f"Request: {brief}\n{done}Write exactly {n} photo{'s' if n > 1 else ''}.",
+                   _obj(photos={"type": "array", "minItems": n, "maxItems": n, "items": _TEXT}), 100 * n + 60)
+        out += [" ".join(str(p).split()) for p in got["photos"][:n]] or ["" for _ in range(n)]
+    return [p for p in out if p]
+
+
+_POSTS = '''You plan photos of one person for social media. Each photo is made separately by a painter who sees only its own details.
+what: what the person does, one plain sentence that starts with a verb ending in -ing. Things they hold or stand near go in.
+place: where, in a few words.
+outfit: the clothes with their colours.
+light: the light and the time of day, in a few words.
+face: the expression and where they look, in a few words.
+how: one of: selfie, mirror selfie, close-up, waist up, full length, from far away, from the side, from behind.
+caption: a short friendly text to post with it, at most 15 words, in the person's own voice. No hashtags.
+Do what the request says: its places, clothes, things and mood go in. When it lists moments, each one gets a photo. In the same moment the clothes stay the same.
+Every photo has another pose, distance and moment. Never describe the hair, body or age. No names. Everyone is dressed.'''
+
+POST_PARTS = ("what", "place", "outfit", "light", "face", "how", "caption")
+
+
+def plan_posts(brief: str, count: int, model: str, done: list[str] | None = None) -> list[dict[str, str]]:
+    """One idea as photos whose details can each be changed. done: what was planned before, so it is not repeated."""
+    out: list[dict[str, str]] = []
+    while len(out) < count:
+        n = min(4, count - len(out))
+        before = [*(done or []), *(p["what"] for p in out)][-12:]
+        said = "Already planned, do not repeat:\n" + "\n".join(f"- {p}" for p in before) + "\n" if before else ""
+        got = _ask(model, _POSTS, f"Request: {brief}\n{said}Write exactly {n} photo{'s' if n > 1 else ''}.",
+                   _obj(photos={"type": "array", "minItems": n, "maxItems": n, "items": _obj(**dict.fromkeys(POST_PARTS, _TEXT))}), 170 * n + 60)
+        new = [{k: " ".join(str(p.get(k, "")).split()) for k in POST_PARTS} for p in got["photos"][:n]]
+        if not new:
+            break
+        out += [p for p in new if p["what"]] or [{**dict.fromkeys(POST_PARTS, ""), "what": brief}]
+    return out
+
+
 _PLAN = '''You plan short films. Answer in plain words.
 title: two to four words.
 people: everyone who appears, with a name (give one if needed) and a look: age, hair, clothes, in one short phrase. As few people as possible.
-scenes: the parts of the story in order. Each has one place and what happens there. The first scene shows who it is about and what they want. The middle has a turn. The last scene ends the story clearly.
+places: every place the story needs, each once, as few as possible. name: two to four words. looks: the walls, the furniture, their colours and the light, in one short phrase. No people in it.
+scenes: the parts of the story in order. Each has one of the places and what happens there. The first scene shows who it is about and what they want. The middle has a turn. The last scene ends the story clearly.
 Keep the user's people and events. Marks like [1] are lines somebody says: keep each one in the scene where it is said.'''
 
 _SHOTS = '''You split one scene of a film into shots. Each shot is a separate short clip of 3 to 6 seconds, made without seeing the other shots.
 title: two to four words.
-what_happens: one sentence with one action a camera can see. Always use the person's name, never he, she or they. At most two people. No thoughts, no feelings that cannot be seen, no camera words.
-place: where it is and the light, in a few words. The same words for every shot in the same place.
+what_happens: one sentence with one action a camera can see. Always use the person's name, never he, she or they. At most two people. No thoughts, no feelings that cannot be seen, no camera words. Say how many people are there by naming each one. When only hands or a thing can be seen, say whose hands they are.
+place: one of the places from the list.
 speaker and line: who speaks and what they say out loud, at most 12 words. Leave both empty when nobody speaks. Most shots in a film have no line.
 Each shot shows something new that follows from the shot before. Never repeat a shot.
 Marks like [1] are lines from the user: put the mark alone in line.'''
@@ -160,18 +298,22 @@ Marks like [1] are lines from the user: put the mark alone in line.'''
 
 def write_story(idea: str, kind: str, seconds: float, names: list[str], model: str, said_so: Callable[[str], None] = lambda _: None) -> dict[str, Any]:
     """{"title", "people": [{name, look}], "shots": [{title, place, what, speaker, line, seconds}], "note"}. said_so gets the step in words and may raise Stopped."""
-    masked, lines = _mask(idea)
+    masked, lines = _mask(_aloud(idea))
     lines = [l.strip('"“”') for l in lines]
     count = max(2, min(70, round(seconds / 4.5)))
-    parts = max(1, round(count / SHOTS_AT_ONCE))
+    told = len([s for s in re.split(r"[.!?\n]+\s*", masked) if len(s.split()) > 2])
+    parts = max(1, round(count / SHOTS_AT_ONCE), min(count // 3, told))  # a short story may still move to another place
     said_so("Planning the story")
     plan = _ask(
         model, _PLAN,
         f"Idea: {masked}\n{'People to use: ' + ', '.join(names) + chr(10) if names else ''}Write exactly {parts} scene{'s' if parts > 1 else ''}.",
         _obj(title=_TEXT, people={"type": "array", "minItems": 1, "maxItems": 4, "items": _obj(name=_TEXT, look=_TEXT)},
+             places={"type": "array", "minItems": 1, "maxItems": min(6, parts + 2), "items": _obj(name=_TEXT, looks=_TEXT)},
              scenes={"type": "array", "minItems": parts, "maxItems": parts, "items": _obj(place=_TEXT, what_happens=_TEXT)}),
-        400 + 70 * parts,
+        600 + 70 * parts,
     )
+    # One text for each place, word for word the same in every shot: the picture of the place is found by it.
+    places = {str(p["name"]).strip(): ": ".join(x for x in (str(p["name"]).strip(), str(p["looks"]).strip().rstrip(".")) if x) for p in plan.get("places") or [] if str(p["name"]).strip()}
     people = [{"name": str(p["name"]).strip(), "look": str(p["look"]).strip()} for p in plan["people"] if str(p["name"]).strip()]
     for n in names:
         if not any(p["name"].lower() == n.lower() for p in people):
@@ -183,26 +325,34 @@ def write_story(idea: str, kind: str, seconds: float, names: list[str], model: s
         story = "\n".join(f"{j + 1}. {s['place']}: {s['what_happens']}{'   <- split THIS scene' if j == i else ''}" for j, s in enumerate(plan["scenes"]))
         got = _ask(
             model, _SHOTS,
-            f"Idea: {masked}\nPeople: {', '.join(p['name'] for p in people)}\nScenes:\n{story}\n"
+            f"Idea: {masked}\nPeople: {', '.join(p['name'] for p in people)}\nPlaces: {'; '.join(places) or 'as in the scenes'}\nScenes:\n{story}\n"
             + (f"The shot before: {shots[-1]['what']}\n" if shots else "")
             + ("This is a drama: people talk in at least half of the shots, one speaker in each shot.\n" if kind == "drama" else "")
             + f"Write exactly {n} shots for scene {i + 1}.",
-            _obj(shots={"type": "array", "minItems": n, "maxItems": n, "items": _obj(title=_TEXT, place=_TEXT, what_happens=_TEXT, speaker=_TEXT, line=_TEXT)}),
+            _obj(shots={"type": "array", "minItems": n, "maxItems": n, "items": _obj(title=_TEXT, place={"type": "string", "enum": list(places)} if places else _TEXT, what_happens=_TEXT, speaker=_TEXT, line=_TEXT)}),
             120 * n + 100,
         )
-        shots += [{"title": s["title"], "place": s["place"], "what": s["what_happens"], "speaker": s["speaker"], "line": s["line"]} for s in got["shots"]]
+        shots += [{"title": s["title"], "place": places.get(s["place"], s["place"]), "what": s["what_happens"], "speaker": s["speaker"], "line": s["line"]} for s in got["shots"]]
     # Somebody the model wrote about but left off its list, or the user named: they need a face too.
-    for name in dict.fromkeys(m[1] for s in shots if (m := re.match(r"([A-Z][a-z]+)(?:'s)?\b", str(s["what"]))) and m[1] not in _NOT_NAMES):
+    everything = " ".join([idea, *(str(s["what"]) for s in shots)])
+    for name in _first_names([str(s["what"]) for s in shots], everything):
         if (_has(name, idea) or sum(_has(name, str(s["what"])) for s in shots) > 1) and not any(_has(name, p["name"]) for p in people):
             people.append({"name": name, "look": ""})
     put = _put_back(shots, masked, [p["name"] for p in people], len(lines))
+    _as_written(shots, masked, [p["name"] for p in people])
     return {
         "title": str(plan["title"]).strip(' "'), "people": people, "shots": tidy(shots, [p["name"] for p in people], seconds, lines),
         "note": "The writer missed a line, so it was put back: " + ", ".join(f'"{lines[i - 1]}"' for i in put) + ". Check that the right person says it." if put else "",
     }
 
 
-_NOT_NAMES = {"A", "An", "The", "In", "On", "At", "As", "Inside", "Outside", "Two", "Both", "His", "Her", "Their", "He", "She", "They", "It", "Then", "Suddenly", "Close", "Someone", "Another"}
+def _first_names(sentences: list[str], everything: str) -> list[str]:
+    """Names that open a sentence. A word that is also written small somewhere ("With", "Returning") is no name."""
+    first = dict.fromkeys(m[1] for s in sentences if (m := re.match(r"([A-Z][a-z]+)(?:'s)?\b", s)))
+    return [n for n in first if n not in _NOT_NAMES and not (n.endswith("ing") and len(n) > 5) and not re.search(rf"\b{n.lower()}\b", everything)]
+
+
+_NOT_NAMES = {"With", "After", "Before", "While", "When", "From", "Now", "Later", "Finally", "Once", "By", "Near", "Next", "There", "This", "Slowly", "Quickly", "A", "An", "The", "In", "On", "At", "As", "Inside", "Outside", "Two", "Both", "His", "Her", "Their", "He", "She", "They", "It", "Then", "Suddenly", "Close", "Someone", "Another"}
 
 
 def _put_back(shots: list[dict], masked: str, names: list[str], count: int) -> list[int]:
@@ -230,6 +380,36 @@ def _put_back(shots: list[dict], masked: str, names: list[str], count: int) -> l
     return put
 
 
+def _as_written(shots: list[dict], masked: str, names: list[str]) -> None:
+    """Every line of the user in the shot that shows its sentence, in the user's order, said by the person the user gave it to.
+
+    The model swapped "Open it." and the answer, and put both behind the shots they belong to."""
+    held = [i for i, s in enumerate(shots) if re.search(r"\[\d+\]", str(s["line"]))]
+    marks = sorted((m for i in held for m in re.findall(r"\[\d+\]", str(shots[i]["line"]))), key=lambda m: int(m[1:-1]))
+    if len(marks) != len(held) or any("[" in str(s["what"]) for s in shots):
+        return  # two lines in one shot, or a line inside the action: left as the model wrote it
+    words = [set(re.findall(r"\w{4,}", str(s["what"]).lower())) for s in shots]
+    who, plan, last = [], [], -1
+    for k, mark in enumerate(marks):
+        before, after = masked.split(mark, 1)
+        clause = re.split(r"(?<=[.!?\]])\s+(?=[A-Z\[])|\n", before + mark)[-1]
+        first = sorted((m.start(), n) for n in names if (m := re.search(rf"(?<!\w){re.escape(n)}(?!\w)", clause, re.I)))
+        told = first[0][1] if first else next((n for n in names if re.match(rf"\W*(?:says?|asks?|whispers?|shouts?|replies)\s+{re.escape(n)}(?!\w)", after, re.I)), "")
+        skip = {n.lower() for n in names} | {"says", "said", "asks", "with"}
+        about = set(re.findall(r"\w{4,}", clause.lower())) - skip
+        room = range(last + 1, len(shots) - (len(marks) - k - 1))
+        best = max(room, key=lambda i: (len(about & words[i]), i == held[k], -i))
+        last = best if about & words[best] else max(held[k], last + 1) if max(held[k], last + 1) in room else best
+        plan.append(last)
+        who.append(told or shots[held[k]]["speaker"])
+    for i in held:
+        shots[i].update(line="", speaker="")
+    for i, mark, name in zip(plan, marks, who, strict=True):
+        shots[i].update(line=mark, speaker=name)
+    for i in set(held) - set(plan):  # "Lena speaks." without a line makes the video model invent words
+        shots[i]["what"] = re.sub(r"\b(?:speaks?|talks?|says|replies|answers)\b[^.]*", "listens", str(shots[i]["what"]))
+
+
 def tidy(shots: list[dict], names: list[str], seconds: float, lines: list[str]) -> list[dict]:
     """Names instead of "she", real speakers only, time to say each line, and about the length asked for."""
     out, last = [], names[0] if names else ""
@@ -239,6 +419,7 @@ def tidy(shots: list[dict], names: list[str], seconds: float, lines: list[str]) 
         if len(line) > 1 and line[0] == line[-1] == "'":
             line = line[1:-1].strip()
         what = re.sub(r"\s*(?<!\w)'[^\n]{6,}?[,.!?]'(?!\w)[^.!?]*[.!?]?", "", what).strip() or f"{s['speaker'] or 'Someone'} speaks"  # speech belongs in line only
+        what = re.sub(r',?\s*(?:and\s+)?(?:says|asks|whispers|shouts|replies)[,:]?\s*"[^"]*"', "", what).strip() or f"{s['speaker'] or 'Someone'} looks up"
         what = _unmask(what, lines)
         speaker = next((n for n in names if n.lower() == str(s["speaker"]).strip().lower()), "")
         if line.lower() in ("none", "empty", "n/a", "-", "silent") or not re.search(r"\w", line):
@@ -256,6 +437,27 @@ def tidy(shots: list[dict], names: list[str], seconds: float, lines: list[str]) 
     fill = (seconds - sum(s["seconds"] for s in out)) / max(1, len(out))
     for s in out:
         s["seconds"] = round(max(3.0, min(8.0, s["seconds"] + max(0.0, fill))) * 2) / 2
+    return out
+
+
+def joined(shots: list[dict], together: float = 12.5) -> list[dict]:
+    """Scenes that follow each other in one place become one clip with cuts. In clips of their own she sat in another chair, or looked older, after every cut.
+
+    together: seconds in one clip. Three scenes of 4 s took 124 s this way and 290 s as three clips; a shorter clip is drawn larger.
+    """
+    out: list[dict] = []
+    for place, scenes in itertools.groupby(shots, key=lambda s: s.get("place") or ""):
+        scenes = [{**s, "seconds": float(s.get("seconds") or 4)} for s in scenes]
+        whole = sum(s["seconds"] for s in scenes)
+        fair = whole / math.ceil(whole / together)  # 16 s become 8 and 8, not 12 and 4
+        last = None
+        for s in scenes:
+            if last and place and last["seconds"] < fair and last["seconds"] + s["seconds"] <= together:
+                last["what"] = f"{last['what']} Cut at {last['seconds']:g} s: {shot_words({**s, 'place': ''})}"
+                last["seconds"] += s["seconds"]
+            else:
+                last = {**s, "what": shot_words(s), "speaker": "", "line": ""}
+                out.append(last)
     return out
 
 
@@ -278,6 +480,6 @@ def shot_words(shot: dict) -> str:
     line = str(shot.get("line") or "").strip().replace('"', "'")
     if line and shot.get("speaker"):
         parts.append(f'{str(shot["speaker"]).strip()} says "{line}"')
-    if str(shot.get("place") or "").strip():
+    if str(shot.get("place") or "").strip() and "Setting: " not in parts[0]:
         parts.append(f"Setting: {str(shot['place']).strip().rstrip('.')}")
     return re.sub(r'([.!?]")\.', r"\1", ". ".join(p for p in parts if p) + ".")
