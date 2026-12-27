@@ -3742,11 +3742,12 @@ def create_http_server(
             if p == "/api/director/writer":
                 self._send_json(200, {"model": writer.writer_model(studio.db.get_setting("writer_model")), "models": writer.installed()})
                 return
-            if p.startswith("/api/director/watch/"):
-                self._send_json(200, studio.seen(p.split("/")[4]))
-                return
-            if p.startswith("/api/director/brief/"):
-                self._send_json(200, studio.brief(p.split("/")[4]))
+            if p.startswith(("/api/director/watch/", "/api/director/brief/")):
+                kind, one = p.split("/")[3:5]
+                try:
+                    self._send_json(200, studio.seen(one) if kind == "watch" else studio.brief(one))
+                except KeyError as err:  # a newer one, or the app was restarted
+                    self._send_json(404, {"error": err.args[0]})
                 return
             if p == "/api/director/blueprints":
                 self._send_json(200, list_director_meta())

@@ -2,14 +2,17 @@
 
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
 from engine import watcher, writer
 from engine.config import EngineConfig
-from engine.server import MythicStudio
+from engine.server import MythicStudio, create_http_server
 
 PEOPLE = [{"name": "Nora", "role": "keeper", "look": "older woman, grey braids, yellow raincoat"}, {"name": "Elias", "role": "nephew", "look": "young man, flat cap, green coat"}]
 CARD = {"people": PEOPLE, "places": "harbour at dusk", "story": "She shows him the lamp.", "mood": "quiet", "camera": "slow", "style": "real life, muted", "seconds": 28.6}
@@ -93,6 +96,18 @@ class Studio(unittest.TestCase):
                 return got
             time.sleep(0.02)
         self.fail("never finished")
+
+    def test_after_a_restart_the_page_is_told(self):
+        httpd = create_http_server(self.studio, host="127.0.0.1", port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        for kind in ("watch", "brief"):
+            with self.assertRaises(urllib.error.HTTPError) as got:
+                urllib.request.urlopen(f"http://127.0.0.1:{httpd.server_address[1]}/api/director/{kind}/gone")
+            self.assertEqual(got.exception.code, 404)
+            self.assertIn(b"replaced", got.exception.read())  # the word the page looks for
+            got.exception.close()
 
     def test_watch_gives_a_card_or_the_reason(self):
         with mock.patch.object(self.studio, "_resolve_clip", return_value=("a.mp4", 9, 16)):
