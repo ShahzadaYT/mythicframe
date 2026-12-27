@@ -7,7 +7,6 @@
 Type an idea. Get a video with sound, with the same faces in every scene.<br>
 **Free and open source. Runs locally on your graphics card. No ComfyUI needed.**
 
-[![Release](https://img.shields.io/github/v/release/ShahzadaYT/mythicframe?style=for-the-badge&color=e8a93a)](https://github.com/ShahzadaYT/mythicframe/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue?style=for-the-badge)](LICENSE)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?style=for-the-badge)
 ![MCP](https://img.shields.io/badge/MCP-ready-6E40C9?style=for-the-badge)
