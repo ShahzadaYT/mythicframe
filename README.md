@@ -14,7 +14,9 @@ Type an idea. Get a video with sound, with the same faces in every scene.<br>
 
 ### [⬇ Download for Windows](https://github.com/ShahzadaYT/mythicframe/releases/latest)
 
-<img src="docs/assets/video.jpg" alt="MythicFrame video page" width="900">
+https://github.com/user-attachments/assets/ec653fac-d48e-4d8b-81af-91eb816ecb40
+
+<sub>Made in MythicFrame from one sentence, on an RTX 4080 SUPER. Turn the sound on.</sub>
 
 </div>
 
@@ -33,6 +35,10 @@ Type an idea. Get a video with sound, with the same faces in every scene.<br>
 | 🎯 **Director** | One idea in, an editable plan of people, lines and shots out |
 
 ## See it
+
+<div align="center">
+<img src="docs/assets/video.jpg" alt="MythicFrame video page" width="900">
+</div>
 
 | Long Video: one idea, whole video | Director: plan first, render when you say |
 | :---: | :---: |
