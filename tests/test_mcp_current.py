@@ -53,6 +53,7 @@ class TestMcpCurrent(unittest.TestCase):
         self.assertEqual([m for m in set(re.findall(r"self\.(\w+)\(", src)) if not hasattr(MythicStudio, m)], [])
         for tool in CORE_TOOLS + TOOLS:
             self.assertIn(f'name == "{tool["name"]}"', src)
+        src += inspect.getsource(MythicStudio.reference)
         for tool in CORE_TOOLS:
             for action in tool["inputSchema"]["properties"].get("action", {}).get("enum", []):
                 self.assertIn(f'action == "{action}"', src)
@@ -140,6 +141,12 @@ class TestMcpCurrent(unittest.TestCase):
         reply = _stdio(self.data, _call("mf_job", {"action": "get", "job_id": job}))[0]
         self.assertEqual(reply["result"]["structuredContent"]["state"], "running")
         self.assertEqual(self.studio.db.get_job(job)["state"], "running")
+
+    def test_wait_answers_when_the_job_is_finished(self) -> None:
+        job = self._queued_job()
+        self.studio.db.update_job(job, state="running")
+        threading.Timer(0.5, lambda: self.studio.db.update_job(job, state="done")).start()
+        self.assertEqual(self.studio.dispatch_tool("mf_job", {"action": "wait", "job_id": job})["state"], "done")
 
     def test_first_process_still_recovers(self) -> None:
         job = self._queued_job()

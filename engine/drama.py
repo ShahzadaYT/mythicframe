@@ -58,6 +58,7 @@ def plan_drama_beats(
     cast: list[dict[str, Any]] | None = None,
     location: str = "",
     style: str = "Cinematic Vertical Drama",
+    max_clips: int | None = None,
 ) -> list[dict[str, Any]]:
     """Split a micro-drama script into 9:16 Shot/Reverse-Shot beats (1 speaker per shot)."""
     raw_lines = [ln.strip() for ln in (script or "").splitlines() if ln.strip()]
@@ -75,6 +76,25 @@ def plan_drama_beats(
             parsed.append((speaker, emotion, dialogue))
         else:
             parsed.append(("", "neutral", ln))
+
+    if max_clips is not None and max_clips > 0 and len(parsed) > max_clips:
+        grouped: list[tuple[str, str, str]] = []
+        n = len(parsed)
+        for k in range(max_clips):
+            start = (k * n) // max_clips
+            end = ((k + 1) * n) // max_clips
+            chunk = parsed[start:end]
+            if not chunk:
+                continue
+            lead_speaker, lead_emotion, _ = chunk[0]
+            if len(chunk) == 1:
+                grouped.append(chunk[0])
+            else:
+                parts = []
+                for sp, _em, dlg in chunk:
+                    parts.append(f"{sp}: {dlg}" if sp and sp != lead_speaker else dlg)
+                grouped.append((lead_speaker, lead_emotion, " ".join(parts)))
+        parsed = grouped
 
     total = len(parsed)
     beats: list[dict[str, Any]] = []

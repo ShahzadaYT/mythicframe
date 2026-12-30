@@ -67,6 +67,17 @@ class TestDeleteResults(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.studio.delete_results(["/media/../../secret.txt"])
 
+    def test_a_films_photos_are_listed_with_their_film(self) -> None:
+        db, photo = self.studio.db, self.studio.config.media_dir / "job_8_scene.png"
+        photo.parent.mkdir(parents=True, exist_ok=True)
+        photo.write_bytes(b"x")
+        film = db.get_or_create_project("The Letter", "")
+        db.add_shot(film["id"], "a", "a dog", options={"scene_photo": {"key": "k", "path": str(photo)}})
+        db.add_shot(film["id"], "b", "no photo yet")
+        (seen,) = self.studio.recent_results()
+        self.assertEqual((seen["kind"], seen["film"]), ("photo", {"name": "The Letter", "project_id": film["id"]}))
+        self.assertTrue(seen["media_url"])
+
     def test_a_file_outside_the_apps_folder_is_never_deleted(self) -> None:
         take, files = self._take("Photo Studio", "mine.png", where=Path(self.studio.config.data_dir).parent / "my pictures")
         self.studio.delete_results([take["id"]])

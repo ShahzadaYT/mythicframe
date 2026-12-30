@@ -11,6 +11,12 @@ $VenvPython = Join-Path $Repo ".venv\Scripts\python.exe"
 $Python = if (Test-Path -LiteralPath $VenvPython) { $VenvPython } else { "python" }
 $Url = "http://127.0.0.1:$Port"
 
+# Undo an update that was cut off, see desktop\run_app.ps1
+$Update = Join-Path $Repo ".mythicframe\update"
+if ((Test-Path -LiteralPath (Join-Path $Update "swap.json")) -and (Test-Path -LiteralPath (Join-Path $Update "apply.py"))) {
+    Start-Process -FilePath $Python -ArgumentList "`"$Update\apply.py`"", "--recover", "`"$Update`"" -WindowStyle Hidden -Wait
+}
+
 Write-Host "Starting MythicFrame at $Url ..." -ForegroundColor Yellow
 $proc = Start-Process -FilePath $Python -ArgumentList "-m", "engine", "serve", "--port", "$Port" -PassThru -WindowStyle Minimized
 

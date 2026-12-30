@@ -20,6 +20,7 @@
 !ui/assets/**/*.png
 *.jpg
 !ui/assets/**/*.jpg
+!ui/beta/assets/**/*.jpg
 *.jpeg
 *.fcpxml
 
@@ -43,3 +44,16 @@ Thumbs.db
 
 # README screenshots
 !docs/assets/*.jpg
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# Optional sd-cli program (stable-diffusion.cpp), 1.4 GB with its CUDA files; each user adds their own
+/tools/
+
+# Left by an update while the app was open
+*.mf-old
+*.mf-new
+
+# Working notes of the maker, not part of the app
+/docs/research/opus-*.md

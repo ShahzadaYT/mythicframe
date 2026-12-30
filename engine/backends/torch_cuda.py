@@ -6,15 +6,16 @@ without embedding any GPL-licensed offloading code.
 
 from __future__ import annotations
 
+import gc
 import importlib.util
 import inspect
 from pathlib import Path
 import time
 from typing import Callable
 
-from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult, GpuBusy
+from engine.backends.base import EngineBackend, GenerationRequest, GenerationResult, GpuBusy, card_is_busy
 from engine.backends.ffmpeg_local import build_contact_sheet
-from engine.pipeline import MIN_STEPS, compute_turbo_hd_plan, distilled_steps, run_blocker
+from engine.pipeline import MIN_STEPS, compute_turbo_hd_plan, distilled_steps, run_blocker, wan_kind
 from engine.timeline import hires_upscale_media
 
 MIN_FREE_MIB = 5000  # below this even streaming spills into shared memory, which slows every program on the card
@@ -28,10 +29,10 @@ def _check_free_vram(needed: int = MIN_FREE_MIB) -> None:
 
     card = _probe_nvidia_smi() or {}
     free = card.get("vram_free_mib")
-    if free is not None and free < needed:
+    if card_is_busy(card, needed):
         if card.get("vram_total_mib", needed) < needed:  # waiting would never help
             raise RuntimeError(f"This graphics card is too small: a render needs {needed / 1024:.0f} GB of free memory.")
-        raise GpuBusy(free, needed)
+        raise GpuBusy(free, needed, bool(card.get("chat_model")))
 
 
 VRAM_PROFILES: dict[str, dict] = {
@@ -212,13 +213,31 @@ def _try_quantize_fp8(pipe) -> bool:
     return False
 
 
+def _add_detail(req, src: Path, dst: Path, size: tuple[int, int], edit=None) -> tuple[Path | None, dict]:
+    """Enlarge a clip with RelayVSR. (the clip or None, what to note with the take): any trouble leaves the clip to the usual enlarging."""
+    try:
+        if not all(Path(f).is_file() for f in req.detail_files):
+            raise RuntimeError("the RelayVSR files are not on this PC")
+        from engine.backends import relay_vsr
+
+        if not relay_vsr.available():
+            raise RuntimeError("the maths library for it is missing")
+        return relay_vsr.upscale(src, dst, *size, req.detail_files, edit), {"enlarged_by": "RelayVSR"}
+    except Exception as exc:  # not enough memory, more than 4x, or already that large
+        return None, {"no_extra_detail": str(exc)[:200]}
+
+
 def video_size_plan(req, arch: str | None, profile: str, vcfg: dict) -> dict:
     """The size to generate at. Quality makes real pixels up to 1280; the faster profiles go smaller and enlarge."""
     full = vcfg.get("quality_video_cap") if profile == "quality" else None
-    return compute_turbo_hd_plan(
+    plan = compute_turbo_hd_plan(
         req.width, req.height, req.task, arch, profile,
         hires_fix=bool(req.hires_fix) and not full, native_cap=full or vcfg.get("native_video_cap"),
     )
+    if req.finish_size:
+        plan["target_width"], plan["target_height"] = req.finish_size
+        plan["upscale_needed"] = (plan["gen_width"], plan["gen_height"]) != tuple(req.finish_size)
+    return plan
 
 
 def _reference_photo(path: str):
@@ -383,6 +402,8 @@ class TorchCudaBackend(EngineBackend):
         if plan["gen_width"] * plan["gen_height"] < GOOD * 0.9:  # drawn large, then made as small as asked
             plan["gen_width"], plan["gen_height"] = native_sensenova.size_like((width, height), GOOD)
             plan["upscale_needed"] = False
+        if photos and req.start_image and req.finish_size and (k := min(req.finish_size) / min(width, height)) > 1:  # an edit is drawn at its own size
+            plan |= {"target_width": round(width * k / 2) * 2, "target_height": round(height * k / 2) * 2, "upscale_needed": True}
         gc.collect()
         torch.cuda.empty_cache()
         # Other apps use the same card; what does not fit is streamed from memory.
@@ -513,8 +534,13 @@ class TorchCudaBackend(EngineBackend):
         else:
             sound = rtx_upscale.fitted_sound(wav, duration)
         sound += ["-c:a", "aac", "-b:a", "192k"]
-        saved = None
-        if enlarge and rtx_upscale.available():
+        saved, detail = None, {}
+        if enlarge and req.detail_files:
+            small = rtx_upscale.save_clip(out["frames"], media_path, engine.FPS, sound)
+            saved, detail = _add_detail(req, small, output_dir / f"{req.job_id}_hd.mp4", full, paste)
+            if saved:
+                small.unlink(missing_ok=True)
+        if saved is None and enlarge and rtx_upscale.available():
             try:
                 saved = rtx_upscale.save_clip(out["frames"], output_dir / f"{req.job_id}_hd.mp4", engine.FPS, sound, full, paste)
             except Exception:  # more than 4x, or the card is busy: the plain resize below always works
@@ -539,7 +565,7 @@ class TorchCudaBackend(EngineBackend):
                 "model_path": req.reference_model_path or req.model_path, "vae_path": req.vae_path, "audio_vae_path": req.audio_vae_path,
                 "text_encoders": req.text_encoders, "lora_paths": req.lora_paths or [], "resident_blocks": out["resident_blocks"],
                 "faces_redrawn": len(out.get("faces") or []),
-                "scheduler": "FlowMatchEulerDiscreteScheduler" if ltx else "MiniMaxH3Scheduler", "sound": True,
+                "scheduler": "FlowMatchEulerDiscreteScheduler" if ltx else "MiniMaxH3Scheduler", "sound": True, **detail,
             },
         )
 
@@ -622,8 +648,13 @@ class TorchCudaBackend(EngineBackend):
         photos = [p for p in (req.start_image, req.end_image) if p]
         if req.task == "i2v" and (not photos or not all(Path(p).is_file() for p in photos)):
             raise ValueError("Image-to-video needs a start image")
+        big_wan = wan_kind(req.model_path) if arch == "wan" and model_p.is_file() else None
+        if big_wan == "text" and req.task == "i2v":
+            raise ValueError(f"{model_p.name} starts from text only; choose a model that starts from a photo")
+        if big_wan == "photo" and req.task != "i2v":
+            raise ValueError(f"{model_p.name} needs a start photo")
         steps = max(4, int(req.steps))
-        speed_up = distilled_steps(req.lora_paths)
+        speed_up = distilled_steps(req.lora_paths, req.model_path)
         if speed_up is not None:  # these LoRAs are trained for few steps without guidance; more makes it worse
             steps, eff_guidance = min(steps, speed_up), (1.0 if arch == "wan" else eff_guidance)
         else:
@@ -778,7 +809,7 @@ class TorchCudaBackend(EngineBackend):
                         raise
                     oom_rec = True
                     torch.cuda.empty_cache()
-                    if hasattr(pipe, "enable_sequential_cpu_offload"):
+                    if hasattr(pipe, "enable_sequential_cpu_offload") and not big_wan:  # that one is streamed already
                         try:
                             pipe.enable_sequential_cpu_offload()
                         except Exception:
@@ -817,13 +848,14 @@ class TorchCudaBackend(EngineBackend):
                 applied_accel.append("turbo_hd_2stage")
 
             oom_recovered = False
-            if req.task == "i2v" and arch == "wan":
+            if req.task == "i2v" and arch == "wan" and not isinstance(pipe, diffusers.WanImageToVideoPipeline):
                 parts = {k: v for k, v in pipe.components.items() if k != "transformer_2"}
                 pipe = diffusers.WanImageToVideoPipeline(**parts, expand_timesteps=bool(pipe.config.expand_timesteps))
             try:
                 call_params = set(inspect.signature(pipe.__call__).parameters)
             except Exception:
                 call_params = set()
+            faces_redrawn, detail = 0, {}
             with torch.inference_mode():
                 if req.task == "t2i":
                     img_kwargs: dict = {
@@ -849,7 +881,9 @@ class TorchCudaBackend(EngineBackend):
                     sheet_path = None
                     out_dur = 0.0
                 else:
-                    num_frames = max(9, int(round(req.duration_sec * req.fps)))
+                    # The big Wan files know movement at 16 frames a second; at 24 it would play too fast. Films bring every clip to 24.
+                    fps = 16 if arch == "wan" and wan_kind(str(model_p)) else req.fps
+                    num_frames = max(9, int(round(req.duration_sec * fps)))
                     vid_kwargs: dict = {
                         "prompt": req.prompt,
                         "negative_prompt": req.negative_prompt or None,
@@ -872,11 +906,71 @@ class TorchCudaBackend(EngineBackend):
                     if embeds:
                         vid_kwargs.update(embeds, prompt=None, negative_prompt=None)
                     out, oom_recovered = _call_pipe(vid_kwargs)
+                    frames_out = out.frames[0]
+                    if (
+                        arch == "wan"
+                        and req.task == "i2v"
+                        and req.face_finder
+                        and Path(req.face_finder).is_file()
+                        and req.start_image
+                        and Path(req.start_image).is_file()
+                        and accel_profile != "quality"
+                    ):
+                        try:
+                            import numpy as np
+                            from PIL import Image
+                            from engine.backends import face_fix
+
+                            arr = np.stack([np.asarray(f) for f in frames_out])
+                            if arr.dtype != np.float32:
+                                arr = arr.astype(np.float32) / (255.0 if arr.max() > 1.0 else 1.0)
+                            pics = torch.from_numpy(arr).permute(0, 3, 1, 2)
+                            finder = face_fix.load_finder(req.face_finder)
+                            people = face_fix.follow([face_fix.find_faces(finder, f.cuda().float()) for f in pics])
+                            del finder
+                            windows = [p for p in people if float(p[:, 2].median()) < 160][:1]
+                            if windows:
+                                w0 = windows[0]
+                                src_img = Image.open(req.start_image).convert("RGB")
+                                src_t = torch.from_numpy(np.array(src_img)).cuda().permute(2, 0, 1).float() / 255.0
+                                k = min(src_t.shape[2] / gen_w, src_t.shape[1] / gen_h)
+                                place = w0[0] * k + torch.tensor([(src_t.shape[2] - gen_w * k) / 2, (src_t.shape[1] - gen_h * k) / 2, 0.0])
+                                sz = 480
+                                crop = (face_fix.cut(src_t, place, size=sz) * 255).round().byte().permute(1, 2, 0).cpu().numpy()
+                                close_kw = {**vid_kwargs, "width": sz, "height": sz, "image": Image.fromarray(crop)}
+                                close_out, _ = _call_pipe(close_kw)
+                                c_arr = np.stack([np.asarray(f) for f in close_out.frames[0]])
+                                if c_arr.dtype == np.float32 or c_arr.max() <= 1.0:
+                                    c_arr = (c_arr * 255.0).round().clip(0, 255).astype(np.uint8)
+                                c_u8 = torch.from_numpy(c_arr).permute(0, 3, 1, 2)
+                                face_entry = [{"frames": c_u8, "windows": w0, "strength": 1.0}]
+                                blended = [
+                                    (face_fix.paste_all(pics[i].cuda(), i, face_entry, gen_w, gen_h).permute(1, 2, 0).cpu().numpy() * 255.0).round().clip(0, 255).astype(np.uint8)
+                                    for i in range(len(pics))
+                                ]
+                                frames_out = [Image.fromarray(f) for f in blended]
+                                faces_redrawn = 1
+                        except Exception:
+                            pass
                     media_path = output_dir / f"{req.job_id}.mp4"
-                    export_to_video(out.frames[0], str(media_path), fps=req.fps)
+                    export_to_video(frames_out, str(media_path), fps=fps)
                     if hd_plan["upscale_needed"]:
                         up_path = output_dir / f"{req.job_id}_hd.mp4"
-                        hires_upscale_media(media_path, up_path, hd_plan["target_width"], hd_plan["target_height"])
+                        full, done = (hd_plan["target_width"], hd_plan["target_height"]), None
+                        if req.detail_files:  # it needs the card for itself, so the video model leaves first
+                            pipe = out = close_out = frames_out = None
+                            if big_wan:
+                                from engine.backends import weight_stream
+
+                                weight_stream.close_streams()
+                                weight_stream.RAM.release()
+                            if pm is not None and hasattr(pm, "unload_all"):
+                                pm.unload_all()
+                            gc.collect()
+                            torch.cuda.empty_cache()
+                            done, detail = _add_detail(req, media_path, up_path, full)
+                        if done is None:
+                            hires_upscale_media(media_path, up_path, *full)
                         media_path = up_path
                     sheet_path = build_contact_sheet(media_path, output_dir / f"{req.job_id}_sheet.png", req.duration_sec)
                     out_dur = req.duration_sec
@@ -911,12 +1005,27 @@ class TorchCudaBackend(EngineBackend):
                     "guidance_scale": eff_guidance,
                     "cache_hit": cache_hit,
                     "oom_recovered": oom_recovered,
+                    "faces_redrawn": faces_redrawn,
+                    **detail,
                 },
             )
         finally:
             if sage_patched:
                 _restore_attention()
-            if pm is None:
+            # The big Wan 2.2 models hold up to ~20 GB of CPU RAM; release immediately after render so local LLMs (Qwen4) can load.
+            if big_wan or (arch == "wan" and req.model_path.lower().endswith(".gguf")):
+                from engine.backends import weight_stream
+
+                weight_stream.close_streams()
+                weight_stream.RAM.release()
+                if pm is not None and hasattr(pm, "unload_all"):
+                    pm.unload_all()
+                if pipe is not None:
+                    del pipe
+                gc.collect()
+                if not use_directml and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            elif pm is None:
                 if pipe is not None:
                     del pipe
                 if not use_directml and torch.cuda.is_available():

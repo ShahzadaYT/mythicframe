@@ -87,8 +87,8 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
             method="POST",
             payload={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         )
-        self.assertEqual(len(core_list["result"]["tools"]), 8)
-        self.assertEqual(len(CORE_TOOLS), 8)
+        self.assertEqual(len(core_list["result"]["tools"]), 9)
+        self.assertEqual(len(CORE_TOOLS), 9)
 
         _, _, full_list = _http_json(
             f"{self.base}/mcp?profile=full",
@@ -96,7 +96,7 @@ class TestMcpV2SecurityAndSqueeze(unittest.TestCase):
             payload={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
         )
         self.assertEqual(len(full_list["result"]["tools"]), len(TOOLS))
-        self.assertEqual(len(TOOLS), 42)
+        self.assertEqual(len(TOOLS), 43)
 
         # Call core router tools
         _, _, st_res = _http_json(

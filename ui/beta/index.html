@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MythicFrame Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23e5a93c'/%3E%3Cpath d='M8 23V9l8 8 8-8v14' fill='none' stroke='%2312141a' stroke-width='3'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/beta/styles.css?v=19" />
+</head>
+<body>
+  <header class="b-topbar">
+    <div class="b-brand">
+      <svg class="b-logo" viewBox="0 0 32 32" aria-hidden="true">
+        <rect x="2" y="2" width="28" height="28" rx="8" fill="#1a1d26" stroke="#e5a93c" stroke-width="2"/>
+        <path d="M8.5 22.5V9.5L16 18.5L23.5 9.5V22.5" fill="none" stroke="#e5a93c" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <strong>MythicFrame</strong>
+      <span class="tiny muted" id="b-version"></span>
+      <span class="b-gpu-chip" id="b-gpu-badge">Checking GPU…</span>
+    </div>
+
+    <div class="b-top-actions">
+      <div class="b-pill b-job-pill" id="b-job-pill" role="button" tabindex="0" title="Click to open Render Queue">
+        <span class="b-dot" id="b-live-dot"></span>
+        <span id="b-status-text">Ready</span>
+        <span id="b-time-text" class="b-sep-text mono hidden"></span>
+        <span class="b-vram-wrap" id="b-vram-wrap" title="Live GPU memory usage">
+          <span class="b-vram-bar"><span id="b-vram-fill"></span></span>
+          <span id="b-vram-text" class="mono">GPU</span>
+        </span>
+        <button type="button" id="b-stop-btn" class="b-btn-ghost b-btn-xs hidden">Stop</button>
+      </div>
+      <nav class="b-mode" aria-label="Design">
+        <a href="/" aria-current="page">Simple</a>
+        <a href="/pro" title="Every page with model, LoRA, steps, size and the other fine settings">Pro</a>
+      </nav>
+    </div>
+    <div id="b-top-progress" class="b-top-progress hidden" aria-hidden="true">
+      <div id="b-top-progress-fill"></div>
+    </div>
+  </header>
+
+  <div id="b-queue-drawer" class="b-queue-drawer b-card hidden" role="dialog" aria-label="Render Queue"></div>
+
+  <div class="b-shell">
+    <aside class="b-rail" aria-label="Navigation">
+      <div class="b-rail-group">
+        <div class="b-rail-label">Workspace</div>
+        <button type="button" class="b-nav active" data-view="home">
+          <img class="b-nav-thumb" src="/beta/assets/menu/home.jpg" alt="" width="58" height="42" loading="lazy" />
+          <div class="b-nav-text"><span class="b-nav-title">Home</span><span class="b-nav-sub">Albums &amp; command deck</span></div>
+        </button>
+        <button type="button" class="b-nav" data-view="studio">
+          <img class="b-nav-thumb" src="/beta/assets/menu/video.jpg" alt="" width="58" height="42" loading="lazy" />
+          <div class="b-nav-text"><span class="b-nav-title">Studio</span><span class="b-nav-sub">Photo · Video · Polish</span></div>
+        </button>
+        <button type="button" class="b-nav" data-view="films">
+          <img class="b-nav-thumb" src="/beta/assets/menu/long.jpg" alt="" width="58" height="42" loading="lazy" />
+          <div class="b-nav-text"><span class="b-nav-title">Films</span><span class="b-nav-sub">Long Video · Drama · Director</span></div>
+        </button>
+        <button type="button" class="b-nav" data-view="cast">
+          <img class="b-nav-thumb" src="/beta/assets/menu/characters.jpg" alt="" width="58" height="42" loading="lazy" />
+          <div class="b-nav-text"><span class="b-nav-title">Cast &amp; World</span><span class="b-nav-sub">Characters · Places · Social</span></div>
+        </button>
+      </div>
+
+      <div class="b-rail-spacer"></div>
+
+      <div class="b-rail-group">
+        <div class="b-rail-label">System</div>
+        <button type="button" class="b-nav" data-view="models">
+          <img class="b-nav-thumb" src="/beta/assets/menu/models.jpg" alt="" width="58" height="42" loading="lazy" />
+          <div class="b-nav-text"><span class="b-nav-title">Settings</span><span class="b-nav-sub">Models · LoRAs · Cloud</span></div>
+        </button>
+      </div>
+    </aside>
+
+    <main id="beta-main" class="b-main" tabindex="-1"></main>
+  </div>
+
+  <div id="b-toasts" class="b-toasts" aria-live="polite"></div>
+
+  <dialog id="b-lightbox" class="b-dialog" aria-label="Image preview">
+    <div class="b-dialog-inner">
+      <img id="b-lightbox-img" src="" alt="Preview" />
+      <form method="dialog" class="b-dialog-actions">
+        <a id="b-lightbox-dl" href="#" download class="b-btn b-btn-secondary">Download</a>
+        <button class="b-btn b-btn-primary">Close</button>
+      </form>
+    </div>
+  </dialog>
+
+  <dialog id="b-player" class="b-dialog" aria-label="Video preview">
+    <div class="b-dialog-inner">
+      <video id="b-player-video" controls playsinline></video>
+      <form method="dialog" class="b-dialog-actions">
+        <a id="b-player-dl" href="#" download class="b-btn b-btn-secondary">Download</a>
+        <button class="b-btn b-btn-primary">Close</button>
+      </form>
+    </div>
+  </dialog>
+
+  <script src="/beta/core.js?v=39"></script>
+  <script src="/beta/pages-create.js?v=39"></script>
+  <script src="/beta/pages-story.js?v=39"></script>
+  <script src="/beta/pages-library.js?v=39"></script>
+</body>
+</html>

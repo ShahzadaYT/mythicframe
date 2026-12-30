@@ -75,11 +75,11 @@ if ($resolvedMode -eq "nvidia" -or $resolvedMode -eq "amd") {
         Write-Host "Installing Apache-2.0 NVIDIA CUDA stack (PyTorch cu130 + Diffusers + HF Hub)..." -ForegroundColor Cyan
         if ($hasUv) {
             & uv pip install --python $venvPy torch==2.11.0+cu130 torchvision==0.26.0+cu130 --index-url https://download.pytorch.org/whl/cu130
-            & uv pip install --python $venvPy diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]" comfy-kitchen==0.2.44
+            & uv pip install --python $venvPy diffusers==0.43.0 transformers==5.27.1 accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]" comfy-kitchen==0.2.44 peft==0.22.0 gguf==0.19.0
         } else {
             & $venvPy -m pip install --upgrade pip
             & $venvPy -m pip install torch==2.11.0+cu130 torchvision==0.26.0+cu130 --index-url https://download.pytorch.org/whl/cu130
-            & $venvPy -m pip install diffusers transformers accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]" comfy-kitchen==0.2.44
+            & $venvPy -m pip install diffusers==0.43.0 transformers==5.27.1 accelerate safetensors huggingface_hub pillow "imageio[ffmpeg]" comfy-kitchen==0.2.44 peft==0.22.0 gguf==0.19.0
         }
 
         # Optional: NVIDIA RTX Video Super Resolution (about 540 MB, NVIDIA's own licence). Without it, clips are enlarged by FFmpeg.
@@ -125,6 +125,11 @@ if ($CreateShortcut) {
     if (Test-Path -LiteralPath $installShortcut) {
         & $installShortcut
     }
+}
+
+if (-not (Get-Command sd-cli -ErrorAction SilentlyContinue) -and -not (Test-Path -LiteralPath (Join-Path $Repo "tools\sd-cpp\sd-cli.exe"))) {
+    Write-Host "Optional: photo models that are .gguf files need sd-cli (stable-diffusion.cpp, MIT licence, free)." -ForegroundColor Gray
+    Write-Host "  Get it from https://github.com/leejet/stable-diffusion.cpp/releases and unzip it into tools\sd-cpp. Everything else works without it." -ForegroundColor Gray
 }
 
 Write-Host ""

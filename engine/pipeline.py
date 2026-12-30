@@ -11,13 +11,14 @@ import hashlib
 import json
 import re
 import shutil
+import socket
 from functools import lru_cache
 from pathlib import Path
 import threading
 import time
 from typing import Any, Callable
 
-from engine.models import _infer_role_from_folder, classify_component_role
+from engine.models import _infer_role_from_folder, classify_component_role, read_gguf_shapes
 
 MODEL_FAMILIES: dict[str, dict[str, Any]] = {
     "ltx": {
@@ -72,6 +73,7 @@ MODEL_FAMILIES: dict[str, dict[str, Any]] = {
     # One file that reads the prompt and paints pixels itself.
     "sensenova": {"kind": "photo", "vae": None, "text_encoders": [], "optional": ["lora"], "diffusers_class": "SenseNovaU1"},
     "qwen-image": {"kind": "photo", "vae": "vae-qwen", "text_encoders": ["qwen"], "optional": ["lora"], "diffusers_class": "QwenImage21Pipeline"},
+    "moss-image": {"kind": "photo", "vae": "vae-flux2", "text_encoders": ["qwen"], "optional": ["lora"], "diffusers_class": "MOSSImagePipeline"},
 }
 
 FAMILY_COMPAT: dict[str, dict[str, Any]] = {
@@ -114,6 +116,12 @@ FAMILY_COMPAT: dict[str, dict[str, Any]] = {
     "qwen-image": {
         "latent_channels": 64,
         "compatible_vaes": {"vae-qwen"},
+        "compatible_encoders": {"qwen": {"qwen"}},
+        "blocked_encoders": {"music3"},
+    },
+    "moss-image": {
+        "latent_channels": 128,
+        "compatible_vaes": {"vae-flux2", "vae-flux", "vae-generic"},
         "compatible_encoders": {"qwen": {"qwen"}},
         "blocked_encoders": {"music3"},
     },
@@ -172,6 +180,7 @@ INFERENCE_PRESETS: dict[str, dict[str, Any]] = {
     "z-image": {"scheduler": "flow_match_euler", "guidance_scale": 0.0, "flow_shift": 3.0},
     "sensenova": {"scheduler": "flow_match_euler", "guidance_scale": 4.0, "flow_shift": 3.0},
     "qwen-image": {"scheduler": "flow_match_euler", "guidance_scale": 5.0, "flow_shift": None},
+    "moss-image": {"scheduler": "flow_match_euler", "guidance_scale": 3.0, "flow_shift": 5.0},
     "sdxl": {"scheduler": "dpm_multistep", "guidance_scale": 7.0, "flow_shift": None},
 }
 
@@ -257,10 +266,25 @@ def _classify_record(m: dict[str, Any]) -> tuple[str, str | None]:
     return classify_component_role(arch, stem, folder_hint=hint)
 
 
+_MAX_HEADER_BYTES = 64 * 1024 * 1024  # real safetensors headers are < 5 MB; corrupt/non-safetensors files must not allocate GBs
+
+
+def _read_safetensors_header(path: str) -> dict[str, Any]:
+    if Path(path).suffix.lower() != ".safetensors":
+        raise ValueError("not a safetensors file")
+    with open(path, "rb") as f:
+        raw = f.read(8)
+        if len(raw) != 8:
+            raise ValueError("truncated safetensors header")
+        size = int.from_bytes(raw, "little")
+        if size <= 0 or size > _MAX_HEADER_BYTES:
+            raise ValueError(f"invalid safetensors header size: {size}")
+        return json.loads(f.read(size))
+
+
 @lru_cache(maxsize=512)
 def _header(path: str, _mtime: float) -> dict[str, Any]:
-    with open(path, "rb") as f:
-        header = json.loads(f.read(int.from_bytes(f.read(8), "little")))
+    header = read_gguf_shapes(path) if path.lower().endswith(".gguf") else _read_safetensors_header(path)
     header.pop("__metadata__", None)
     return plain_h3_names(header)
 
@@ -282,8 +306,8 @@ def _h3_blocker(path: Path, header: dict[str, Any], vae_path: str | None, encode
         return "only the condensed (pruned) INT8 H3 video files work so far"
     if "ref2va" in name or "ref2v" in name:
         return H3_REFERENCE_BLOCKER
-    if header.get("blocks.0.attn.out_proj.weight", {}).get("dtype") != "I8":
-        return "only the INT8 version works so far"
+    if header.get("blocks.0.attn.out_proj.weight", {}).get("dtype") != "I8" or any(k.endswith("weight_s_rel") for k in header):
+        return "an H3 video model, packed in a way MythicFrame cannot read yet. The INT8 version works"
     if not vae_path or not Path(vae_path).is_file():
         return "no H3 video VAE paired"
     if vae_fits("minimax-h3", str(path), vae_path) is False:
@@ -369,9 +393,39 @@ def _lora_widths(path: str, mtime: float) -> dict[str, int | None]:
     return out
 
 
+_UNC_CACHE: dict[str, tuple[float, bool]] = {}
+_UNC_LOCK = threading.Lock()
+
+
+def _unc_reachable(path: str) -> bool:
+    """Fast TCP:445 check (cached 30s) so offline NAS shares fail in <1ms instead of 20s SMB timeouts."""
+    if not path.startswith("\\\\"):
+        return True
+    host = path.lstrip("\\").split("\\", 1)[0].lower()
+    if not host:
+        return False
+    now = time.time()
+    with _UNC_LOCK:
+        cached = _UNC_CACHE.get(host)
+        if cached and (now - cached[0]) < 30.0:
+            return cached[1]
+    ok = False
+    try:
+        with socket.create_connection((host, 445), timeout=0.6):
+            ok = True
+    except OSError:
+        ok = False
+    with _UNC_LOCK:
+        _UNC_CACHE[host] = (now, ok)
+    return ok
+
+
 def lora_blocker(lora_ref: str, model_path: str) -> str | None:
     """Why this LoRA cannot be used with this model file, or None. Compares layer names and sizes; reads headers only."""
-    lora, model = Path(re.sub(r"@\d*\.?\d+$", "", lora_ref)), Path(model_path)
+    lora_str = re.sub(r"@\d*\.?\d+$", "", lora_ref)
+    if not _unc_reachable(lora_str) or not _unc_reachable(model_path):
+        return "network drive offline"
+    lora, model = Path(lora_str), Path(model_path)
     if not model.is_file():
         return None  # Diffusers folders check their own LoRAs
     if not lora.is_file():
@@ -387,12 +441,73 @@ def lora_blocker(lora_ref: str, model_path: str) -> str | None:
     return None if fits and fits * 2 >= len(wanted) else "made for a different model"
 
 
+def wan_kind(path: str) -> str | None:
+    """What a big Wan 14B file starts from: "text" or "photo". None for the 5B, special versions and unreadable files."""
+    try:
+        header = _header(path, Path(path).stat().st_mtime)
+    except (OSError, ValueError):
+        return None
+    if any("face_adapter" in k or "vace" in k for k in header):
+        return None
+    shapes = [v.get("shape") or [] for k, v in header.items() if k.endswith("patch_embedding.weight")]
+    return {16: "text", 36: "photo"}.get(next((s[1] for s in shapes if s[:1] == [5120]), 0))
+
+
+_WAN_HALF = re.compile(r"(?<![a-z])(high|low)(?![a-z])", re.IGNORECASE)
+
+
+def wan_half(path: str) -> str | None:
+    """Big Wan 2.2 models come as two files: "high" starts the clip and "low" finishes it. None for one that does both."""
+    found = _WAN_HALF.search(Path(path).stem)
+    return found[1].lower() if found else None
+
+
+def wan_pair(path: str) -> tuple[str, str | None]:
+    """(file that starts the clip, file that finishes it or None), given either one. Both lie in the same folder."""
+    p, half = Path(path), wan_half(path)
+    if half is None:
+        return str(p), None
+    other = "low" if half == "high" else "high"
+    twin: Path | None = p.with_name(_WAN_HALF.sub(other, p.name))
+    if not twin.is_file():
+        # Named differently: the one other half of the same kind and size whose own twin is not here.
+        fast, size = distilled_steps(None, path) is None, p.stat().st_size if p.is_file() else 0
+        found = [
+            c for c in sorted(p.parent.glob(f"*{p.suffix}"))
+            if wan_half(str(c)) == other and abs(c.stat().st_size - size) <= size / 100 and (distilled_steps(None, str(c)) is None) == fast
+            and wan_kind(str(c)) == wan_kind(path) is not None and not c.with_name(_WAN_HALF.sub(half, c.name)).is_file()
+        ]
+        twin = found[0] if len(found) == 1 else None
+    if twin is None:
+        return str(p), None
+    return (str(p), str(twin)) if half == "high" else (str(twin), str(p))
+
+
+def _wan_blocker(path: str, header: dict[str, Any]) -> str | None:
+    """Why this Wan file cannot run, or None. Looks at the file itself, not at its VAE and text encoder."""
+    patch = next((v.get("shape") for k, v in header.items() if k.endswith("patch_embedding.weight")), None) or []
+    gguf = path.lower().endswith(".gguf")
+    if patch[:2] == [3072, 48] and not gguf:
+        return None
+    if any("face_adapter" in k for k in header):
+        return "copies the movement of a person from another video, which this app cannot give it yet"
+    if any("img_emb." in k for k in header):
+        return "an older Wan 2.1 that needs an extra picture reader. MythicFrame runs Wan 2.2"
+    if wan_kind(path) is None:
+        return "not a kind of Wan model MythicFrame can run"
+    half = wan_half(path)
+    if half and wan_pair(path)[1] is None:
+        return f"one half of a model. Its {'low' if half == 'high' else 'high'} noise file is not in the same folder"
+    if not gguf and next((v.get("dtype") for k, v in header.items() if k.endswith("blocks.0.ffn.0.weight")), None) != "F8_E4M3":
+        return "a big Wan 14B file in a format MythicFrame cannot read yet. The FP8 and GGUF versions work"
+    return None
+
+
 @lru_cache(maxsize=512)
 def _file_notes(path: str) -> dict[str, Any]:
     """What the maker wrote into a .safetensors file, {} when there is nothing."""
     try:
-        with open(path, "rb") as f:
-            return json.loads(f.read(int.from_bytes(f.read(8), "little"))).get("__metadata__") or {}
+        return _read_safetensors_header(path).get("__metadata__") or {}
     except (OSError, ValueError, AttributeError):
         return {}
 
@@ -407,9 +522,23 @@ def lora_note(lora_path: str, model_path: str) -> str | None:
         return "made for reference mode"
     if "convrot" in model and "non-convrot" in str(notes.get("base_checkpoint_requirement")).lower():
         return "its maker says it glitches on this compact model file"
+    if "wan" in model and distilled_steps([lora_path]):
+        if distilled_steps(None, model_path):
+            return "this model is already a fast one"
+        kinds = {"t2v": "text", "i2v": "photo"}
+        made_for = next((kind for tag, kind in kinds.items() if tag in lora), None)
+        if made_for and wan_kind(model_path) not in (None, made_for):
+            return f"made for videos that start from {'a photo' if made_for == 'photo' else 'text only'}"
     if re.search(r"ltx[-_ ]?2\.3", lora) and "2.3" not in model:
         return "made for LTX 2.3"
     return None
+
+
+def _wan_speed_lora(path: str) -> str:
+    """Name pattern of the 4-step LoRA for a big Wan 2.2 pair ("" when none is needed); the loader adds its low noise twin."""
+    if not _unc_reachable(path) or distilled_steps(None, path) or wan_pair(path)[1] is None:
+        return ""
+    return {"text": r"wan2\.2_t2v_lightx2v_4steps.*high", "photo": r"wan2\.2_i2v_lightx2v_4steps.*high"}.get(wan_kind(path) or "", "")
 
 
 def with_loras(stack: ResolvedStack, lora_paths: list[str]) -> ResolvedStack:
@@ -446,6 +575,9 @@ def plain_blocker(name: str, blocker: str | None) -> tuple[str | None, bool]:
     return blocker, False
 
 
+LORA_GROUPS = ("Speed (fewer steps, less detail)", "Realism and detail", "Camera and motion", "Look and style", "People and characters", "Action", "Other")
+
+
 def lora_purpose(name: str) -> str:
     """Group for the LoRA list, from the file name."""
     low = name.lower()
@@ -460,9 +592,12 @@ def lora_purpose(name: str) -> str:
     return "Other"
 
 
-def distilled_steps(lora_paths: list[str] | None) -> int | None:
-    """Step count a speed-up LoRA was made for ("...turbo_4step..."), or None for ordinary LoRAs."""
-    for ref in lora_paths or []:
+def distilled_steps(lora_paths: list[str] | None, model_path: str | None = None) -> int | None:
+    """Step count a speed-up LoRA or distilled model was made for ("...turbo_4step..."), or None."""
+    refs = list(lora_paths or [])
+    if model_path:
+        refs.append(model_path)
+    for ref in refs:
         path, _, strength = ref.rpartition("@")
         if path and re.fullmatch(r"\d*\.?\d+", strength):
             if float(strength) < 0.9:  # only blended in: the user's own step count applies
@@ -472,20 +607,39 @@ def distilled_steps(lora_paths: list[str] | None) -> int | None:
         found = re.search(r"(?<!\d)([1-9])[ _-]?steps?(?![ _-]?\d)", name)
         if found:
             return int(found[1])
-        if any(tag in name for tag in ("turbo", "lightx2v", "fastwan", "distill")):
+        if any(tag in name for tag in ("turbo", "lightx2v", "fastwan", "distill", "rapid")):
             return 4
     return None
 
 
+SD_CLI_MISSING = "this kind of GGUF file needs the free program sd-cli (stable-diffusion.cpp), which is not on this PC. Put its files in tools/sd-cpp in the MythicFrame folder, or use a .safetensors version of the model"
+
+
 def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[str, str] | None) -> str | None:
     """Why MythicFrame's own engine cannot run this model, or None when it can. Reads file headers only."""
+    if not _unc_reachable(str(path)):
+        return "network drive offline"
     p = Path(path)
     if (p / "model_index.json").is_file():
-        return None
+        return "a folder; this kind of model runs from one file" if arch in ("minimax-h3", "ltx") else None
     if not p.is_file():
         return "file not found"
     if p.suffix.lower() == ".gguf":
-        return None if (shutil.which("sd-cli") or shutil.which("sd")) else "GGUF needs sd-cli"
+        if arch == "wan":
+            try:
+                reason = _wan_blocker(path, _header(path, p.stat().st_mtime))
+            except (OSError, ValueError):
+                reason = None
+            if reason:
+                return reason
+            if not vae_path:
+                return "no VAE paired"
+            if vae_fits(arch, path, vae_path) is False:
+                return f"needs {VAE_SHAPES[_shape_key(arch, path)][3]}, this one is for another model"
+            slot = MODEL_FAMILIES["wan"]["text_encoders"][0]
+            return None if (text_encoders or {}).get(slot) else f"no {slot} text encoder paired"
+        from engine.backends.sd_cpp import find_sd_cli
+        return None if find_sd_cli() else SD_CLI_MISSING
     try:
         header = _header(str(p), p.stat().st_mtime)
     except (OSError, ValueError):
@@ -511,14 +665,16 @@ def run_blocker(arch: str, path: str, vae_path: str | None, text_encoders: dict[
         if not fits or any(v.get("dtype") in ("I8", "I4") for v in reader.values()):
             return "needs the Qwen3-VL 8B text encoder (qwen3vl_8b), FP8 or NVFP4"
         return None
+    if arch == "moss-image":
+        return "a MOSS photo model. MythicFrame runs the GGUF version of it so far"
     if any(v.get("dtype") in ("I8", "I4") for v in header.values()):
         return "INT8/INT4 weights, needs the FP8, BF16 or FP16 version"
     if arch == "sdxl":
         return None if any(k.startswith("first_stage_model.") for k in header) else "needs the all-in-one SDXL checkpoint"
     if arch == "wan":
-        patch = next((v.get("shape") for k, v in header.items() if k.endswith("patch_embedding.weight")), None)
-        if not patch or patch[:2] != [3072, 48]:
-            return "only Wan 2.2 5B (TI2V) single files work so far"
+        reason = _wan_blocker(path, header)
+        if reason:
+            return reason
     elif arch == "z-image":
         if not any(k.endswith("cap_embedder.0.weight") for k in header):
             return "not a Z-Image model file"
@@ -538,6 +694,7 @@ _FILE_HINTS: dict[str, tuple[str, ...]] = {
     "minimax-h3": ("minimax_h3_int8", "minimax_h3_video_vae_int8", "minimax_h3_video_vae", "minimax_h3", "minimax-h3", "qwen3vl_32b"),
     "qwen-image": ("qwen3vl_8b_nvfp4", "qwen3vl_8b_fp8", "qwen3vl_8b", "qwen_image_2.1"),
     "ltx": ("ltx-2.5", "ltx_2.5", "ltx2.5", "ltx25", "gemma4"),
+    "moss-image": ("moss_image_vae", "flux2-vae", "qwen3.5-9b-q4_k_m", "qwen3.5_9b"),
     "wan2.2-5b": ("wan2_2", "wan2.2", "wan22"),
     "wan": ("wan_2.1", "wan2_1", "wan2.1", "wan21"),
 }
@@ -772,12 +929,17 @@ def resolve_model_stacks(
         self_contained = arch == "sensenova" or (bool(diff_path) and Path(diff_path).is_dir() and (Path(diff_path) / "model_index.json").is_file())
 
         ov = ov_map.get(model_id) or {}
+        encoders = text_encoders
+        if arch == "wan":  # its loader reads safetensors encoders only. A pairing saved with a GGUF one never worked, so choose again
+            encoders = [e for e in text_encoders if not str(e["path"]).lower().endswith(".gguf")]
+            if any(str(p).lower().endswith(".gguf") for p in (ov.get("text_encoders") or {}).values()):
+                ov = {}
         raw_vae = None if spec["vae"] is None else ov.get("vae_path") or _pick_vae(spec["vae"], _prefer(vaes, arch, diff_path), arch, diff_path)
         raw_enc_ov = normalize_encoder_overrides(ov.get("text_encoders"), spec["text_encoders"])
 
         enc_map: dict[str, str] = {}
         for slot in spec["text_encoders"]:
-            picked = raw_enc_ov.get(slot) or _pick_encoder(slot, _prefer(text_encoders, arch))
+            picked = raw_enc_ov.get(slot) or _pick_encoder(slot, _prefer(encoders, arch))
             if picked:
                 enc_map[slot] = str(picked)
         for slot, ep in raw_enc_ov.items():
@@ -791,7 +953,7 @@ def resolve_model_stacks(
             vae_path=raw_vae,
             enc_map=enc_map,
             vaes=_prefer(vaes, arch, diff_path),
-            text_encoders=text_encoders,
+            text_encoders=encoders,
             model_path=diff_path,
         )
         if spec["text_encoders"]:  # an encoder saved for a slot this family does not have is never loaded
@@ -816,7 +978,7 @@ def resolve_model_stacks(
         wanted = {
             "sensenova": r"sensenova.*u1\.6.*8step",
             "qwen-image": r"(omni|qwen.*2\.1).*turbo.*8step",
-            "wan": r"5b.*fastwan" if "5b" in Path(diff_path).stem.lower() else "",
+            "wan": r"5b.*fastwan" if "5b" in Path(diff_path).stem.lower() else _wan_speed_lora(diff_path) if arch == "wan" else "",
         }.get(arch)
         if wanted and not ov:
             turbo = next((str(l["path"]) for l in loras if re.search(wanted, Path(str(l["path"])).stem.lower())), None)
@@ -913,7 +1075,7 @@ def validate_override_pairing(
 
 
 # Models made for adult pictures: the user picks them by name; Auto and family names take one only if nothing else can run.
-ADULT_ONLY = re.compile(r"nsfw|uncensored|pinkcherry|qwen-image-2\.1-omni", re.IGNORECASE)
+ADULT_ONLY = re.compile(r"nsfw|uncensored|unlocked|facefuck|(?<![a-z])cum(?![a-z])|pinkcherry|qwen-image-2\.1-omni|unstablerevolution", re.IGNORECASE)
 
 
 def resolve_stack_for_request(
@@ -950,6 +1112,7 @@ _ARCH_STRIDE: dict[str, int] = {
     "z-image": 16,
     "sensenova": 32,
     "qwen-image": 32,
+    "moss-image": 32,
     "sdxl": 8,
 }
 

@@ -8,15 +8,26 @@ from pathlib import Path
 from typing import Callable
 
 
+BESIDE_CHAT_MIB = 12000  # a render shares the card with a chat model only when this much is still free: a big card
+
+
+def card_is_busy(card: dict, needed_mib: int) -> bool:
+    """Whether a render has to wait. No reading: let the render decide."""
+    free = card.get("vram_free_mib")
+    return free is not None and (free < needed_mib or (bool(card.get("chat_model")) and free < BESIDE_CHAT_MIB))
+
+
 class GpuBusy(RuntimeError):
     """Another program fills the graphics card right now. The render has not started and can be tried again."""
 
-    def __init__(self, free_mib: int, needed_mib: int):
+    def __init__(self, free_mib: int, needed_mib: int, chat: bool = False):
         self.needed_mib = needed_mib
-        super().__init__(self.text(free_mib, needed_mib))
+        super().__init__(self.text(free_mib, needed_mib, chat))
 
     @staticmethod
-    def text(free_mib: int, needed_mib: int) -> str:
+    def text(free_mib: int, needed_mib: int, chat: bool = False) -> str:
+        if chat:
+            return "A chat model is on the graphics card. Starts by itself when that model is unloaded."
         return f"{free_mib / 1024:.1f} GB of the graphics card is free, {needed_mib / 1024:.0f} GB needed. Starts by itself when other programs let go."
 
 
@@ -54,6 +65,8 @@ class GenerationRequest:
     accel_profile: str = "balanced"
     inference_preset: dict | None = None
     hires_fix: bool = False
+    finish_size: tuple[int, int] | None = None  # a clip is drawn at the size of its quality and enlarged to this while it is saved
+    detail_files: tuple[str, str] | None = None  # RelayVSR's model and decoder: enlarge the clip with them, for more fine detail
     face_finder: str | None = None  # face_yolov8*.pt: small faces in a finished clip are drawn again in close-up
     title: str = ""
 

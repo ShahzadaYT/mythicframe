@@ -87,6 +87,25 @@ def save_clip(frames, dst: Path, rate: int, sound: list[str], size: tuple[int, i
     return dst
 
 
+def clip_info(src: Path) -> tuple[int, int, str]:
+    """Width, height and frame rate."""
+    w, h, rate = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", str(src)],
+        capture_output=True, text=True, check=True, timeout=30,
+    ).stdout.strip().split(",")[:3]
+    return int(w), int(h), rate
+
+
+def encoder(src: Path, dst: Path, rate: str, given: tuple[int, int], size: tuple[int, int]) -> subprocess.Popen:
+    """FFmpeg waiting for raw frames of the given size; it crops them to size and copies the sound of src."""
+    return subprocess.Popen(
+        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{given[0]}x{given[1]}", "-r", rate, "-i", "-", "-i", str(src),
+         "-map", "0:v", "-map", "1:a?", "-vf", f"crop={size[0]}:{size[1]}", "-c:v", "libx264", "-crf", "16", "-preset", "medium",
+         "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(dst)],
+        stdin=subprocess.PIPE,
+    )
+
+
 def upscale(src: Path, dst: Path, width: int, height: int, edit=None) -> Path:
     """Enlarge a clip (sound and frame rate stay) or a picture to exactly width x height. edit(frame, number) changes each enlarged frame."""
     import numpy as np
@@ -105,21 +124,12 @@ def upscale(src: Path, dst: Path, width: int, height: int, edit=None) -> Path:
         Image.fromarray(out[top : top + height, left : left + width]).save(dst)
         return dst
 
-    info = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,r_frame_rate", "-of", "csv=p=0", str(src)],
-        capture_output=True, text=True, check=True, timeout=30,
-    ).stdout.strip().split(",")
-    w, h, rate = int(info[0]), int(info[1]), info[2]
+    w, h, rate = clip_info(src)
     sw, sh = _cover(w, h, width, height)
     vsr = _engine(sw, sh)
     part = dst.with_name(f"{dst.stem}_part{dst.suffix}")
     decode = subprocess.Popen(["ffmpeg", "-v", "error", "-i", str(src), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
-    encode = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{sw}x{sh}", "-r", rate, "-i", "-", "-i", str(src),
-         "-map", "0:v", "-map", "1:a?", "-vf", f"crop={width}:{height}", "-c:v", "libx264", "-crf", "16", "-preset", "medium",
-         "-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", str(part)],
-        stdin=subprocess.PIPE,
-    )
+    encode = encoder(src, part, rate, (sw, sh), (width, height))
     frames, size = 0, w * h * 3
     try:
         while len(raw := decode.stdout.read(size)) == size:

@@ -1,3 +1,19 @@
+// Browsers give no clipboard to a plain http address, which is how another device at home opens this page.
+if (!navigator.clipboard) {
+  Object.defineProperty(navigator, "clipboard", { value: {
+    writeText: async (text) => {
+      const box = document.createElement("textarea");
+      box.value = text;
+      box.style.cssText = "position:fixed;opacity:0";
+      (document.querySelector("dialog[open]") || document.body).append(box);
+      box.select();
+      const done = document.execCommand("copy");
+      box.remove();
+      if (!done) throw new Error("copy failed");
+    },
+  } });
+}
+
 let activeProjectId = null;
 let currentGateMode = "report";
 let lastCompiledRecipe = null;
@@ -31,7 +47,8 @@ const friendlyModel = (file) => MODEL_NAMES.find(([re]) => re.test(file.toLowerC
 const takeLabel = (backend, provenance) => {
   if (backend === "ffmpeg_local") return "TEST PATTERN (no AI model)";
   const file = String(provenance?.model_path || "").split(/[\\/]/).pop();
-  return file ? friendlyModel(file) : backend || "waiting";
+  const extra = provenance?.enlarged_by === "RelayVSR" ? " · more detail" : provenance?.no_extra_detail ? " · no extra detail this time" : "";
+  return file ? friendlyModel(file) + extra : backend || "waiting";
 };
 
 function showToast(msg, kind = "info") {
@@ -83,6 +100,7 @@ function switchView(viewName, exact = false) {
   }
   if (viewName === "long") drawLong().catch(console.error);
   if (viewName === "home") refreshHome().catch(console.error);
+  if (viewName === "director") directorSent().then(drawMade).catch(console.error);
   if (["quick", "photo", "assets", "creator", "director", "long"].includes(viewName)) refreshCharacters().catch(console.error);
   document.getElementById(viewName === "drama" ? "drama-film" : "film-home").append(document.querySelector(".film-card")); // one timeline, on both pages
   document.querySelectorAll(".view").forEach((v) => {
@@ -164,12 +182,9 @@ function setPro(on) {
   localStorage.setItem("mf-pro", on ? "1" : "");
   document.querySelectorAll("[data-pro]").forEach((b) => b.setAttribute("aria-pressed", String((b.dataset.pro === "1") === on)));
 }
-document.querySelectorAll("[data-pro]").forEach((b) => (b.onclick = () => {
-  setPro(b.dataset.pro === "1");
-  if (["home", "director", "drama", "cloud", "agents", "playbooks"].includes(currentView)) // one design for both, so say that the press did something
-    showToast(`${isPro() ? "Pro" : "Simple"} is on. This page is the same in both. Photo, Video, Long Video, Social Creator, Characters, Edit a Clip and Models change.`, "ok");
-}));
-setPro(Boolean(localStorage.getItem("mf-pro")));
+// Simple is the design at "/" now, so this page is always Pro. Its own simple half stays in the code, hidden.
+document.querySelector('[data-pro="0"]').onclick = () => (location.href = "/");
+setPro(true);
 
 // Segmented controls & style cards
 const ownStyle = document.getElementById("quick-own-style");
@@ -462,20 +477,10 @@ function drawReferences() {
     row.append(img, name, clear);
     return row;
   });
-  const add = document.createElement("button");
-  add.type = "button";
-  add.id = "reference-add-btn";
-  add.className = "btn-secondary btn-sm";
-  add.textContent = "Add photo";
-  add.classList.toggle("hidden", referencePhotos.length >= 4);
-  add.onclick = () => pickPhoto((url) => {
-    referencePhotos.push({ path: url, name: "" });
-    drawReferences();
-  });
   const hint = document.createElement("div");
   hint.className = "muted tiny";
-  hint.textContent = referencePhotos.length ? "Use the same names in your prompt." : "Keeps a person or product the same in every clip.";
   const models = modelChoices.filter((c) => (c.blocker || "").includes("reference photos")).map((c) => c.name);
+  hint.textContent = referencePhotos.length ? "Use the same names in your words. Saved people are not used together with these." : "";
   const isOwn = (name) => name.toLowerCase().startsWith("minimax_h3_ref2va");
   models.sort((a, b) => isOwn(b) - isOwn(a) || a.localeCompare(b));
   const model = document.createElement("select");
@@ -487,7 +492,7 @@ function drawReferences() {
   if (models.includes(referenceModel)) model.value = referenceModel;
   model.onchange = () => (referenceModel = model.value);
   model.classList.toggle("hidden", models.length < 2 || !referencePhotos.length);
-  document.getElementById("reference-list").replaceChildren(...rows, add, hint, model);
+  document.getElementById("reference-list").replaceChildren(...rows, hint, model);
 }
 
 function drawFramePhoto(which) {
@@ -751,7 +756,7 @@ function syncModelDropdown(selectId, kind, choices) {
   sel.replaceChildren(new Option("Auto (Best Installed)", "auto"));
   const mine = choices.filter((c) => c.kind === kind);
   for (const [label, list] of [
-    ["Installed", mine.filter((c) => !c.blocker)],
+    ["Installed", mine.filter((c) => !c.blocker && !c.helper)],
     ["Not usable yet", mine.filter((c) => c.blocker)],
   ]) {
     if (!list.length) continue;
@@ -920,7 +925,7 @@ function renderUsableModels() {
     div.appendChild(info);
     return div;
   };
-  const ready = modelChoices.filter((c) => !c.blocker);
+  const ready = modelChoices.filter((c) => !c.blocker && !c.helper);
   document.getElementById("home-setup").classList.toggle("hidden", ready.length > 0);
   const blocked = modelChoices.filter((c) => c.blocker);
   document.getElementById("usable-count").textContent = ready.length ? `${ready.length} model${ready.length > 1 ? "s" : ""}` : "";
@@ -1286,6 +1291,8 @@ async function refreshJobs() {
   const states = jobs.map((j) => j.id + j.state).join();
   const changed = states !== lastJobStates;
   lastJobStates = states;
+  if (changed && currentView === "director") drawMade();
+  if (changed && currentView === "home") refreshHome().catch(() => {});
   el.innerHTML = "";
   if (!jobs.length) {
     el.innerHTML = `<div class="muted tiny">Nothing is being made.</div>`;
@@ -2319,7 +2326,10 @@ drawFramePhoto("start");
 drawFramePhoto("end");
 drawFramePhoto("edit");
 drawReferences();
-Promise.all([refreshHealth(), refreshModels(), refreshStarterModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
+// Not before the page is ready: the LoRA pickers are made then, and a quick answer about the models needs them.
+document.addEventListener("DOMContentLoaded", () => {
+  Promise.all([refreshHealth(), refreshModels(), refreshStarterModels(), refreshRecipes(), refreshTemplates(), refreshProjects(), refreshJobs()]).catch(console.error);
+});
 
 // --- Asset & Sheet Builder (Character / Location / Scene) ---
 let assetPresetsData = null;
@@ -4283,7 +4293,7 @@ async function refreshHome() {
 
 function drawHome() {
   const box = $id("home-recent");
-  const shown = home.takes.filter((t) => !home.kind || t.kind === home.kind);
+  const shown = home.takes.filter((t) => (!home.kind || t.kind === home.kind) && !(home.picking && t.film)); // a film's photos are changed in the film
   for (const id of home.picked) if (!shown.some((t) => t.id === id)) home.picked.delete(id);
   $id("home-more").classList.toggle("hidden", home.takes.length < home.limit || home.limit >= 500);
   $id("home-select").textContent = home.picking ? "Stop selecting" : "Select several";
@@ -4302,7 +4312,7 @@ function drawHome() {
     const open = el("button", { type: "button", className: "home-open", title: words });
     if (still) open.append(el("img", { src: still, alt: "", loading: "lazy" }));
     else open.append(el("video", { src: `${t.media_url}#t=0.5`, preload: "metadata", muted: true, tabIndex: -1 }));
-    open.append(el("span", { className: "home-words", textContent: `${t.kind === "photo" ? "" : "▶ "}${words}` }));
+    open.append(el("span", { className: "home-words", textContent: t.film ? `Film: ${t.film.name}` : `${t.kind === "photo" ? "" : "▶ "}${words}` }));
     const tile = el("div", { className: `home-tile${home.picked.has(t.id) ? " picked" : ""}` }, open);
     if (home.picking) {
       open.setAttribute("aria-pressed", String(home.picked.has(t.id)));
@@ -4314,11 +4324,13 @@ function drawHome() {
       return tile;
     }
     open.onclick = () => {
+      if (t.film) return openFilm(t.film).catch((err) => showToast(err.message, "error"));
       if (t.kind === "long") return playVideo(t.media_url);
       switchView(t.kind === "video" ? "quick" : "photo");
       if (t.kind === "video") showVideoOnStage(t);
       else showPhotoOnStage(t, words);
     };
+    if (t.film) return tile;
     const bin = el("button", { type: "button", className: "home-bin", textContent: "Delete", onclick: () => askDelete([t.id]) });
     bin.setAttribute("aria-label", `Delete ${words.slice(0, 60)}`);
     tile.append(bin);
@@ -5071,9 +5083,9 @@ const director = { kind: "", brief: null, seen: null, // seen: the reference vid
 const isStory = (kind) => kind === "drama" || kind === "film";
 
 function directorKeep() { // a plan can take minutes to write, so it survives a reload
-  const { kind, brief, seen, use, quality, continuous, look } = director;
+  const { kind, brief, seen, use, quality, continuous, look, made } = director;
   try {
-    localStorage.setItem("mf-director", JSON.stringify({ kind, brief, seen: seen?.id ? seen : null, use, quality, continuous, look, idea: $id("dr-idea").value, length: $id("dr-length").value, shape: $id("dr-shape").value, exact: $id("dr-exact").checked, people: [...chosenPeople.director] }));
+    localStorage.setItem("mf-director", JSON.stringify({ kind, brief, seen: seen?.id ? seen : null, use, quality, continuous, look, made, idea: $id("dr-idea").value, length: $id("dr-length").value, shape: $id("dr-shape").value, exact: $id("dr-exact").checked, people: [...chosenPeople.director] }));
   } catch {}
 }
 
@@ -5145,15 +5157,15 @@ function directorStatus() {
 }
 
 // A reference video: read into a card the user corrects; the card and the words then make the plan.
-async function directorWatch(file) {
-  if (!file) return;
-  if (file.size > 290e6) return showToast("That video is too big. Use one smaller than 290 MB.", "error");
+async function directorWatch(file, link) {
+  if (!file && !link) return;
+  if (file?.size > 290e6) return showToast("That video is too big. Use one smaller than 290 MB.", "error");
   if (director.seen?.edited && !confirm("Read another video? Your changes to this card are lost.")) return;
-  const seen = (director.seen = { name: file.name, state: "sending" });
+  const seen = (director.seen = { name: file?.name || link, state: "sending" });
   drawSeen();
   $id("dr-video-stop").focus();
   try {
-    const up = await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: await readFileAsBase64(file), kind: "video" }) });
+    const up = link ? { url: link } : await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: await readFileAsBase64(file), kind: "video" }) });
     if (director.seen !== seen) return; // stopped while it was sent
     const got = await api("/api/director/watch", { method: "POST", body: JSON.stringify({ video: up.url }) });
     if (director.seen !== seen) return void api(`/api/director/watch/${got.id}/stop`, { method: "POST", body: "{}" }).catch(() => {});
@@ -5195,13 +5207,60 @@ function drawSeenStatus() {
   const seen = director.seen;
   const busy = ["sending", "working"].includes(seen?.state);
   const spent = busy && seen.started ? `, ${Math.round((Date.now() - seen.started) / 1000)} s` : "";
-  $id("dr-video-status").textContent = seen?.state === "sending" ? "Opening your video" : busy ? `${seen.step}${spent}` : seen?.state === "failed" ? seen.error : seen ? seen.name || "" : "Optional. Get new people and a new story like a video you have, up to 5 minutes long.";
+  $id("dr-video-status").textContent = seen?.state === "sending" ? "Opening your video" : busy ? `${seen.step}${spent}` : seen?.state === "failed" ? seen.error : seen ? seen.name || "" : "Optional. It takes the story, places, mood and how people look. Up to 5 minutes long.";
   $id("dr-video-status").classList.toggle("film-problem", seen?.state === "failed");
   $id("dr-video-btn").classList.toggle("hidden", busy);
+  $id("dr-link-form").classList.toggle("hidden", busy);
+  if (seen?.state === "done") $id("dr-link").value = "";
   if (!busy && document.activeElement === $id("dr-video-stop")) $id("dr-video-btn").focus();
   $id("dr-video-btn").textContent = seen?.state === "done" ? "Use another video" : "Start from a video";
   $id("dr-video-stop").classList.toggle("hidden", !busy);
   directorStatus();
+}
+
+// Pictures from the video: press one to put the people in it on the card, or in Characters with the same face.
+function seenPictures(card, redraw) {
+  const seen = director.seen;
+  if (!seen.pictures?.length) return "";
+  const keep = el("input", { type: "checkbox", id: "dr-keep-face", checked: Boolean(seen.keepFace) });
+  keep.onchange = () => {
+    seen.keepFace = keep.checked;
+    directorKeep();
+  };
+  const status = el("p", { className: "muted", role: "status", textContent: "Press a picture to add the people in it. Take off anyone you do not want with ×." });
+  const shots = seen.pictures.map((url, i) => {
+    const b = el("button", { type: "button", className: "dr-pic", ariaLabel: `Add the people in picture ${i + 1}` }, el("img", { src: url, alt: "" }));
+    b.onclick = async () => {
+      if (b.getAttribute("aria-disabled") === "true") return;
+      if (!seen.keepFace && card.people.length >= 6) return showToast("The card is full. Take somebody off first.", "error");
+      if (seen.keepFace && chosenPeople.director.size >= MAX_PEOPLE) return showToast(`A story can have ${MAX_PEOPLE} saved people. Take somebody off first.`, "error");
+      shots.forEach((x) => x.setAttribute("aria-disabled", "true"));
+      b.classList.add("busy");
+      status.textContent = `Looking at picture ${i + 1}…`;
+      try {
+        const got = await api("/api/director/people", { method: "POST", body: JSON.stringify({ picture: url, taken: card.people.map((p) => p.name), keep_face: Boolean(seen.keepFace) }) });
+        if (got.persona) {
+          chosenPeople.director.add(got.persona.id);
+          await refreshCharacters();
+          directorKeep();
+          showToast(`${got.persona.name} is saved in Characters and picked for this story`, "success");
+        } else if (director.seen === seen) {
+          const more = got.people.slice(0, 6 - card.people.length);
+          card.people.push(...more);
+          showToast(`Added ${more.map((p) => p.name).join(" and ")}`, "success");
+          return redraw(() => $id("dr-seen").querySelectorAll(".dr-pic")[i]);
+        }
+        status.textContent = "Press another picture to add more people.";
+      } catch (err) {
+        status.textContent = err.message;
+      }
+      shots.forEach((x) => x.removeAttribute("aria-disabled"));
+      b.classList.remove("busy");
+    };
+    return b;
+  });
+  return el("div", {}, el("div", { className: "dock-label", textContent: "Pictures from the video" }), el("div", { className: "dr-pics" }, ...shots), status,
+    el("label", { className: "dr-keep" }, keep, "Keep the same face. These people are AI-made, or agreed to this."));
 }
 
 function drawSeen() {
@@ -5209,7 +5268,7 @@ function drawSeen() {
   const box = $id("dr-seen");
   const card = director.seen?.state === "done" ? director.seen.card : null;
   box.classList.toggle("hidden", !card);
-  $id("dr-idea-label").textContent = card ? "What should be different? (optional)" : "Your idea";
+  $id("dr-idea-label").textContent = card ? "Your story, or what should be different (optional)" : "Your idea";
   $id("dr-idea").placeholder = card ? "The same feeling, but two brothers in a desert town." : director.ideaHint;
   for (const kind of ["photo", "clip"]) document.querySelector(`#dr-kind [data-kind="${kind}"]`).disabled = Boolean(card);
   $id("dr-exact").disabled = Boolean(card);
@@ -5256,7 +5315,8 @@ function drawSeen() {
       drawSeen();
       $id("dr-video-btn").focus();
     } })),
-    el("p", { className: "muted", textContent: "Correct what is wrong, colours above all. The people get new names and new faces." }),
+    el("p", { className: "muted", textContent: "Correct what is wrong, colours above all. The people get new names, and new faces made from the words here, unless you keep a face below." }),
+    seenPictures(card, redraw),
     el("div", {}, el("div", { className: "dock-label", textContent: "People" }), ...people, add),
     field("story", "Story", 3), field("places", "Places"),
     el("div", { className: "drama-fields" }, field("mood", "Mood"), field("camera", "How it is filmed")),
@@ -5464,14 +5524,18 @@ function drawDirector() {
     return btn;
   };
   const photos = qualityChoices.photo.length > 0;
+  const back = director.made?.brief === director.brief.id && el("button", { type: "button", className: "btn-secondary lg", textContent: "Open what I made" });
+  if (back) back.onclick = () => openFilm(director.made).catch((err) => showToast(err.message, "error"));
   drawTime();
+  const pics = el("div", { id: "dr-made" });
   box.replaceChildren(head, note,
     el("div", { className: "dr-row" }, field("Make a", kinds), field("Quality", quality)),
     el("div", { className: "drama-fields" }, field("Title", title), field("One look for every shot", look)),
     el("div", {}, el("div", { className: "dock-label", textContent: "People" }), ...people, addPerson),
     el("div", {}, el("div", { className: "row-between" }, el("h3", { textContent: "Shots" }), total), shots, addShot),
     el("label", { className: "switch-row" }, joined, el("span", { textContent: "One unbroken take: every shot goes on from the end of the last one. For one place and one moment." })),
-    el("div", { className: "row-gap dr-go" }, photos ? go("Photos first, so I can check", "btn-primary", "photos") : "", go("Make all clips now", photos ? "btn-secondary" : "btn-primary", "clips"), go("Only open it", "btn-secondary", "")), time);
+    el("div", { className: "row-gap dr-go" }, photos ? go("Photos first, so I can check", "btn-primary", "photos") : "", go("Make all clips now", photos ? "btn-secondary" : "btn-primary", "clips"), back || go("Only open it", "btn-secondary", "")), time, pics);
+  drawMade();
 }
 
 async function directorMakeOne(button, prompt, quality) {
@@ -5493,6 +5557,31 @@ async function directorMakeOne(button, prompt, quality) {
   return createFrom(button, () => body, "quick", "stage-rendering", "stage-empty", (take) => take?.media_url && showVideoOnStage(take));
 }
 
+// The photos of the plan that was made, right under it. Pressing one opens the film.
+async function drawMade() {
+  const made = director.made;
+  if (!$id("dr-made") || !made || made.brief !== director.brief?.id) return;
+  const proj = await api(`/api/projects/${made.project_id}`).catch(() => null);
+  const box = $id("dr-made");
+  if (!box || director.made !== made) return;
+  const ready = (proj?.shots || []).map((s, i) => [s.photo_url, i + 1]).filter(([url]) => url);
+  if (!ready.length) return box.replaceChildren();
+  const held = box.contains(document.activeElement) && [...box.querySelectorAll(".dr-pic")].indexOf(document.activeElement);
+  const pics = ready.map(([url, n]) => el("button", { type: "button", className: "dr-pic", ariaLabel: `Open shot ${n} in the film`, onclick: () => openFilm(made).catch((err) => showToast(err.message, "error")) }, el("img", { src: url, alt: "" })));
+  box.replaceChildren(el("div", { className: "dock-label", textContent: `Your photos: ${ready.length} of ${proj.shots.length} ready` }), el("div", { className: "dr-pics" }, ...pics));
+  if (held !== false) pics[held]?.focus();
+}
+
+// The page with the shots, photos and clips of a film or a drama episode.
+async function openFilm({ project_id, series_id, episode_id }) {
+  if (episode_id) {
+    Object.assign(drama, { series: series_id, episode: episode_id, drawn: "" });
+    return switchView("drama");
+  }
+  await selectProject(project_id);
+  switchView("shots");
+}
+
 async function directorMakeStory(button, quality, first) {
   const b = director.brief;
   button.disabled = true;
@@ -5502,16 +5591,13 @@ async function directorMakeStory(button, quality, first) {
     await refreshCharacters();
     await refreshProjects();
     filmOpen = null;
+    director.made = { ...made, brief: b.id };
+    directorKeep();
+    drawDirector();
     if (first) await post(`/api/projects/${made.project_id}/generate-all`, { quality, ...(first === "photos" ? { backend: "scene-photo" } : {}) });
-    if (b.kind === "drama") {
-      localStorage.setItem("mf-quality-drama", (drama.quality = quality));
-      Object.assign(drama, { series: made.series_id, episode: made.episode_id, drawn: "" });
-      switchView("drama");
-    } else {
-      $id("film-quality").value = quality;
-      await selectProject(made.project_id);
-      switchView("shots");
-    }
+    if (b.kind === "drama") localStorage.setItem("mf-quality-drama", (drama.quality = quality));
+    else $id("film-quality").value = quality;
+    await openFilm(made);
     await refreshJobs();
     showToast(first ? `${made.shots} ${first} are being made` : "Ready. Nothing is being made yet.", "ok");
   } catch (err) {
@@ -5521,12 +5607,182 @@ async function directorMakeStory(button, quality, first) {
   }
 }
 
+// --- Reference, on every page that makes something: pictures from the user's own photos and videos.
+// Press a picture, then take its people, its place or its look. Every <div class="ref-box" data-ref="photo"> shows the same box.
+const REF_WORDS = { photo: "photo-prompt-input", quick: "quick-prompt-input", director: "dr-idea", long: "long-story", drama: "drama-script-input" };
+const REF_MOST = 24;
+const refs = Object.fromEntries(Object.keys(REF_WORDS).map((k) => [k, { pictures: [], places: {}, names: [], on: 0, keep: false, busy: false, note: "" }]));
+
+function refWrite(kind, text, between = "") {
+  const words = $id(REF_WORDS[kind]), old = words.value.trimEnd();
+  if (old.includes(text.trim())) return false;
+  words.value = `${old}${old ? between || (/[.!?]$/.test(old) ? " " : ". ") : ""}${text}`;
+  words.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}
+
+async function refAdd(kind, files) {
+  const st = refs[kind];
+  if (st.busy || !files.length) return;
+  st.busy = true;
+  try {
+    for (const file of files) {
+      if (st.pictures.length >= REF_MOST) throw new Error(`${REF_MOST} pictures are the most. Press Clear to start again.`);
+      const video = file.type.startsWith("video/");
+      if (file.size > 290e6) throw new Error("That file is too big. Use one smaller than 290 MB.");
+      st.note = video ? `Taking pictures from ${file.name}…` : `Opening ${file.name}…`;
+      drawRef(kind);
+      const up = await api("/api/swaps/upload", { method: "POST", body: JSON.stringify({ filename: file.name, data_base64: await readFileAsBase64(file), kind: video ? "video" : "image" }) });
+      const got = await api("/api/references/pictures", { method: "POST", body: JSON.stringify({ url: up.url }) });
+      st.on = st.pictures.length;
+      st.pictures.push(...got.pictures.slice(0, REF_MOST - st.pictures.length));
+    }
+    st.note = "Press a picture, then choose what to take from it.";
+  } catch (err) {
+    st.note = err.message;
+  }
+  st.busy = false;
+  drawRef(kind);
+}
+
+async function refPeople(kind, picture) {
+  const st = refs[kind], cast = kind === "drama" ? [...Object.values(drama.people), ...(drama.data?.cast || [])].map((p) => p.name) : [];
+  if (st.keep && kind !== "drama" && chosenPeople[kind].size >= MAX_PEOPLE) throw new Error(`You can pick ${MAX_PEOPLE} saved people. Take somebody off first.`);
+  const got = await api("/api/director/people", { method: "POST", body: JSON.stringify({ picture, taken: [...st.names, ...cast].slice(-20), keep_face: st.keep }) });
+  const people = got.persona ? [{ name: got.persona.name, look: "" }] : got.people;
+  const names = people.map((p) => p.name).join(" and ");
+  st.names.push(...people.map((p) => p.name));
+  if (got.persona) {
+    if (kind !== "drama") chosenPeople[kind].add(got.persona.id);
+    await refreshCharacters();
+    if (kind === "director") directorKeep();
+  }
+  if (kind === "drama") {
+    for (const p of people) drama.people[p.name.toLowerCase()] = { name: p.name, persona: got.persona?.id || "", look: p.look, voice: "" };
+    refWrite(kind, people.map((p) => `${p.name}: `).join("\n"), "\n");
+    return `Added ${names}. Write what they say after the name.`;
+  }
+  if (got.persona) return `${names} is saved in Characters and picked here, with this face.`;
+  const looks = people.map((p) => (kind === "photo" || kind === "quick" ? p.look : `${p.name} (${p.look})`)).join(" and ");
+  refWrite(kind, `${looks[0].toUpperCase()}${looks.slice(1)}.`);
+  return "Added to your words. The face will be a new one.";
+}
+
+async function refPlace(kind, picture, part) {
+  const st = refs[kind];
+  const got = (st.places[picture] ??= await api("/api/references/place", { method: "POST", body: JSON.stringify({ picture }) }));
+  const text = got[part];
+  if (!text) throw new Error("Nothing clear to take from this picture. Try another one.");
+  if (kind === "drama") {
+    const place = $id("drama-ep-location");
+    if (!place.value.includes(text)) place.value = [place.value.trim(), text].filter(Boolean).join(", ").slice(0, 200);
+    return "Added to Where it happens.";
+  }
+  if (kind === "long" && part === "look") {
+    document.querySelector('#long-look [data-v="own"]').click();
+    $id("long-own-look").value = text.slice(0, 200);
+    return "Set as the look, in step 3.";
+  }
+  if (kind === "director" && part === "look") director.look = text.slice(0, 300);
+  return refWrite(kind, part === "look" ? `The look is ${text[0].toLowerCase()}${text.slice(1)}.` : `${text[0].toUpperCase()}${text.slice(1)}.`) ? "Added to your words. Change them as you like." : "That is already in your words.";
+}
+
+function refThing(picture) {
+  if (modelChoices.length && !modelChoices.some((c) => (c.blocker || "").includes("reference photos"))) throw new Error("This needs MiniMax H3's reference model. You can get it under Models.");
+  if (referencePhotos.length >= 4) throw new Error("4 things are the most. Take one off first.");
+  referencePhotos.push({ path: picture, name: "" });
+  drawReferences();
+  return "Say below what it is, and use the same name in your words.";
+}
+
+function drawRef(kind) {
+  const st = refs[kind], picture = st.pictures[st.on];
+  const take = async (work) => {
+    if (st.busy) return;
+    st.busy = true;
+    st.note = "Looking at the picture…";
+    drawRef(kind);
+    try {
+      st.note = await work();
+    } catch (err) {
+      st.note = err.message;
+    }
+    st.busy = false;
+    drawRef(kind);
+  };
+  for (const box of document.querySelectorAll(`.ref-box[data-ref="${kind}"]`)) {
+    const held = box.contains(document.activeElement) && document.activeElement.dataset.k;
+    const press = (k, text, onclick, cls = "btn-secondary btn-sm") => {
+      const b = el("button", { type: "button", className: cls, textContent: text, onclick: () => !st.busy && onclick() });
+      b.dataset.k = k;
+      if (st.busy) b.setAttribute("aria-disabled", "true");
+      return b;
+    };
+    const add = press("add", st.pictures.length ? "Add more" : "Add photos or a video", () => {
+      const input = el("input", { type: "file", accept: ".png,.jpg,.jpeg,.webp,video/*", multiple: true });
+      input.onchange = () => refAdd(kind, [...input.files]);
+      input.click();
+    });
+    const parts = [el("div", { className: "dock-label" }, "Reference ", el("span", { className: "muted", textContent: "(optional)" }))];
+    if (picture) {
+      const pics = st.pictures.map((url, i) => {
+        const b = press(`pic${i}`, "", () => {
+          st.on = i;
+          drawRef(kind);
+        }, "dr-pic");
+        b.setAttribute("aria-label", `Picture ${i + 1}`);
+        b.setAttribute("aria-pressed", String(i === st.on));
+        b.append(el("img", { src: url, alt: "" }));
+        return b;
+      });
+      const keep = el("input", { type: "checkbox", checked: st.keep });
+      keep.dataset.k = "keep";
+      keep.onchange = () => {
+        st.keep = keep.checked;
+        drawRef(kind);
+      };
+      parts.push(el("div", { className: "dr-pics" }, ...pics),
+        el("div", { className: "row-gap dr-go" }, press("people", st.keep ? "Keep this person" : "Take the people", () => take(() => refPeople(kind, picture))),
+          press("place", "Take the place", () => take(() => refPlace(kind, picture, "place"))), press("look", "Take the look", () => take(() => refPlace(kind, picture, "look"))),
+          kind === "quick" ? press("thing", "Keep a thing the same", () => take(async () => refThing(picture))) : ""),
+        el("label", { className: "dr-keep" }, keep, "Keep the same face. This person is AI-made, or agreed to this."));
+    }
+    const clear = picture ? press("clear", "Clear", () => {
+      Object.assign(st, { pictures: [], places: {}, on: 0, note: "" });
+      drawRef(kind);
+      box.querySelector('[data-k="add"]').focus();
+    }, "btn-link") : "";
+    parts.push(el("div", { className: "row-gap dr-go" }, add, clear), el("p", { className: "muted tiny", role: "status", textContent: st.note || "Take the people, the place or the look from your own photos or a video." }));
+    box.replaceChildren(...parts);
+    if (held) box.querySelector(`[data-k="${held}"]`)?.focus();
+  }
+}
+
+// What an agent made with mf_reference: shown once, and never over changes the user made.
+async function directorSent() {
+  const sent = await api("/api/director/sent").catch(() => ({}));
+  const mark = sent.brief?.id || sent.seen?.id;
+  if (!mark || localStorage.getItem("mf-director-sent") === mark) return;
+  if (director.seen?.edited || director.brief?.edited || [director.seen?.state, director.brief?.state].some((s) => s === "sending" || s === "working")) return;
+  localStorage.setItem("mf-director-sent", mark);
+  director.seen = sent.seen;
+  director.brief = sent.brief;
+  directorKind(sent.brief?.kind || "");
+  $id("dr-idea").value = sent.brief?.idea || "";
+  $id("dr-shape").value = sent.seen.card.tall ? "9:16" : "16:9";
+  if (sent.brief && sent.seen.card.style) director.look = sent.seen.card.style;
+  directorKeep();
+  drawDirector();
+  drawSeen();
+  showToast(sent.brief ? "Your agent made a plan from a video" : "Your agent read a video for you", "success");
+}
+
 function initDirector() {
   let kept = {};
   try {
     kept = JSON.parse(localStorage.getItem("mf-director")) || {};
   } catch {}
-  for (const k of ["brief", "seen", "use", "quality", "continuous", "look"]) if (kept[k] !== undefined) director[k] = kept[k];
+  for (const k of ["brief", "seen", "use", "quality", "continuous", "look", "made"]) if (kept[k] !== undefined) director[k] = kept[k];
   director.ideaHint = $id("dr-idea").placeholder;
   $id("dr-idea").value = kept.idea || "";
   $id("dr-length").value = kept.length || "";
@@ -5545,6 +5801,13 @@ function initDirector() {
   });
   $id("dr-plan-btn").onclick = directorPlan;
   $id("dr-video-btn").onclick = () => $id("dr-video-file").click();
+  $id("dr-link-form").onsubmit = (e) => {
+    e.preventDefault();
+    const link = $id("dr-link").value.trim();
+    if (/^https?:\/\/\S+$/i.test(link)) return void directorWatch(null, link);
+    $id("dr-link").focus();
+    showToast("Paste the whole link, starting with https://", "error");
+  };
   $id("dr-video-file").onchange = (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -6762,13 +7025,13 @@ function initAutopilot() {
 function writerRow() {
   const sel = el("select", {}), note = el("p", { className: "step-hint", role: "status" });
   const box = el("div", { className: "writer-row" }, el("label", {}, el("span", { textContent: "Writer: improves your words and plans stories" }), sel), note);
-  const good = { "huihui_ai/gemma-4-abliterated:e4b": "tested, best plans", "huihui_ai/gemma-4-abliterated:E4b-qat": "tested, smaller and faster", "hermes3:8b": "tested, starts faster", "llama3.2:3b": "small and quick" };
+  const good = { "Qwen3.5-4B (Unsloth)": "fastest", "huihui_ai/gemma-4-abliterated:e4b": "tested, best plans", "huihui_ai/gemma-4-abliterated:E4b-qat": "tested, smaller and faster", "hermes3:8b": "tested, starts faster", "llama3.2:3b": "small and quick" };
   box.draw = async () => {
     const w = await api("/api/director/writer").catch(() => ({ models: [] }));
     sel.replaceChildren(...w.models.map((m) => new Option(good[m] ? `${m}: ${good[m]}` : m, m)));
     sel.disabled = !w.models.length;
     if (w.model) sel.value = w.model;
-    note.textContent = w.models.length ? "Runs on your processor, so the graphics card stays free." : "Ollama is not running, so there is no writer. Start Ollama and open this page again.";
+    note.textContent = w.models.length ? "The Unsloth model uses the graphics card for a few seconds, then leaves it. The others run on your processor." : "No writer was found. Start Ollama and open this page again.";
   };
   sel.onchange = async () => {
     try {
@@ -6794,3 +7057,5 @@ document.querySelector("#view-drop .page-head").after(proWriter);
   $id("character-look").after(improveButton($id("character-look"), "person"));
   $id("asset-subject").after(improveButton($id("asset-subject"), () => ({ location: "place", scene: "photo" })[assetKind] || "outfit"));
 }
+
+Object.keys(refs).forEach(drawRef);

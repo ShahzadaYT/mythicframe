@@ -1,6 +1,6 @@
 """The Director's writer: sorts an idea (photo, clip, drama or film), improves its words and splits a story into shots.
 
-It asks a language model in Ollama on this PC, on the processor only, so the graphics card stays free for renders.
+It asks the small model from Unsloth's folder on the graphics card, only while it writes. When that one is missing or the card is busy, it asks a model in Ollama, on the processor only.
 Nothing here starts a render: the user sees and changes the plan first."""
 
 from __future__ import annotations
@@ -9,13 +9,30 @@ import base64
 import itertools
 import json
 import math
+import os
 import re
+import shutil
+import sqlite3
+import subprocess
+import threading
+import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Iterator
 
 OLLAMA = "http://127.0.0.1:11434"
 MODELS = ("huihui_ai/gemma-4-abliterated:e4b", "huihui_ai/gemma-4-abliterated:E4b-qat", "hermes3:8b", "llama3.2:3b")  # tested, best first
+UNSLOTH = "Qwen3.5-4B (Unsloth)"  # the same model that looks at videos: watcher.EYE
+TANDEMIND = os.environ.get("TANDEMIND_URL", "http://127.0.0.1:31416").rstrip("/")
+TANDEMIND_CLOUD = "Tandemind · Auto (Free Cloud)"
+TANDEMIND_LOCAL = "Tandemind · Qwen4 35B (Local)"
+TANDEMIND_LOCAL_MODEL_ID = os.environ.get("TANDEMIND_LOCAL_MODEL", "qwen4-35b-a3b-gsq-rco-iq3_xxs")
+_TANDEMIND_CACHE: tuple[float, bool] = (0.0, False)
+_lent = False  # a render has the card: Tandemind's local model cannot answer now
+_PRIVATE = re.compile(r"\b(uncensored|nsfw|18\+|xxx|porn\w*|erotic\w*|nud(?:e|es|ity)|naked|topless|sex(?:ual\w*|y)?|intercourse|fetish\w*|keep (?:this |it )?(?:private|local))(?!\w)", re.I)  # the same words as Tandemind's private-text.ts
+_desk = threading.local()  # .ask: the open model, while desk() holds it
 KINDS = ("photo", "clip", "drama", "film")
 USUAL_SECONDS = {"photo": 0, "clip": 5, "drama": 30, "film": 60}
 LONGEST = 300
@@ -38,14 +55,273 @@ def installed() -> list[str]:
         return []
 
 
-def writer_model(chosen: str | None = None) -> str | None:
+def _wake() -> list[str]:
+    """Start Ollama when it is on this PC but closed. Its models, or none when it does not answer within 15 seconds."""
+    exe = shutil.which("ollama") or os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama.exe")
+    if not os.path.isfile(exe):
+        return []
+    subprocess.Popen([exe, "serve"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    end = time.monotonic() + 15
+    while not (have := installed()) and time.monotonic() < end:
+        time.sleep(0.5)
+    return have
+
+
+def _tandemind_key() -> str | None:
+    if env := os.environ.get("TANDEMIND_API_KEY"):
+        return env.strip() or None
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        return None
+    db_path = Path(appdata) / "LocalHub" / "freeapi.db"
+    if not db_path.is_file():
+        return None
+    try:
+        con = sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True, timeout=1.0)
+        try:
+            row = con.execute("SELECT value FROM settings WHERE key = 'unified_api_key'").fetchone()
+            return str(row[0]).strip() if row and row[0] else None
+        finally:
+            con.close()
+    except Exception:
+        return None
+
+
+def tandemind_available(*, force: bool = False) -> bool:
+    """True when Tandemind's local gateway responds on /v1/models with a valid key."""
+    global _TANDEMIND_CACHE
+    now = time.monotonic()
+    ttl = 15.0 if _TANDEMIND_CACHE[1] else 3.0
+    if not force and (now - _TANDEMIND_CACHE[0]) < ttl:
+        return _TANDEMIND_CACHE[1]
+    key = _tandemind_key()
+    if not key:
+        _TANDEMIND_CACHE = (now, False)
+        return False
+    req = urllib.request.Request(f"{TANDEMIND}/v1/models", headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as r:
+            ok = r.status == 200
+    except Exception:
+        ok = False
+    _TANDEMIND_CACHE = (now, ok)
+    return ok
+
+
+def _tandemind_mcp(tool: str, arguments: dict, timeout: float = 8.0) -> dict | None:
+    key = _tandemind_key()
+    if not key:
+        return None
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments},
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        f"{TANDEMIND}/mcp",
+        data=body,
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            res = json.load(r).get("result") or {}
+            if isinstance(res.get("structuredContent"), dict):
+                return res["structuredContent"]
+            txt = ((res.get("content") or [{}])[0]).get("text")
+            return json.loads(txt) if txt else {}
+    except Exception:
+        return None
+
+
+def tandemind_status() -> dict:
+    return _tandemind_mcp("local_model_status", {}, timeout=3.0) or {}
+
+
+def tandemind_borrow(seconds: int = 120) -> str | None:
+    """Borrow the graphics card from Tandemind's local model. Answers "lent" when Tandemind keeps count of it (call again to extend),
+    the id of the model to load again for an older Tandemind, or None when there was nothing to move away."""
+    global _lent
+    if not tandemind_available():
+        return None
+    _lent = True
+    got = _tandemind_mcp("load_local_model", {"lend_seconds": seconds}, timeout=75.0) or {}  # it finishes a running answer first
+    if "lent" in got:
+        return "lent"
+    engine = tandemind_status().get("engine") or {}  # an older Tandemind, or an answer that took too long
+    if engine.get("status") in (None, "", "idle") or engine.get("busy"):  # never in the middle of an answer: a waiting render asks again
+        _lent = False
+        return None
+    model = engine.get("model")
+    _tandemind_mcp("load_local_model", {"unload": True}, timeout=10.0)
+    return str((model.get("id") if isinstance(model, dict) else model) or TANDEMIND_LOCAL_MODEL_ID)
+
+
+def tandemind_give_back(was: str) -> None:
+    """The render is done. Nothing is loaded now: the model comes back with the next message."""
+    global _lent
+    _lent = False
+    if was == "lent":
+        _tandemind_mcp("load_local_model", {"lend_seconds": 0}, timeout=10.0)
+    else:  # an older Tandemind takes the unload for the user's own and only comes back when told
+        tandemind_load(was)
+
+
+def tandemind_load(model_id: str) -> bool:
+    """Reload a local GGUF model into Tandemind after MythicFrame finishes rendering."""
+    return _tandemind_mcp("load_local_model", {"model_id": model_id}, timeout=90.0) is not None
+
+
+def _extract_json(text: str) -> dict:
+    raw = str(text or "").strip()
+    if raw.startswith("```"):
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I | re.S).strip()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    lo, hi = raw.find("{"), raw.rfind("}")
+    if lo != -1 and hi > lo:
+        parsed = json.loads(raw[lo : hi + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("No JSON object found in model reply")
+
+
+def _ask_tandemind(model_label: str, system: str, user: str, shape: dict, most: int, seed: int = 3, files: list[bytes] | None = None) -> dict:
+    key = _tandemind_key()
+    if not key:
+        raise RuntimeError("Tandemind is not configured on this PC.")
+    target = "auto" if model_label == TANDEMIND_CLOUD else TANDEMIND_LOCAL_MODEL_ID
+    sys_prompt = f"{system}\n\nReturn ONLY a single valid JSON object matching this schema (no markdown, no explanation): {json.dumps(shape)}"
+    if files:
+        content: Any = [{"type": "text", "text": user}] + [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(f).decode()}"}} for f in files
+        ]
+    else:
+        content = user
+    body: dict[str, Any] = {
+        "model": target,
+        "stream": False,
+        "temperature": 0.4,
+        "seed": seed,
+        "max_tokens": max(int(most), 384),
+        "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": content}],
+    }
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {key}",
+        "x-hub-mode": "cloud" if model_label == TANDEMIND_CLOUD else "private",
+    }
+    for again in (False, True):
+        req = urllib.request.Request(f"{TANDEMIND}/v1/chat/completions", data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = json.load(r)
+            reply = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            return _extract_json(reply)
+        except ValueError:
+            if again:
+                raise RuntimeError("Tandemind gave an answer that could not be parsed as JSON. Try again.") from None
+            body["seed"] = int(body.get("seed", 3)) + 1
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode("utf-8", "replace")[:200]
+            raise RuntimeError(f"Tandemind returned HTTP {err.code}: {detail}") from err
+        except OSError as err:
+            raise RuntimeError("Tandemind stopped answering. Check that Tandemind is running.") from err
+    raise AssertionError
+
+
+def writer_model(chosen: str | None = None, wake: bool = False) -> str | None:
+    """The model the user chose, else Tandemind Free Cloud when running, else Unsloth's, else Ollama, or None."""
+    from engine import watcher  # it imports this file
+
+    if chosen in (TANDEMIND_CLOUD, TANDEMIND_LOCAL) and tandemind_available():
+        return chosen
+    if chosen in (None, "") and tandemind_available():
+        return TANDEMIND_CLOUD
+    if chosen in (None, "", UNSLOTH) and watcher.eye():
+        return UNSLOTH
+    return ollama_model(chosen, wake)
+
+
+def writers() -> list[str]:
+    """Every model the user can choose."""
+    from engine import watcher
+
+    tm = [TANDEMIND_CLOUD, TANDEMIND_LOCAL] if tandemind_available() else []
+    return [*tm, *([UNSLOTH] if watcher.eye(busy_too=True) else []), *installed()]
+
+
+@contextmanager
+def desk(model: str | None) -> Iterator[None]:
+    """Keeps Unsloth's model open for several questions, then gives the card back. Does nothing for the others."""
+    from engine import watcher
+
+    look = watcher.eye() if model == UNSLOTH else None
+    if not look:
+        yield
+        return
+    opened = watcher._open_eye(*look)
+    try:
+        _desk.ask = opened.__enter__()
+    except (OSError, RuntimeError):  # it did not start: each question finds its own way
+        yield
+        return
+    try:
+        yield
+    finally:
+        _desk.ask = None
+        opened.__exit__(None, None, None)
+
+
+def _ask_unsloth(*question: Any, **more: Any) -> dict:
+    if ask := getattr(_desk, "ask", None):
+        return ask(*question, **more)
+    with desk(UNSLOTH):
+        if not getattr(_desk, "ask", None):
+            raise RuntimeError("the card is busy")
+        return _desk.ask(*question, **more)
+
+
+def ollama_model(chosen: str | None = None, wake: bool = False) -> str | None:
     """The model the user chose, else the best tested one Ollama has, or None when Ollama is not running."""
-    have = installed()
+    have = installed() or (_wake() if wake else [])
     return next((m for m in (chosen, *MODELS) if m in have), None)
 
 
 def _ask(model: str, system: str, user: str, shape: dict, most: int, seed: int = 3, files: list[bytes] | None = None, keep: str | int = "2m") -> dict:
     """files: pictures or wav sound, for a model that can see and hear."""
+    if model in (TANDEMIND_CLOUD, TANDEMIND_LOCAL):
+        if files:  # pictures of people do not leave this PC
+            model = UNSLOTH
+        elif model == TANDEMIND_CLOUD and not _PRIVATE.search(user):
+            try:
+                return _ask_tandemind(model, system, user, shape, most, seed=seed)
+            except RuntimeError:
+                model = TANDEMIND_LOCAL
+        else:
+            model = TANDEMIND_LOCAL
+    if model == TANDEMIND_LOCAL:
+        try:
+            if not _lent:
+                return _ask_tandemind(model, system, user, shape, most, seed=seed)
+        except RuntimeError:
+            pass
+        model = UNSLOTH  # then Ollama on the processor, which also works while a render has the card
+    if model == UNSLOTH:
+        for more in (0, 1):
+            try:
+                return _ask_unsloth(model, system, user, shape, most, seed=seed + more, files=files)
+            except ValueError:  # cut off before the end
+                continue
+            except (OSError, RuntimeError, KeyError):  # the card filled up meanwhile
+                break
+        if not (model := ollama_model(wake=True) or ""):
+            raise RuntimeError("The writer could not start: the graphics card is busy and Ollama is not on this PC. Try again when the card is free, or use your own words.")
     body = {
         "model": model, "stream": False, "think": False, "format": shape, "keep_alive": keep,
         "options": {"num_gpu": 0, "num_thread": 8, "temperature": 0.4, "seed": seed, "num_ctx": 4096, "num_predict": most},
@@ -196,6 +472,12 @@ Keep everything the request says. No name, no place, no story. An adult, unless 
 Keep everything the request says. No person, no place.''',
     "place": '''You describe one place with nobody in it, for a painter. Answer with two or three plain sentences, 35 to 60 words: what kind of place, how big, walls and floor with colours, four or five real things and where they stand, where the light comes from.
 Keep everything the request says. No people, no story.''',
+    "mood": '''You describe the mood and atmosphere of a scene for a filmmaker, in 8 to 20 plain words: time of day, weather or air, colour tone, and feeling.
+Keep everything the request says. No plot, no people.''',
+    "camera": '''You describe how a camera films a scene, in 8 to 20 plain words: framing distance, lens feel, angle, and calm movement.
+Keep everything the request says. No plot, no people.''',
+    "style": '''You describe the visual look and medium of a picture or film, in 8 to 20 plain words: medium (live-action, film stock, anime, 3D), colour palette, contrast, and texture.
+Keep everything the request says. Leave out empty hype words.''',
 }
 _PLAIN = "\nLeave out empty words like stunning, cinematic, realistic, high quality, detailed skin, no logos. Never describe the face, hair, body or age of a person who has a name."
 

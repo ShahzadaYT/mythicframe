@@ -66,6 +66,30 @@ class TestModelsAndCompiler(unittest.TestCase):
             self.assertEqual(info.tensor_count, 256)
             self.assertEqual(info.recommended_backends[0], "sd_cpp")
 
+    def test_lora_is_matched_to_a_gguf_model_by_its_layers(self) -> None:
+        import json
+        import struct
+
+        from engine.pipeline import lora_blocker
+
+        def text(s: str) -> bytes:
+            return struct.pack("<Q", len(s)) + s.encode()
+
+        def lora(path: Path, layer: str, width: int) -> str:
+            head = json.dumps({f"{layer}.lora_down.weight": {"dtype": "F16", "shape": [4, width], "data_offsets": [0, 0]}}).encode()
+            path.write_bytes(struct.pack("<Q", len(head)) + head)
+            return str(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "moss.gguf"
+            model.write_bytes(
+                b"GGUF" + struct.pack("<IQQ", 3, 1, 1) + text("general.architecture") + struct.pack("<I", 8) + text("moss")
+                + text("layers.0.proj.k.weight") + struct.pack("<I2QIQ", 2, 3072, 1024, 8, 0)  # GGUF writes the input width first
+            )
+            self.assertIsNone(lora_blocker(lora(Path(tmp) / "a.safetensors", "layers.0.proj.k", 3072), str(model)))
+            for name, layer, width in (("turbo_001", "blocks.0.attn.k", 3072), ("other_size", "layers.0.proj.k", 1024)):
+                self.assertEqual(lora_blocker(lora(Path(tmp) / f"{name}.safetensors", layer, width), str(model)), "made for a different model")
+
     def test_gguf_kv_metadata_and_folder_scan(self) -> None:
         def _gguf_str(s: str) -> bytes:
             b = s.encode("utf-8")

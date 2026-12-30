@@ -16,12 +16,12 @@ using System.IO;
 
 static class Program {
     [STAThread]
-    static void Main() {
+    static void Main(string[] args) {
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
         string script = Path.Combine(baseDir, "desktop", "run_app.ps1");
         var psi = new ProcessStartInfo {
             FileName = "powershell.exe",
-            Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"",
+            Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"" + script + "\"" + (Array.IndexOf(args, "-Background") >= 0 ? " -Background" : ""),
             WorkingDirectory = baseDir,
             UseShellExecute = false,
             CreateNoWindow = true

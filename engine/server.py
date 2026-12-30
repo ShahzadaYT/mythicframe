@@ -9,6 +9,7 @@ import base64
 import gc
 import gzip
 import hashlib
+import io
 import itertools
 import json
 import logging
@@ -23,7 +24,7 @@ import sys
 import threading
 import time
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import parse_qs, unquote, urlparse
 
 from engine import __version__
@@ -32,7 +33,7 @@ from engine.autopilot import (
     build_n8n_workflow_template,
     dispatch_publish,
 )
-from engine.backends.base import GenerationRequest, GpuBusy
+from engine.backends.base import GenerationRequest, GpuBusy, card_is_busy
 from engine.backends.registry import BackendRegistry
 from engine.chainer import (
     DEFAULT_CHUNK_FRAMES,
@@ -46,9 +47,10 @@ from engine.chainer import (
     run_swap_chain,
 )
 from engine.compiler import compile_comfy_workflow
-from engine import config as engine_config, watcher, writer
+from engine import config as engine_config, finder, watcher, writer
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
+from engine.home_network import is_home_address, start_with_windows, starts_with_windows, why_refused
 from engine.mcp_server import McpDispatcher, build_openapi_schema
 from engine.library import find_model_folders, is_inside, library_target, place_in_library, same_file_keys, throw_away
 from engine.models import inspect_model_file, scan_models_folder
@@ -58,6 +60,8 @@ from engine.pipeline import (
     H3_REFERENCE_BLOCKER,
     _classify_record,
     distilled_steps,
+    LORA_GROUPS,
+    _file_notes,
     lora_purpose,
     lora_blocker,
     lora_note,
@@ -67,6 +71,9 @@ from engine.pipeline import (
     resolve_stack_for_request,
     run_blocker,
     validate_override_pairing,
+    wan_half,
+    wan_kind,
+    wan_pair,
 )
 from engine.safety import (
     hold_instance_lock,
@@ -113,11 +120,14 @@ from engine.sheets import compile_asset_sheet, list_sheet_presets
 from engine.templates import get_template, list_templates
 from engine.timeline import (
     EDIT_OPERATIONS,
+    ZERO_AI_OPERATIONS,
     generate_poster_webp,
     RTX_OPERATIONS,
     process_edit_room_chain,
     rtx_upscale_clip,
+    hires_upscale_media,
     process_edit_room_clip,
+    process_zero_ai_edit,
     render_project_cut,
     score_reference_consistency,
 )
@@ -127,11 +137,28 @@ UI_DIR = Path(__file__).resolve().parent.parent / "ui"
 RESOLUTION_SHORT_SIDE: dict[str, int] = {
     "360p": 360,
     "480p": 480,
+    "576p": 576,
     "720p": 720,
     "1080p": 1080,
     "1440p": 1440,
     "2160p": 2160,
 }
+
+
+PHOTO_FINISHES = ("720p", "1080p", "1440p", "2160p")  # the size a result is saved at; quality is the size it is drawn at
+VIDEO_FINISHES = PHOTO_FINISHES[:3]
+
+
+def _finish_size(name: str, photo: bool) -> str:
+    """The Finished size somebody picked, checked. Videos may end on +detail (1080p+detail): enlarged with added fine detail."""
+    size, _, extra = name.strip().lower().partition("+")
+    size = {"4k": "2160p", "2k": "1440p"}.get(size, size)
+    allowed = PHOTO_FINISHES if photo else VIDEO_FINISHES
+    if size not in allowed:
+        raise ValueError(f"Finished size must be {', '.join(allowed)} for {'photos' if photo else 'videos'}, not {name[:20]!r}")
+    if extra not in ("", "detail"):
+        raise ValueError(f"After the size only +detail is possible, not {extra[:20]!r}")
+    return f"{size}+detail" if extra and not photo else size
 
 
 def _resolve_dimensions(
@@ -159,6 +186,18 @@ def _resolve_dimensions(
     return (max(256, w) // 2) * 2, (max(256, h) // 2) * 2
 
 
+def _small_jpeg(path: str) -> bytes:
+    """A picture small enough for the model that looks at it."""
+    from PIL import Image, ImageOps
+
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((1024, 1024))
+        out = io.BytesIO()
+        im.save(out, "JPEG", quality=88)
+    return out.getvalue()
+
+
 def _same_shape(w: int, h: int, resolution: str) -> tuple[int, int]:
     """The same picture shape at another resolution. Drafts are rounded (852x480), so a common shape gets its exact size."""
     shape = next((a for a, r in (("16:9", 16 / 9), ("9:16", 9 / 16), ("4:3", 4 / 3), ("1:1", 1)) if abs(w / h - r) < 0.02), None)
@@ -166,6 +205,25 @@ def _same_shape(w: int, h: int, resolution: str) -> tuple[int, int]:
         return _resolve_dimensions(shape, resolution, None, None)
     scale = RESOLUTION_SHORT_SIDE.get(resolution, 1080) / min(w, h)
     return _resolve_dimensions("", "custom", round(w * scale), round(h * scale))
+
+
+# What practice tries, one kind of difficulty each: bodies that touch, a speaking face, fast movement, hands.
+PRACTICE = {
+    "people": "Two women in yellow raincoats hug on a train platform, full bodies in view. Sound of a train.",
+    "speech": 'Close view of a man in a blue shirt in a bright kitchen. He says "The coffee is ready."',
+    "action": "A man in a red jacket runs along a wet city street and jumps over a puddle, full body in view. Sound of steps and splashing water.",
+    "hands": "Close view of two hands tying the laces of a brown shoe on a wooden floor. Soft daylight.",
+}
+PRACTICE_PROJECT = "Practice"
+PHOTO_VIEWS = {  # what a reference photo can show -> (its own place on the Characters page, how it is taken)
+    "Face Close-up": ("face", "Head and shoulders, facing the camera, calm expression."),
+    "Full Body": ("body", "Standing, the whole person from the top of the head to the shoes, facing the camera, arms relaxed."),
+    "Character Sheet": ("sheet", "Seen from the front, from the side and from behind, side by side."),
+    "Side Profile": ("", "Head and shoulders seen exactly from the side."),
+    "Back / Hair": ("", "Seen from behind, head to waist, the hair is clearly visible."),
+    "Hands / Arms": ("", "Close view of both hands and forearms held in front of the body, five fingers on each hand."),
+}
+ONE_CLIP = 8.0  # seconds. Longer videos are short clips joined together: one long clip takes much longer and is drawn smaller
 
 
 class JobCancelled(Exception):
@@ -179,8 +237,99 @@ def _release_vram() -> None:
         torch.cuda.empty_cache()
 
 
-IDLE_RELEASE_SECONDS = 180
+IDLE_RELEASE_SECONDS = 30  # long enough for the next click, short enough that a finished model does not sit in memory
+CARD_BUSY_ADVICE = " If your own model runs on this graphics card, do not call wait again: say that the job is waiting and finish now, so the card becomes free."
 GPU_WAIT_SECONDS = 4  # how often a waiting render looks at the card
+_JUNK_PERSONA_HEADING = re.compile(
+    r"^(scene\s*\d*|location|sound\s*design|camera\s*angles?|lighting|physicality|final\s*shot|camera|audio|music|setting|mood|style|shot\s*\d*)$",
+    re.I,
+)
+
+
+def smart_mix_model_for_shot(shot: dict[str, Any], choices: list[dict[str, Any]], *, allow_nsfw: bool = False) -> str | None:
+    """Pick the best ready video model per shot: H3 for speech/close-ups, Wan for silent cutaways, LTX for action/wide."""
+    ready = [c for c in choices if c.get("kind") == "video" and not c.get("blocker") and not c.get("helper")]
+    ready.sort(key=lambda c: c.get("starts") is not None)  # one that takes words and photos fits any shot
+    if not ready:
+        return None
+
+    def pick(arch: str) -> str | None:
+        matches = [c for c in ready if c.get("architecture") == arch]
+        if not matches:
+            return None
+        if allow_nsfw:
+            nsfw = [c for c in matches if ADULT_ONLY.search(str(c.get("name") or ""))]
+            if nsfw:
+                return nsfw[0].get("model_id")
+        safe = [c for c in matches if not ADULT_ONLY.search(str(c.get("name") or ""))]
+        return (safe[0] if safe else matches[0]).get("model_id")
+
+    text = f"{shot.get('title', '')} {shot.get('prompt', '')}".lower()
+    try:
+        opts = json.loads(shot.get("options_json") or "{}")
+    except (TypeError, ValueError):
+        opts = {}
+    has_chars = bool(opts.get("characters"))
+    has_speech = bool('"' in text or re.search(r"\bsays\b", text))
+    is_close = bool(re.search(r"\b(close[- ]?up|face|portrait|eyes|whisper|reacts?|speaks?)\b", text))
+    is_cutaway = bool(re.search(r"\b(hands?|object|door|key|letter|cup|clock|phone|insert|cutaway|b-roll)\b", text)) and not has_speech
+
+    if has_speech or (has_chars and is_close):
+        return pick("minimax-h3") or pick("ltx") or pick("wan")
+    if is_cutaway and not has_chars:
+        return pick("wan") or pick("ltx") or pick("minimax-h3")
+    return pick("ltx") or pick("minimax-h3") or pick("wan")
+
+
+def order_shots_for_queue(shots: list[dict[str, Any]], batch_by_model: bool) -> list[dict[str, Any]]:
+    """Group pending shots by model, so each model loads once. A shot that continues the one before stays right behind it."""
+    if not batch_by_model or len(shots) <= 1:
+        return list(shots)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    group: list[dict[str, Any]] | None = None
+    for s in shots:
+        try:
+            goes_on = bool(json.loads(s.get("options_json") or "{}").get("continues"))
+        except (TypeError, ValueError):
+            goes_on = False
+        if group is None or not goes_on:
+            group = groups.setdefault(str(s.get("model_name") or "auto"), [])
+        group.append(s)
+    return [s for grp in groups.values() for s in grp]
+
+
+def _short_model_label(raw: str | None) -> str:
+    s = Path(str(raw or "")).stem.lower()
+    if not s:
+        return ""
+    for pat, label in (
+        ("pinkcherry", "PinkCherry [18+]"),
+        ("a14b", "Wan 2.2 A14B"),
+        ("ti2v-5b", "Wan 2.2 5B"),
+        ("qwen-image", "Qwen-Image 2.1 [18+]"),
+        ("z-image", "Z-Image Turbo"),
+        ("sensenova", "SenseNova U1.6"),
+        ("ref2va", "MiniMax H3 Ref"),
+        ("minimax_h3", "MiniMax H3"),
+        ("ltx", "LTX 2.5"),
+        ("unstablerevolution", "UnstableRev [18+]"),
+    ):
+        if pat in s:
+            return label
+    return Path(str(raw or "")).stem[:24]
+
+
+def _training_words(notes: dict[str, Any]) -> list[str]:
+    """The words a LoRA was trained with most, from the trainer's own list in the file."""
+    try:
+        groups = json.loads(notes.get("ss_tag_frequency") or "{}")
+        count: dict[str, int] = {}
+        for tags in groups.values():
+            for tag, n in tags.items():
+                count[str(tag)] = count.get(str(tag), 0) + int(n)
+    except (ValueError, TypeError, AttributeError):
+        return []
+    return [t.strip()[:80] for t in sorted(count, key=count.get, reverse=True)[:8]]
 
 
 class MythicStudio:
@@ -192,19 +341,31 @@ class MythicStudio:
         self.db = StudioDB(self.config.db_path)
         self._brief: dict[str, Any] = {}  # the Director's plan being written: one at a time
         self._seen: dict[str, Any] = {}  # the reference video being read: one at a time
+        self._sent = ("", "")  # what an agent waits for: "watch" or "brief", and its id
         self.registry = BackendRegistry(providers_file=self.config.data_dir / "api_providers.json")
         self.pipeline = PipelineManager()
         cuda_be = self.registry._by_name.get("torch_cuda")
         if cuda_be is not None and hasattr(cuda_be, "pipeline_manager"):
             cuda_be.pipeline_manager = self.pipeline
         self.downloader = ModelDownloader()
+        self._unloaded_tandemind_model: str | None = None
+        self._lend_beat: threading.Thread | None = None
         self.vram = VramCoordinator(
             lock_file=self.config.lock_file,
             handoff_url=self.config.llm_handoff_url,
+            on_acquire=self._yield_external_llm,
+            on_release=self._restore_external_llm,
         )
         self._jobs: queue.Queue[str | None] = queue.Queue()
         self._closing = threading.Event()
+        self.main_server: Any = None  # set by `serve`, together with the two below
+        self.home_network: Any = None
+        self.updater: Any = None
+        self._photo_turn = threading.Lock()  # held while a photo is enlarged or repaired
         self._hw_cache: tuple[float, dict[str, Any]] | None = None
+        self._models_cache: tuple[float, dict[str, Any]] | None = None
+        self._models_cache_lock = threading.Lock()
+        self._looked_at: dict[str, int] = {}  # model files seen by pick_up_new_files, with their size
         self._persona_hooks: dict[str, tuple[str, str]] = {}  # job_id -> (persona_id, field)
         # Only the first process on a data folder may recover jobs: a second one would fail the first one's render.
         self._instance_lock = hold_instance_lock(self.config.data_dir / "studio.lock")
@@ -218,8 +379,87 @@ class MythicStudio:
         self._worker = threading.Thread(target=self._run_worker, daemon=True, name="mf-worker")
         self._worker.start()
         self.autopilot = AutopilotScheduler(self.db, self.run_autopilot_rule)
+        def _warmup_models() -> None:
+            try:
+                self.models_payload()
+            except Exception:
+                pass
+
+        threading.Thread(target=_warmup_models, daemon=True, name="mf-models-warmup").start()
+
+    def _yield_external_llm(self, _job_id: str, _required_vram_mib: int) -> None:
+        """Ask Tandemind to drop any loaded local LLM from VRAM right before MythicFrame renders."""
+        try:
+            if was := writer.tandemind_borrow():
+                self._unloaded_tandemind_model = was
+                if was == "lent" and not (self._lend_beat and self._lend_beat.is_alive()):
+                    self._lend_beat = threading.Thread(target=self._keep_borrowing, daemon=True, name="mf-tandemind-lend")
+                    self._lend_beat.start()
+        except Exception as exc:  # noqa: BLE001 - the render waits for the card by itself
+            logging.getLogger(__name__).warning("Tandemind did not free the card: %s", exc)
+
+    def _keep_borrowing(self) -> None:
+        """Extend the loan while renders run. It is short, so a crash here does not keep the user's model away."""
+        while not self._closing.wait(40) and self._unloaded_tandemind_model == "lent":
+            writer.tandemind_borrow()
+            if self._unloaded_tandemind_model != "lent":  # given back meanwhile
+                writer.tandemind_give_back("lent")
+
+    def _restore_external_llm(self, _job_id: str) -> None:
+        """Free MythicFrame's memory and give the card back to Tandemind once the queue is empty."""
+        mid = self._unloaded_tandemind_model
+        if not mid or not self._jobs.empty():
+            return
+        self._unloaded_tandemind_model = None
+
+        def _restore() -> None:
+            try:
+                self.unload_pipeline()
+                if self._jobs.empty() and self._unloaded_tandemind_model is None:
+                    writer.tandemind_give_back(mid)
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger(__name__).warning("Tandemind did not get the card back: %s", exc)
+
+        threading.Thread(target=_restore, daemon=True, name="mf-tandemind-restore").start()
+
+    def invalidate_models_cache(self) -> None:
+        self._models_cache = None
+
+    def models_payload(self, *, force: bool = False) -> dict[str, Any]:
+        """Cached /api/models payload (60s TTL) so UI boot stays <50ms even with many models or NAS shares."""
+        now = time.time()
+        cached = self._models_cache
+        if not force and cached is not None and (now - cached[0]) < 60.0:
+            return cached[1]
+        with self._models_cache_lock:
+            cached = self._models_cache
+            if not force and cached is not None and (time.time() - cached[0]) < 60.0:
+                return cached[1]
+            self.pick_up_new_files()
+            data = {
+                "models": self.db.list_models(),
+                "choices": self.model_choices(),
+                "loras": self.lora_choices(),
+                "auto": {"photo": self._auto_model("t2i"), "video": self._auto_model("t2v")},
+                "quality": self.quality_choices(),
+            }
+            self._models_cache = (time.time(), data)
+            return data
+
+    def busy(self) -> bool:
+        """True while something is being made, repaired or downloaded."""
+        return (
+            self._photo_turn.locked()
+            or any(j["state"] in ("queued", "assigned", "running") for j in self.db.list_jobs(500))
+            or any(d.get("state") == "downloading" for d in self.downloader.status().values())
+        )
+
+    def app_settings(self) -> dict[str, Any]:
+        return {"version": __version__, "home": self.home_network.status() if self.home_network else None, "starts_with_windows": starts_with_windows()}
 
     def close(self) -> None:
+        if self.home_network:
+            self.home_network.close()
         self.autopilot.stop()
         self._closing.set()
         self._jobs.put(None)
@@ -284,6 +524,17 @@ class MythicStudio:
                     poster_url = self._media_url(str(cand))
                     break
         out["poster_url"] = poster_url
+        prov = take.get("provenance")
+        if not isinstance(prov, dict):
+            try:
+                prov = json.loads(take.get("provenance_json") or "{}")
+            except Exception:
+                prov = {}
+        out["model_label"] = take.get("model_label") or _short_model_label((prov or {}).get("model_path") or take.get("model_name"))
+        if (prov or {}).get("enlarged_by") == "RelayVSR":
+            out["model_label"] = f"{out['model_label']} · more detail"
+        if take.get("render_ms"):
+            out["render_sec"] = round(float(take["render_ms"]) / 1000.0, 1)
         return out
 
     def _decorate_cut(self, cut: dict) -> dict:
@@ -338,7 +589,7 @@ class MythicStudio:
             kwargs: dict[str, Any] = {"family": _infer_family(model, task)}
             if llm_endpoint:
                 kwargs["endpoint"] = llm_endpoint
-            if named := llm_model or writer.writer_model(self.db.get_setting("writer_model")):
+            if named := llm_model or writer.ollama_model(self.db.get_setting("writer_model")):
                 kwargs["model_name"] = named
             expanded = expand_idea(story.strip(), **kwargs)
         compiled = compile_model_prompt(
@@ -442,7 +693,9 @@ class MythicStudio:
         found = next((c for c in self.model_choices() if c["model_id"] == wanted), None)
         if wanted == "auto" or not (found or model_name):  # the remembered file is gone
             return None, steps or 12
-        usual = {"sdxl": 8 if "lightning" in found["name"].lower() else 30, "z-image": 9} if found else {}
+        usual = {"sdxl": 8 if "lightning" in found["name"].lower() else 30, "z-image": 9, "moss-image": 25} if found else {}
+        if found and "4step" in found["name"].lower():
+            usual[found["architecture"]] = 4
         return wanted, steps or usual.get(found["architecture"] if found else "", 12)
 
     def _creator_character(self, prof: dict) -> str:
@@ -452,7 +705,8 @@ class MythicStudio:
         look = prof.get("look") if isinstance(prof.get("look"), dict) else {}
         traits = ", ".join([f"{prof.get('age') or 25} years old", *(str(look[k]).strip() for k in ("words", "hair", "eyes", "skin") if look.get(k))])
         who = self.character_for(prof["name"], traits=traits, marks=str(look.get("marks") or ""), wardrobe=(prof.get("wardrobe") or [""])[0])
-        self.db.update_creator_profile(prof["id"], persona_id=who["id"])
+        if who.get("id"):
+            self.db.update_creator_profile(prof["id"], persona_id=who["id"])
         return who["id"]
 
     def generate_creator_month(self, profile_id: str, *, pace: str = "steady", posts: list[dict[str, Any]] | None = None) -> dict[str, Any]:
@@ -670,6 +924,7 @@ class MythicStudio:
         location: str = "",
         resolution: str = "480p",
         model_name: str | None = None,
+        max_clips: int | None = None,
     ) -> dict[str, Any]:
         series = self.db.get_drama_series(series_id)
         if not series:
@@ -694,6 +949,7 @@ class MythicStudio:
             cast=series.get("cast", []),
             location=location,
             style=series.get("style", "Cinematic Vertical Drama"),
+            max_clips=max_clips,
         )
         ep = self.db.create_drama_episode(
             series_id,
@@ -738,15 +994,34 @@ class MythicStudio:
         full = self.db.get_drama_episode(ep["id"]) or ep
         return self._decorate_episode(full)
 
-    def render_drama_episode(self, episode_id: str, backend: str = "auto", quality: str = "good", missing_only: bool = False) -> dict[str, Any]:
+    def render_drama_episode(
+        self,
+        episode_id: str,
+        backend: str = "auto",
+        quality: str = "good",
+        missing_only: bool = False,
+        *,
+        finish: str = "",
+        smart_mix: bool = False,
+        batch_by_model: bool = False,
+        allow_nsfw: bool = False,
+    ) -> dict[str, Any]:
         ep = self.db.get_drama_episode(episode_id)
         if not ep:
             raise KeyError(f"Drama episode not found: {episode_id}")
         jobs = []
         done = {b["shot_id"] for b in self._decorate_episode(ep)["beats"] if b["photo_url" if backend == "scene-photo" else "media_url"]} if missing_only else set()
-        for b in self._decorate_episode(ep)["beats"]:
-            if b["shot_id"] not in done:
-                jobs.append(self.enqueue_shot(b["shot_id"], backend, quality))
+        pending_beats = [b for b in self._decorate_episode(ep)["beats"] if b["shot_id"] not in done]
+        pending_shots = [s for s in (self.db.get_shot(b["shot_id"]) for b in pending_beats) if s]
+        if smart_mix and backend != "scene-photo":
+            choices = self.model_choices()
+            for s in pending_shots:
+                if s.get("model_name") in (None, "", "auto"):
+                    if picked := smart_mix_model_for_shot(s, choices, allow_nsfw=allow_nsfw):
+                        self.db.update_shot(s["id"], model_name=picked)
+                        s["model_name"] = picked
+        for s in order_shots_for_queue(pending_shots, batch_by_model and backend != "scene-photo"):
+            jobs.append(self.enqueue_shot(s["id"], backend, quality, finish=finish))
         updated = self.db.update_drama_episode(episode_id, status="rendering") or ep
         return {"episode": self._decorate_episode(updated), "queued_count": len(jobs), "jobs": jobs}
 
@@ -899,6 +1174,20 @@ class MythicStudio:
             if rid in today:
                 do.append((rid, [Path(f) for f in today[rid]["files"] if f], None))
                 continue
+            if rid.startswith("scene:"):
+                shot = self.db.get_shot(rid[len("scene:"):])
+                opts = json.loads(shot.get("options_json") or "{}") if shot else {}
+                sp = str((opts.get("scene_photo") or {}).get("path") or "")
+                if not shot or not sp:
+                    continue
+                path = Path(sp)
+                if path.is_file() and (name := faces.get(str(path.resolve()))):
+                    kept.append(f"This is a picture of {name} on the Characters page. Delete or change the person there first.")
+                    continue
+                stem = path.stem.removesuffix("_hd")
+                files = [f for f in path.parent.glob(f"{stem}*") if f.stem in (stem, f"{stem}_hd")] if path.parent.is_dir() else []
+                do.append((rid, files or [path], {"_scene_shot": shot["id"], "_opts": opts}))
+                continue
             take = self.db.get_take(rid)
             if not take:
                 continue
@@ -918,7 +1207,12 @@ class MythicStudio:
         for rid, files, take in do:
             mine = [f for f in dict.fromkeys(x.resolve() for x in files) if f.is_relative_to(media)]  # never touch a file outside the app's own folder
             where = throw_away(mine, self.config.data_dir / "deleted") or where
-            self.db.forget_result(rid, take["media_path"] if take else None)
+            if isinstance(take, dict) and "_scene_shot" in take:
+                opts = dict(take["_opts"])
+                opts.pop("scene_photo", None)
+                self.db.update_shot(take["_scene_shot"], options_json=json.dumps(opts))
+            else:
+                self.db.forget_result(rid, take["media_path"] if take else None)
             deleted.append(rid)
         return {"deleted": deleted, "kept": kept, "where": where}
 
@@ -930,6 +1224,13 @@ class MythicStudio:
             full = self.db.get_project(p["id"]) or {}
             words = {s["id"]: s.get("prompt") for s in full.get("shots") or []}
             takes += [{**t, "prompt": words.get(t.get("shot_id"))} for t in full.get("takes") or []]
+            for s in full.get("shots") or []:  # "Photos first": the photo sits on the shot, there is no take yet
+                scene = json.loads(s.get("options_json") or "{}").get("scene_photo") or {}
+                photo = Path(scene.get("path") or "")
+                if photo.is_file():
+                    made = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(photo.stat().st_mtime))
+                    film = {"name": p["name"], "project_id": p["id"], **self.db.episode_of_project(p["id"])}
+                    takes.append({"id": f"scene:{s['id']}", "kind": "photo", "prompt": s.get("prompt"), "media_path": str(photo), "created_at": made, "film": film, "model_label": f"{_short_model_label(scene['model'])} · start photo" if scene.get("model") else "Start photo"})
         takes.sort(key=lambda t: t.get("created_at") or "", reverse=True)
         takes = [{**t, "prompt": own_words.get(t.get("job_id")) or t.get("prompt")} for t in takes]
         shown = (self._decorate_take(t) for t in takes if Path(str(t.get("media_path") or "")).is_file())
@@ -958,11 +1259,23 @@ class MythicStudio:
         clips.sort(key=lambda x: x.get("created_at") or "", reverse=True)
         return clips[:limit]
 
+    def analyze_reference_video(self, video_ref: str, *, character_ids: list[str] | None = None, instruction: str = "") -> dict[str, Any]:
+        """Extract keyframes + metadata from a reference video and map shots onto selected saved characters."""
+        from engine import video_analyzer
+
+        resolved = self._resolve_start_image(video_ref)
+        wanted = set(character_ids or [])
+        all_people = self.db.list_personas()
+        personas = [p for p in all_people if p["id"] in wanted or p["name"].lower() in {w.lower() for w in wanted}] if wanted else []
+        model = writer.writer_model(self.db.get_setting("writer_model"))
+        return video_analyzer.analyze_reference_video(Path(resolved), personas=personas, writer_model=model, instruction=instruction)
+
     def run_edit_room_operation(
         self,
         media_ref: str,
         operation: str | None = None,
         operations: list[str] | None = None,
+        params: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         ref = str(media_ref or "").strip()
         if not ref:
@@ -971,6 +1284,21 @@ class MythicStudio:
             src = safe_resolve_path(self.config.media_dir, ref[len("/media/"):])
         else:
             src = Path(self._clean_path_str(ref))
+        op = str(operation or "").strip()
+        if op in ("photo_natural", "photo_cartoon", "photo_repair") and not operations:
+            return self.fix_photo(src, op)
+        if op in ZERO_AI_OPERATIONS and not operations:
+            p = dict(params or {})
+            audio_ref = str(p.get("audio_url") or p.get("audio_path") or "").strip()
+            if audio_ref.startswith("/media/"):
+                p["audio_path"] = str(safe_resolve_path(self.config.media_dir, audio_ref[len("/media/"):]))
+            elif audio_ref:
+                p["audio_path"] = str(Path(self._clean_path_str(audio_ref)))
+            ext = ".png" if op == "grab_frame" else ".mp4"
+            out_path = self.config.media_dir / "edits" / f"edit_{int(time.time() * 1000)}_{op}{ext}"
+            res = process_zero_ai_edit(src, out_path, op, p)
+            res["output_url"] = self._media_url(str(out_path))
+            return res
         op_list = [str(x).strip() for x in (operations or [operation or ""]) if str(x).strip()]
         rtx = [x for x in op_list if x in RTX_OPERATIONS]
         enlarged: Path | None = None
@@ -1000,9 +1328,62 @@ class MythicStudio:
         res["output_url"] = self._media_url(str(out_path))
         return res
 
+    def fix_photo(self, src: Path, operation: str) -> dict[str, Any]:
+        """Enlarge a photo: natural (RTX), cartoon (RealESRGAN) or repair (SeedVR2, for a blurry one). The original stays.
+        When a special way fails the photo is enlarged with RTX, and the label says so."""
+        from engine import photo_fix
+
+        if not src.is_file():
+            raise FileNotFoundError(f"Photo not found: {src}")
+        t0 = time.perf_counter()
+        photo = photo_fix.open_photo(src)
+        size = photo_fix.target_size(*photo.size, operation == "photo_repair")
+        out = self.config.media_dir / "edits" / f"edit_{int(time.time() * 1000)}_{operation}.png"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        label, trouble, holder = photo_fix.PHOTO_OPERATIONS[operation], "", f"photo-{uuid.uuid4().hex[:8]}"
+        with self._photo_turn:  # a render that starts meanwhile waits here instead of failing
+            if operation != "photo_natural":
+                if not self.vram.acquire_gpu(holder, 0):
+                    raise RuntimeError("MythicFrame is making something right now. Try again when it is done")
+                try:
+                    self.unload_pipeline()
+                    folders = [self.config.models_dir, *map(Path, self.db.get_setting("model_folders") or [])]
+                    name = "upscale_models/RealESRGAN_x4plus.safetensors" if operation == "photo_cartoon" else "SEEDVR2/seedvr2_ema_3b*.safetensors"
+                    weights = next((p for f in folders for p in sorted(f.glob(name))), None)
+                    if weights is None:
+                        raise RuntimeError("its model file is not on this PC")
+                    if operation == "photo_cartoon":
+                        fixed = photo_fix.cartoon(photo, size, weights)
+                    else:
+                        tool = photo_fix.repair_tool(folders)
+                        if tool is None:
+                            raise RuntimeError("the SeedVR2 program is not on this PC")
+                        fixed = photo_fix.repair(photo, size, weights, tool)
+                    fixed.save(out)
+                except Exception as exc:  # not enough memory, a missing file: the user still gets a larger photo
+                    trouble = str(exc)[:200]
+                    logging.getLogger(__name__).warning("%s failed: %s", operation, exc)
+                finally:
+                    _release_vram()
+                    self.vram.release_gpu(holder)
+            if operation == "photo_natural" or trouble:
+                upright = out.with_name(f"{out.stem}_in.png")
+                photo.save(upright)
+                try:
+                    hires_upscale_media(upright, out, *size)
+                finally:
+                    upright.unlink(missing_ok=True)
+        if trouble:
+            label = f"Enlarged the usual way ({label.lower()} did not work: {trouble})"
+        return {
+            "operation": operation, "label": label, "is_image": True, "input_path": str(src), "output_path": str(out), "output_url": self._media_url(str(out)),
+            "width": size[0], "height": size[1], "render_ms": int((time.perf_counter() - t0) * 1000), "bytes": out.stat().st_size, **({"not_done": trouble} if trouble else {}),
+        }
+
     def model_choices(self) -> list[dict[str, Any]]:
         """Diffusion models for the pickers, runnable ones first, each with the reason it cannot run (or None)."""
         stacks = resolve_model_stacks(self.db.list_models(), self.db.list_model_overrides())["stacks"]
+        labels = self.db.get_setting("model_labels") or {}
         out = [
             {
                 "model_id": s["model_id"],
@@ -1010,26 +1391,36 @@ class MythicStudio:
                 "architecture": s["architecture"],
                 "kind": s["kind"] if s["architecture"] != "unknown" else "other",  # detectors and other helpers are not video models
                 "blocker": run_blocker(s["architecture"], s["diffusion_path"], s.get("vae_path"), s.get("text_encoders")),
-                "steps": distilled_steps(s.get("lora_paths")),  # set by the speed-up LoRA the app adds itself
+                "steps": distilled_steps(s.get("lora_paths"), s["diffusion_path"]),  # set by the speed-up LoRA or distilled model
                 "seconds": self.db.photo_seconds(s["diffusion_path"]),
+                "clip_times": self.db.clip_times(s["diffusion_path"]),
                 "far": s["diffusion_path"].startswith("\\\\"),  # 12 GB took 90 s to read from a network drive, 6 s from this PC
+                "adult_only": self._is_adult(s["name"], s["diffusion_path"], labels),
+                "about": (labels.get(s["diffusion_path"]) or {}).get("about"),
             }
             for s in stacks
         ]
-        for c in out:
+        for c, s in zip(out, stacks):
             c["blocker"], c["helper"] = plain_blocker(c["name"], c["blocker"])
+            path = s["diffusion_path"]
+            c["starts"] = wan_kind(path) if c["architecture"] == "wan" else None
+            if c["architecture"] == "wan" and wan_half(path) == "low" and wan_pair(path)[0] != path:
+                c["helper"] = True  # the second half: choosing the first one brings it along
         return sorted(out, key=lambda c: (c["blocker"] is not None, c["name"].lower()))
 
     def lora_choices(self) -> dict[str, list[dict[str, Any]]]:
         """Per runnable single-file model: the installed LoRAs that fit it, plain matches first."""
         records = self.db.list_models()
         loras = [m for m in records if _classify_record(m)[0] == "lora"]
+        labels = self.db.get_setting("model_labels") or {}
         out: dict[str, list[dict[str, Any]]] = {}
         for s in resolve_model_stacks(records, self.db.list_model_overrides())["stacks"]:
             path = s["diffusion_path"]
             if run_blocker(s["architecture"], path, s.get("vae_path"), s.get("text_encoders")) is None:
                 fits = [
-                    {"path": x["path"], "name": x["name"], "note": lora_note(x["path"], path), "steps": distilled_steps([x["path"]]), "purpose": lora_purpose(x["name"])}
+                    {"path": x["path"], "name": x["name"], "note": lora_note(x["path"], path), "steps": distilled_steps([x["path"]]),
+                     "purpose": (labels.get(x["path"]) or {}).get("purpose") or lora_purpose(x["name"]), "about": (labels.get(x["path"]) or {}).get("about"),
+                     "adult_only": self._is_adult(x["name"], x["path"], labels)}
                     for x in loras if lora_blocker(x["path"], path) is None
                 ]
                 out[s["model_id"]] = sorted(fits, key=lambda x: (x["note"] is not None, x["name"].lower()))
@@ -1051,7 +1442,7 @@ class MythicStudio:
                 })
 
         add("video", "minimax-h3", "preview", "Fast", "Good for most clips. Hands and small faces are better in Good", 4, [50, 120], r"h3_fl2v_turbo_4step")
-        add("video", "minimax-h3", "good", "Good", "The closest face, natural light", 14, [97, 390])
+        add("video", "minimax-h3", "good", "Good", "The closest face, natural light", 14, [60, 120])
         add("video", "minimax-h3", "best", "Best", "Most detail, for final clips", 20, [110, 470])
         add("photo", "sensenova", "fast", "Fast", "Good for trying ideas", 8, [12], r"sensenova.*8step")
         add("photo", "sensenova", "best", "Best", "Most detail, for start photos of videos", 50, [58])
@@ -1248,6 +1639,7 @@ class MythicStudio:
         stream = sys.modules.get("engine.backends.weight_stream")
         if stream is not None:
             res["ram_freed_mib"] = stream.RAM.release() >> 20
+            stream.free_locked_memory()
         return {**res, "manager": self.pipeline.status()}
 
     def set_model_override(
@@ -1643,6 +2035,87 @@ class MythicStudio:
                 return str(found[0])
         return None
 
+    def _detail_files(self) -> tuple[str, str]:
+        """RelayVSR 4x and its decoder, wherever they are on this PC. Empty names when they are not here."""
+        folders = [self.config.models_dir, *map(Path, self.db.get_setting("model_folders") or [])]
+        first = lambda *names: next((str(p) for f in folders for n in names for p in sorted(f.glob(n))), "")  # noqa: E731
+        return first("diffusion_models/**/relayvsr_x4*.safetensors", "relayvsr_x4*.safetensors"), first("vae/**/relayvsr_flash_vae_x4*.safetensors", "relayvsr_flash_vae_x4*.safetensors")
+
+    @staticmethod
+    def _is_adult(name: str, path: str, labels: dict[str, dict]) -> bool:
+        """18+ when the name or a label says so. A label never takes that mark off."""
+        return bool(ADULT_ONLY.search(str(name)) or ADULT_ONLY.search(Path(path).stem) or (labels.get(path) or {}).get("adult"))
+
+    def pick_up_new_files(self) -> int:
+        """Files put into (or taken out of) the library folder show up by themselves. Only looks at the file list unless something changed."""
+        root, now = self.config.models_dir.resolve(), time.time()
+        if not root.is_dir():
+            return 0
+        found = {}
+        for folder, _, files in os.walk(root):
+            for name in files:
+                if name.lower().endswith((".safetensors", ".gguf")):
+                    try:
+                        info = os.stat(os.path.join(folder, name))
+                    except OSError:
+                        continue
+                    if now - max(info.st_mtime, info.st_ctime) > 30:  # still being copied
+                        found[os.path.join(folder, name)] = info.st_size
+        known = {m["path"]: m["size_bytes"] for m in self.db.list_models()}
+        for m in self.db.list_models():
+            if is_inside(m["path"], root) and not Path(m["path"]).exists():
+                self.db.delete_model(m["id"])
+        fresh = {p: size for p, size in found.items() if known.get(p) != size and self._looked_at.get(p) != size}
+        if not fresh:
+            return 0
+        self._looked_at.update(fresh)  # a copy of a known file, or an unreadable one, is not scanned again every time
+        before = {m["path"] for m in self.db.list_models()}
+        self.scan_models_folder(str(root))
+        return len({m["path"] for m in self.db.list_models()} - before)
+
+    def unlabelled_models(self) -> list[dict[str, Any]]:
+        """Models and LoRAs nobody has looked at yet, newest first, with what the file itself says."""
+        labels, records = self.db.get_setting("model_labels") or {}, self.db.list_models()
+        choices, fits = {c["model_id"]: c for c in self.model_choices()}, {}
+        for model_id, loras in self.lora_choices().items():
+            for x in loras:
+                fits.setdefault(x["path"], []).append(choices[model_id]["name"] + (f" ({x['note']})" if x["note"] else ""))
+        out = []
+        for m in records:
+            path, role = m["path"], _classify_record(m)[0]
+            choice = choices.get(m["id"])
+            if path in labels or role not in ("lora", "diffusion") or not Path(path).is_file() or (choice or {}).get("helper"):
+                continue
+            notes = _file_notes(path)
+            row = {"model_id": m["id"], "name": Path(path).stem, "is": role, "mb": round(m["size_bytes"] / 2**20), "known_adult": self._is_adult(m["name"], path, {}),
+                   "maker_says": {k: str(notes[k])[:200] for k in ("ss_base_model_version", "ss_output_name", "name", "description", "trigger", "modelspec.title", "modelspec.description", "modelspec.trigger_phrase", "modelspec.tags") if notes.get(k)}}
+            words = _training_words(notes)
+            if words:
+                row["trained_on"] = words
+            if role == "lora":
+                row["fits"] = fits.get(path) or "no model here can use it"
+                row["purpose"] = lora_purpose(m["name"])
+            elif choice:
+                row |= {"family": choice["architecture"], "runs": choice["blocker"] is None, "why_not": choice["blocker"]}
+            out.append((os.path.getctime(path), row))
+        return [row for _, row in sorted(out, key=lambda x: x[0], reverse=True)]
+
+    def label_models(self, rows: list[dict[str, Any]]) -> dict[str, Any]:
+        """Save what an agent (or the user) found out about files: purpose group, one line about it, 18+ or not. One wrong row does not stop the rest."""
+        known, labels, saved, wrong = {m["id"]: m for m in self.db.list_models()}, dict(self.db.get_setting("model_labels") or {}), [], []
+        for row in rows:
+            m, purpose = known.get(str(row.get("model_id"))), str(row.get("purpose") or "").strip()
+            if m is None:
+                wrong.append(f"{row.get('model_id')}: unknown model_id, take it from action=new")
+            elif _classify_record(m)[0] == "lora" and purpose not in LORA_GROUPS:
+                wrong.append(f"{m['name']}: purpose must be one of: {', '.join(LORA_GROUPS)}")
+            else:
+                labels[m["path"]] = {"adult": row.get("adult") is True, "purpose": purpose if purpose in LORA_GROUPS and _classify_record(m)[0] == "lora" else None, "about": str(row.get("about") or "").strip()[:200] or None}
+                saved.append(m["name"])
+        self.db.set_setting("model_labels", labels)
+        self._models_cache = None
+        return {"saved": saved, "wrong": wrong, "left": len(self.unlabelled_models())}
+
     def scan_all_models(self) -> dict[str, Any]:
         """Scan the library, folders scanned before, Downloads and every ComfyUI models folder on this PC."""
         remembered = [Path(p) for p in self.db.get_setting("model_folders") or []]
@@ -1737,8 +2210,8 @@ class MythicStudio:
             )
         return {"template_id": template_id, "shots_added": len(created), "shots": created}
 
-    def start_brief(self, idea: str, *, kind: str = "", seconds: float | None = None, people: list[str] | None = None, exact: bool = False, card: dict | None = None, then: Callable[[dict], None] | None = None) -> dict[str, Any]:
-        """then: called with the finished plan, before it is said to be done. The Director reads an idea and makes a plan in the background: see brief. A new one replaces the one being written. exact: only split the user's own words."""
+    def start_brief(self, idea: str, *, kind: str = "", seconds: float | None = None, people: list[str] | None = None, exact: bool = False, card: dict | None = None, then: Callable[[dict], None] | None = None, private: bool = False) -> dict[str, Any]:
+        """private: the story is written on this PC, never by a cloud model. then: called with the finished plan, before it is said to be done. The Director reads an idea and makes a plan in the background: see brief. A new one replaces the one being written. exact: only split the user's own words."""
         idea = idea.strip()[:6000]
         if not idea and not card:
             raise ValueError("Write your idea first")
@@ -1749,7 +2222,7 @@ class MythicStudio:
             seconds = seconds or writer.read_length(idea) or max(10.0, min(float(writer.LONGEST), float(card.get("seconds") or 60)))
         if kind and kind not in writer.KINDS:
             raise ValueError(f"Unknown kind {kind!r}")
-        brief: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Reading your idea", "idea": idea, "asked": kind, "exact": exact, "card": card}
+        brief: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Reading your idea", "idea": idea, "asked": kind, "exact": exact, "card": card, "private": private}
         self._brief = brief
         names = [p["name"] for p in self.db.list_personas() if p["id"] in set(people or [])]
         threading.Thread(target=self._write_brief, args=(brief, kind, seconds, names, then), daemon=True, name="director-brief").start()
@@ -1760,10 +2233,13 @@ class MythicStudio:
             raise KeyError("That plan was replaced by a newer one")
         return dict(self._brief)
 
-    def watch(self, video: str) -> dict[str, Any]:
-        """Reads a reference video in the background: see seen. A new one replaces the one being read."""
-        path, w, h = self._resolve_clip(video)
-        seen: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Opening the video"}
+    def watch(self, video: str, sent: bool = False, photos: list[str] | None = None) -> dict[str, Any]:
+        """Reads a reference video, a file or a link, or a few photos instead, in the background: see seen. A new one replaces the one being read. sent: an agent asked for it, so the Director page shows it later."""
+        link = re.match(r"https?://", video)
+        clip = None if link or photos else self._resolve_clip(video)
+        stills = [self._photo_jpeg(p) for p in (photos or [])[:12]]
+        name = f"{len(stills)} photo{'s' * (len(stills) > 1)}" if stills else video if link else Path(video).name
+        seen: dict[str, Any] = {"id": uuid.uuid4().hex[:12], "state": "working", "step": "Opening the photos" if stills else "Opening the video", "name": name}
         self._seen = seen
 
         def step(text: str) -> None:
@@ -1771,22 +2247,142 @@ class MythicStudio:
                 raise writer.Stopped
             seen["step"] = text
 
+        def shots(times: list[float]) -> list[bytes]:
+            large = watcher.moments(where[0], times)
+            seen["pictures"] = self._keep_pictures(seen["id"], large)
+            return large
+
+        where = clip
+
         def work() -> None:
+            nonlocal where
             try:
-                card = watcher.read(path, {p["name"].strip().lower() for p in self.db.list_personas()}, step)
-                seen.update(card={**card, "tall": h > w}, step="", state="done")
+                words = None
+                if link:
+                    step("Getting the video")
+                    got = finder.fetch(video, self.config.media_dir / "references")
+                    where, words, seen["name"] = self._resolve_clip(got["path"]), got["words"], got["title"]
+                if stills:
+                    from PIL import Image
+
+                    seen["pictures"], where = self._keep_pictures(seen["id"], stills), ("", *Image.open(io.BytesIO(stills[0])).size)
+                path, w, h = where
+                card = watcher.read(path, {p["name"].strip().lower() for p in self.db.list_personas()}, step, words, shots=shots, photos=stills or None)
+                for p in card["people"]:
+                    if (n := p.pop("shot", None)) is not None:
+                        p["picture"] = seen["pictures"][n]
+                done = {**seen, "card": {**card, "tall": h > w}, "step": "", "state": "done"}
+                if sent and self._seen is seen:
+                    self.db.set_setting("director_sent", {"seen": done, "brief": None})
+                seen.update(done)
             except writer.Stopped:
                 pass
             except Exception as err:  # noqa: BLE001
-                seen.update(state="failed", error=str(err) if isinstance(err, RuntimeError) else f"The video could not be read: {err}")
+                seen.update(state="failed", error=str(err) if isinstance(err, RuntimeError) else f"{'The photos' if stills else 'The video'} could not be read: {err}")
 
         threading.Thread(target=work, daemon=True, name="director-watch").start()
         return dict(seen)
+
+    def _keep_pictures(self, name: str, pictures: list[bytes]) -> list[str]:
+        """Pictures the user can take people, places and looks from."""
+        folder = self.config.media_dir / "references" / "shots" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        urls = []
+        for i, data in enumerate(filter(None, pictures)):
+            (folder / f"{i}.jpg").write_bytes(data)
+            urls.append(f"/media/references/shots/{name}/{i}.jpg")
+        return urls
+
+    def _photo_jpeg(self, url: str) -> bytes:
+        from PIL import Image, ImageOps
+
+        file = self._resolve_start_image(url)
+        try:
+            with Image.open(file) as im:
+                photo = ImageOps.exif_transpose(im).convert("RGB")  # phones store photos on their side
+        except OSError as exc:
+            raise ValueError("This photo cannot be opened. Try another one.") from exc
+        photo.thumbnail((1080, 1080))
+        box = io.BytesIO()
+        photo.save(box, "JPEG", quality=95)
+        return box.getvalue()
+
+    def reference_pictures(self, url: str, *, most: int = 12) -> dict[str, Any]:
+        """An uploaded photo or video as pictures of one size: the photo itself, or up to `most` moments of the video. No model is used."""
+        if Path(url.split("?")[0]).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+            pictures = [self._photo_jpeg(url)]
+        else:
+            path = self._resolve_clip(url)[0]
+            seconds = probe_video(Path(path))["duration_sec"]
+            if seconds > watcher.LONGEST:
+                raise ValueError(f"This video is {seconds / 60:.1f} minutes long. Use one of up to {watcher.LONGEST // 60} minutes.")
+            pictures = watcher.moments(path, watcher.pick_times(seconds, watcher._cuts(path)), most=most)
+        urls = self._keep_pictures(uuid.uuid4().hex[:12], pictures)
+        if not urls:
+            raise ValueError("No pictures could be taken from this file.")
+        return {"pictures": urls}
+
+    def _reference_file(self, url: str) -> Path:
+        path = safe_resolve_path(self.config.media_dir, url[len("/media/"):]) if re.fullmatch(r"/media/references/shots/[0-9a-f]{12}/\d\d?\.jpg", url) else None
+        if not path or not path.is_file():
+            raise ValueError("That picture is gone. Add the photo or video again.")
+        return path
+
+    def people_from_picture(self, url: str, taken: list[str], keep_face: bool = False) -> dict[str, Any]:
+        """The people in one reference picture. keep_face: the user says they are AI-made or agreed, so the one adult in it becomes a saved character with this face."""
+        path = self._reference_file(url)
+        people = watcher.people_in(path.read_bytes(), {p["name"].strip().lower() for p in self.db.list_personas()} | {t.strip().lower() for t in taken})
+        if not people:
+            raise ValueError("Nobody can be seen clearly in this picture. Try another one.")
+        if not keep_face:
+            return {"people": [{k: p[k] for k in ("name", "role", "look")} for p in people]}
+        if len(people) != 1:
+            raise ValueError("There is more than one person in this picture. Pick one with a single face to keep it.")
+        one = people[0]
+        if one["who"] not in ("man", "woman"):
+            raise ValueError("Only the face of an adult can be kept. Untick the box to add this person with a new face.")
+        saved = self.db.create_persona(one["name"], "", traits=one["look"])
+        folder = self.config.media_dir / "characters" / saved["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, folder / "face.jpg")
+        return {"persona": self._decorate_persona(self.db.update_persona(saved["id"], face_media=str(folder / "face.jpg")))}
 
     def seen(self, watch_id: str) -> dict[str, Any]:
         if self._seen.get("id") != watch_id:
             raise KeyError("That video was replaced by a newer one")
         return dict(self._seen)
+
+    def reference(self, args: dict[str, Any]) -> dict[str, Any]:
+        """The mf_reference tool. Answers within a minute: MCP clients give up on a call that takes longer."""
+        action = str(args["action"])
+        if action == "search":
+            return {"videos": finder.search(str(args.get("query") or "")), "next": "Pick one and call watch with its url as video."}
+        if action == "watch":
+            self._sent = ("watch", self.watch(str(args.get("video") or ""), sent=True)["id"])
+        elif action == "plan":
+            seen = self._seen if self._seen.get("state") == "done" else (self.db.get_setting("director_sent") or {}).get("seen")
+            if not seen:
+                raise ValueError("Watch a video first")
+
+            def keep(brief: dict[str, Any]) -> None:
+                self.db.set_setting("director_sent", {"seen": seen, "brief": {**brief, "state": "done"}})
+
+            self._sent = ("brief", self.start_brief(str(args.get("wish") or ""), kind=str(args.get("kind") or ""), seconds=float(args["seconds"]) if args.get("seconds") else None, card=seen["card"], then=keep)["id"])
+        elif action != "wait":
+            raise ValueError(f"Unknown mf_reference action: {action}")
+        kind, one = self._sent
+        if not one:
+            raise ValueError("Nothing is being read. Call watch first")
+        end = time.monotonic() + 45
+        while (got := self.seen(one) if kind == "watch" else self.brief(one))["state"] == "working" and time.monotonic() < end:
+            time.sleep(0.5)
+        if got["state"] == "working":
+            return {"state": "working", "step": got["step"], "next": "Not finished. Call wait again."}
+        if got["state"] == "failed":
+            return {"state": "failed", "error": got["error"]}
+        if kind == "watch":
+            return {"state": "done", "name": got["name"], "card": got["card"], "next": "The card is on the Director page. Call plan with a wish to make a new story from it."}
+        return {"state": "done", **{k: got[k] for k in ("kind", "seconds", "plan")}, "next": "The plan is on the Director page. The user checks it there and starts the making."}
 
     def stop_watch(self, watch_id: str) -> None:
         if self._seen.get("id") == watch_id:
@@ -1796,6 +2392,10 @@ class MythicStudio:
         if self._brief.get("id") == brief_id:
             self._brief = {}
 
+    def _writer_choice(self, private: bool) -> str | None:
+        chosen = self.db.get_setting("writer_model")
+        return writer.TANDEMIND_LOCAL if private and chosen in (None, "", writer.TANDEMIND_CLOUD) else chosen
+
     def _write_brief(self, brief: dict, kind: str, seconds: float | None, names: list[str], then: Callable[[dict], None] | None = None) -> None:
         def step(text: str) -> None:
             if self._brief is not brief:
@@ -1803,38 +2403,39 @@ class MythicStudio:
             brief["step"] = text
 
         try:
-            idea, model = brief["idea"], None if brief["exact"] else writer.writer_model(self.db.get_setting("writer_model"))
+            idea, model = brief["idea"], None if brief["exact"] else writer.writer_model(self._writer_choice(bool(brief.get("private"))), wake=True)
             seconds = seconds or writer.read_length(idea)
-            found = kind or writer.read_kind(idea, seconds)
-            why = "you chose it" if kind else "from your words" if found else ""
-            better, note = "", "" if model or brief["exact"] else "The writer (Ollama) is not running, so your own words are used."
-            script = sum(bool(who) for who, _, _ in writer.script_lines(idea)) >= 2
-            if model and found not in ("drama", "film"):
-                step("Improving your words")
-                got = writer.improve(idea, names, model)
-                better, note = got["better"], got["note"]
-                if not found:
-                    found, why = got["kind"], "a guess, change it if it is wrong"
-            found = found or "clip"
-            seconds = 0 if found == "photo" else max(1.0, min(15.0 if found == "clip" else writer.LONGEST, seconds or writer.USUAL_SECONDS[found]))
-            plan: dict[str, Any] = {}
-            cast = None
-            if brief["card"]:
-                if not model:
-                    raise RuntimeError("The writer (Ollama) is not running. Start Ollama and try again.")
-                step("Thinking of a new story")
-                new = watcher.retell(brief["card"], idea, names, {p["name"].strip().lower() for p in self.db.list_personas()}, model)
-                idea, cast, script = new["idea"], new["cast"], False
-                why = "like your video"
-            if found in ("drama", "film"):
-                if model and not script:
-                    step("Planning the story")
-                    plan = writer.write_story(idea, found, seconds, names, model, step, cast)
-                else:
-                    shots = writer.from_script(idea)
-                    who = dict.fromkeys([*names, *(s["speaker"] for s in shots if s["speaker"])])
-                    plan = {"title": "", "people": [{"name": n, "look": ""} for n in who], "shots": shots, "note": note}
-                note = plan.pop("note")
+            with writer.desk(model):
+                found = kind or writer.read_kind(idea, seconds)
+                why = "you chose it" if kind else "from your words" if found else ""
+                better, note = "", "" if model or brief["exact"] else "No writer could start, so your own words are used."
+                script = sum(bool(who) for who, _, _ in writer.script_lines(idea)) >= 2
+                if model and found not in ("drama", "film"):
+                    step("Improving your words")
+                    got = writer.improve(idea, names, model)
+                    better, note = got["better"], got["note"]
+                    if not found:
+                        found, why = got["kind"], "a guess, change it if it is wrong"
+                found = found or "clip"
+                seconds = 0 if found == "photo" else max(1.0, min(15.0 if found == "clip" else writer.LONGEST, seconds or writer.USUAL_SECONDS[found]))
+                plan: dict[str, Any] = {}
+                cast = None
+                if brief["card"]:
+                    if not model:
+                        raise RuntimeError("No writer could start. Free the graphics card or start Ollama, and try again.")
+                    step("Thinking of a new story")
+                    new = watcher.retell(brief["card"], idea, names, {p["name"].strip().lower() for p in self.db.list_personas()}, model)
+                    idea, cast, script = new["idea"], new["cast"], False
+                    why = "like your video"
+                if found in ("drama", "film"):
+                    if model and not script:
+                        step("Planning the story")
+                        plan = writer.write_story(idea, found, seconds, names, model, step, cast)
+                    else:
+                        shots = writer.from_script(idea)
+                        who = dict.fromkeys([*names, *(s["speaker"] for s in shots if s["speaker"])])
+                        plan = {"title": "", "people": [{"name": n, "look": ""} for n in who], "shots": shots, "note": note}
+                    note = plan.pop("note")
             step("")
             brief.update(kind=found, why=why, seconds=seconds, better=better, note=note, plan=plan, writer=model or "")
             if then:
@@ -1845,12 +2446,92 @@ class MythicStudio:
         except Exception as err:  # noqa: BLE001
             brief.update(state="failed", error=str(err) if isinstance(err, RuntimeError) else f"The plan could not be made: {err}")
 
-    def make_long_video(self, story: str, *, seconds: float, people: list[str], shape: str = "16:9", quality: str = "good", look: str = "", photos_first: bool = False, one_take: bool = False) -> dict[str, Any]:
+    def practice(self, args: dict[str, Any]) -> dict[str, Any]:
+        """An agent tries what is installed: small tests of every model, then of the LoRAs, then at full quality. Each call goes on where the last one stopped.
+        model_name: only this model. lora_paths: only these LoRAs."""
+        only = str(args.get("model_name") or "").lower()
+        wanted = {str(x).lower() for x in args.get("lora_paths") or []}
+        models = [c for c in self.model_choices() if c["blocker"] is None and not c.get("helper") and not c["adult_only"] and not c.get("far") and c["kind"] in ("photo", "video")]
+        if only and not (models := [c for c in models if only in (c["name"].lower(), c["model_id"].lower())]):
+            raise ValueError("That model cannot be tried here. Take a name from mf_models ready")
+        loras = self.lora_choices()
+        def tests() -> Iterator[tuple[dict, str, str, str]]:
+            if not wanted:
+                for scene in PRACTICE:
+                    yield from ((c, scene, "preview", "") for c in models if scene != "speech" or c["kind"] == "video")
+            for scene in ("people", "action"):
+                for c in models:
+                    for x in loras.get(c["model_id"], []):  # a name that says nothing is for the user to try
+                        chosen = x["path"].lower() in wanted
+                        if (chosen or not wanted) and not x.get("note") and not x["adult_only"] and (chosen or not x["purpose"].startswith(("Other", "Speed"))):
+                            yield c, scene, "preview", x["path"]
+            if not wanted:
+                for scene in PRACTICE:
+                    yield from ((c, scene, "good", "") for c in models if scene != "speech" or c["kind"] == "video")
+        done = self.db.get_setting("practice_done") or {}
+        key = lambda c, scene, quality, lora: "|".join((c["model_id"], scene, quality, Path(lora).name))  # noqa: E731
+        everything = list(tests())
+        left = [t for t in everything if (self.db.get_job(done.get(key(*t), "")) or {}).get("state") not in ("queued", "assigned", "running", "done", "failed")]
+        jobs = []
+        for c, scene, quality, lora in left[: max(1, min(8, int(args.get("count") or 6)))]:
+            photo = c["kind"] == "photo"
+            made = {"quality": quality, **({} if photo else {"duration_sec": 1}), **({"lora_paths": [lora]} if lora else {})}
+            res = self.quick_create(
+                PRACTICE[scene], task="t2i" if photo else "t2v", style="", resolution="720p" if photo else "480p", duration_sec=1, seed=42, steps=12 if photo else 8,
+                model_name=c["model_id"], quality=quality, lora_paths=[lora] if lora else None, project_name=PRACTICE_PROJECT,
+            )
+            done[key(c, scene, quality, lora)] = res["job"]["id"]
+            jobs.append({"id": res["job"]["id"], "state": "queued", "model_name": c["name"], "prompt": PRACTICE[scene], "settings": made})
+        self.db.set_setting("practice_done", done)
+        return {"jobs": jobs, "tried_before": len(everything) - len(left), "still_to_try": len(left) - len(jobs)}
+
+    def _film_job(self, story: str, args: dict[str, Any]) -> dict[str, Any]:
+        """A clip longer than one model can draw: scenes, clips and the joined video, followed like any other job."""
+        if args.get("start_image") or args.get("reference_images"):
+            raise ValueError("A video of more than 8 seconds is made in parts. Leave out the photos; to keep a person the same, pass a saved person in characters.")
+        if self._brief.get("state") == "working":
+            raise ValueError("Another story is being written right now. Try again in a minute.")
+        quality = str(args.get("quality") or "good")
+        brief = self.make_long_video(
+            story, seconds=min(float(args["duration_sec"]), writer.LONGEST), people=[str(x) for x in args.get("characters") or []],
+            shape=str(args.get("aspect") or "16:9"), quality="preview" if quality == "fast" else quality,
+            look=str(args.get("style") or ""), one_take=bool(args.get("one_take")), private=True, finish=str(args.get("finish") or ""),
+        )
+        return {"job": {"id": f"film_{brief['id']}", "state": "queued"}, "model_name": "long video", "note": "Made as short clips that are joined; each part gets the model that suits it"}
+
+    def _film_state(self, job_id: str) -> dict[str, Any]:
+        """state of a long video: writing the story, making the clips, then the path of the joined video."""
+        out = {"id": job_id, "state": "running", "progress": 0.0, "media_path": None, "error": None, "waiting_for": None}
+        project_id = self.db.get_setting(job_id)
+        if not project_id:
+            brief = self._brief if job_id == f"film_{self._brief.get('id')}" else {}
+            if brief.get("state") != "working":
+                out.update(state="failed", error=brief.get("error") or "The story was not finished. Ask for it again.")
+            return {**out, "step": brief.get("step") or ""}
+        proj = self.db.get_project(project_id)
+        if not proj:
+            return {**out, "state": "cancelled"}
+        jobs = list(self.db.last_jobs(project_id).values())
+        ready = sum(j["state"] == "done" for j in jobs)
+        out.update(progress=round(ready / max(1, len(proj["shots"])), 2), step=f"{ready} of {len(proj['shots'])} clips are ready", project_id=project_id)
+        cut = next(iter(self.db.list_cuts(project_id)), None)
+        if any(j["state"] in ("queued", "assigned", "running") for j in jobs):
+            return out
+        if cut and Path(cut["cut_path"]).is_file():
+            return {**out, "state": "done", "progress": 1.0, "media_path": str(Path(cut["cut_path"]).resolve())}
+        if bad := next((j for j in jobs if j["state"] in ("failed", "cancelled")), None):
+            out.update(state=bad["state"], error=bad.get("error") or "One clip was stopped. The others are kept in MythicFrame.")
+        elif why := self.db.get_setting(f"join_error_{project_id}"):
+            out.update(state="failed", error=f"The clips are ready, but joining them failed: {why}")
+        return out
+
+    def make_long_video(self, story: str, *, seconds: float, people: list[str], shape: str = "16:9", quality: str = "good", look: str = "", photos_first: bool = False, one_take: bool = False, private: bool = False, finish: str = "") -> dict[str, Any]:
         """One button: write the scenes, make every clip from the faces and one picture of each place, join them. It goes on when the page is closed.
 
         photos_first: stop after the scene photos, until long_video_clips is called.
         one_take: every clip goes on from the last second of the one before, so there are no cuts.
         """
+        finish = finish and _finish_size(finish, False)
         saved = {p["name"].strip().lower(): p["id"] for p in self.db.list_personas() if p["id"] in set(people)}
 
         def make(brief: dict) -> None:
@@ -1858,17 +2539,28 @@ class MythicStudio:
             for p in plan.get("people") or []:  # the person the user picked, whatever look the writer gave them
                 p["persona_id"] = saved.get(p["name"].strip().lower())
             if not one_take and not photos_first:
-                plan = {**plan, "shots": writer.joined(plan.get("shots") or [], 8.0 if quality == "good" else 12.0)}
+                plan = {**plan, "shots": writer.joined(plan.get("shots") or [], ONE_CLIP)}
             pid = self.make_story({**plan, "kind": "film", "look": look, "shape": shape, "continuous": one_take})["project_id"]
             self.db.set_auto_join(pid, "photos" if photos_first else "join")
-            self.generate_all_pending(pid, "scene-photo" if photos_first else "auto", quality)
+            self.generate_all_pending(pid, "scene-photo" if photos_first else "auto", quality, finish=finish)
             brief["project_id"] = pid
+            self.db.set_setting(f"film_{brief['id']}", pid)
 
         if one_take:
             story = "One unbroken take in one single place, the camera never cuts. " + story
-        return self.start_brief(story, kind="film", seconds=seconds, people=people, then=make)
+        return self.start_brief(story, kind="film", seconds=seconds, people=people, then=make, private=private)
 
-    def long_video_clips(self, project_id: str, quality: str = "good", shot_ids: list[str] | None = None) -> dict[str, Any]:
+    def long_video_clips(
+        self,
+        project_id: str,
+        quality: str = "good",
+        shot_ids: list[str] | None = None,
+        *,
+        finish: str = "",
+        smart_mix: bool = False,
+        batch_by_model: bool = False,
+        allow_nsfw: bool = False,
+    ) -> dict[str, Any]:
         """Make the clips that are missing, or these again; the joined video follows by itself. In one take, what follows a clip starts from it, so it is made again too."""
         if shot_ids:
             again = set(shot_ids)
@@ -1876,7 +2568,15 @@ class MythicStudio:
                 if before["id"] in again and json.loads(shot["options_json"] or "{}").get("continues"):
                     again.add(shot["id"])
             shot_ids = [s["id"] for s in shots if s["id"] in again]
-        made = self.generate_all_pending(project_id, quality=quality, shot_ids=shot_ids)
+        made = self.generate_all_pending(
+            project_id,
+            quality=quality,
+            shot_ids=shot_ids,
+            finish=finish,
+            smart_mix=smart_mix,
+            batch_by_model=batch_by_model,
+            allow_nsfw=allow_nsfw,
+        )
         self.db.set_auto_join(project_id, "join")
         if not made["queued_count"]:
             self._join_long_video(project_id)
@@ -1908,11 +2608,13 @@ class MythicStudio:
             if not name:
                 continue
             persona = saved.get(p.get("persona_id") or "") or self.character_for(name, traits=look)
+            if not persona.get("id"):
+                continue
             cast.append((name, persona))
             wears = str(persona.get("wardrobe") or "").split(",")[0].strip()  # a close-up of hands needs the sleeves too
             self.db.add_bible_entry(proj["id"], "character", name, look if persona["id"] not in saved else f"wears {wears}" if wears else "")
         self.set_film_style(proj["id"], str(plan.get("look") or ""))
-        w, h = _resolve_dimensions("9:16" if kind == "drama" else str(plan.get("shape") or "16:9"), "720p", None, None)
+        w, h = _resolve_dimensions("9:16" if kind == "drama" else str(plan.get("shape") or "16:9"), "480p", None, None)  # the Quality button makes it larger
         episode = None
         if kind == "drama":
             series = self.db.create_drama_series(title)
@@ -1968,8 +2670,8 @@ class MythicStudio:
             f"Directed from zero-LLM blueprint '{planned['blueprint']['name']}' ({len(beat_cards)} beats).",
         )
         for char_name in planned["cast_list"]:
-            self.character_for(char_name)
-            self.db.add_bible_entry(proj["id"], "character", char_name, "")  # the user adds looks; filler would end up in every prompt
+            if self.character_for(char_name).get("id"):
+                self.db.add_bible_entry(proj["id"], "character", char_name, "")  # the user adds looks; filler would end up in every prompt
         if planned["location"]:
             self.db.add_bible_entry(proj["id"], "location", planned["location"], "")
 
@@ -2054,12 +2756,18 @@ class MythicStudio:
             "gates_added": len(gates_created),
         }
 
-    def enqueue_shot(self, shot_id: str, backend: str = "auto", quality: str = "", fresh: bool = False) -> dict:
-        """quality: a Quality button for this shot. backend "scene-photo" makes only the photo the clip will start from.
+    def enqueue_shot(self, shot_id: str, backend: str = "auto", quality: str = "", fresh: bool = False, finish: str = "") -> dict:
+        """quality: a Quality button for this shot. finish: the size it is saved at (it stays with the shot). backend "scene-photo" makes only the photo the clip will start from.
         fresh: try something different (another seed, so also another scene photo)."""
         shot = self.db.get_shot(shot_id)
         if not shot:
             raise KeyError(f"Shot not found: {shot_id}")
+        if finish:
+            photo = shot["task"] == "t2i"
+            finish = _finish_size(finish, photo)
+            size = dict(zip(("width", "height"), _same_shape(int(shot["width"]), int(shot["height"]), finish))) if photo else {}
+            self.db.update_shot(shot_id, options_json=json.dumps({**json.loads(shot.get("options_json") or "{}"), "finish": finish}), **size)
+            shot = self.db.get_shot(shot_id)
         if quality:
             self._use_quality(shot, quality)
         if fresh:
@@ -2073,6 +2781,25 @@ class MythicStudio:
     def _photo_settings(self, quality: str) -> dict[str, Any] | None:
         found = {q["id"]: q for q in self.quality_choices()["photo"]}
         return found.get(quality) or next(iter(found.values()), None)
+
+    def _qwen_photo_settings(self) -> dict[str, Any] | None:
+        models = self.db.list_models()
+        overrides = self.db.list_model_overrides()
+        for m in models:
+            if m.get("architecture") == "qwen-image" and Path(str(m.get("path") or "")).is_file():
+                try:
+                    stack = resolve_stack_for_request(m["id"], models, overrides)
+                    speed = stack.lora_paths or []
+                    return {
+                        "model_id": m["id"],
+                        "steps": (distilled_steps(speed) or 8) if speed else 25,
+                        "lora_paths": speed,
+                        "accel_profile": "quality",
+                        "architecture": "qwen-image",
+                    }
+                except Exception:
+                    continue
+        return None
 
     def _use_quality(self, shot: dict, quality: str) -> None:
         """Give a shot the tested settings behind a Quality button. A model the user picked for it stays."""
@@ -2088,23 +2815,28 @@ class MythicStudio:
         fields: dict[str, Any] = {}
         if choice and shot.get("model_name") in (None, "", "auto", choice["model_id"]):
             fields = {"model_name": choice["model_id"], "steps": choice["steps"]}
-            opts.update(lora_paths=choice["lora_paths"], accel_profile=choice["accel_profile"])
+            own = [ref for ref in opts.get("lora_paths") or [] if distilled_steps([ref]) is None]  # a look or a character stays, the speed comes from the button
+            opts.update(lora_paths=[*choice["lora_paths"], *own], accel_profile=choice["accel_profile"])
+        elif not photo and quality != "preview":  # another model: its own steps, drawn at full size instead of small and enlarged
+            opts["accel_profile"] = "quality"
         if not photo:
             if opts.get("photo_first") or not (opts.get("characters") and self._reference_model()):
                 opts["photo_first"] = "fast" if quality == "preview" else "best"
-            if quality != "preview":
-                size = _same_shape(int(shot["width"]), int(shot["height"]), "1080p" if quality == "best" else "720p")
-                if min(size) > min(shot["width"], shot["height"]):
-                    fields["width"], fields["height"] = size
+            size = _same_shape(int(shot["width"]), int(shot["height"]), {"preview": "480p", "best": "1080p"}.get(quality, "576p"))  # best is drawn at 720p and enlarged
+            if min(size) > min(shot["width"], shot["height"]):
+                fields["width"], fields["height"] = size
         self.db.update_shot(shot["id"], options_json=json.dumps(opts), **fields)
 
     def character_for(self, name: str, *, traits: str = "", marks: str = "", wardrobe: str = "") -> dict:
         """The saved character with this name and look, made when it is new. A different look means a different person."""
-        same = [p for p in self.db.list_personas() if p["name"].strip().lower() == name.strip().lower()]
+        clean = name.strip()
+        if not clean or _JUNK_PERSONA_HEADING.match(clean):
+            return {"id": "", "name": clean, "traits": traits, "marks": marks, "wardrobe": wardrobe, "face_media": ""}
+        same = [p for p in self.db.list_personas() if p["name"].strip().lower() == clean.lower()]
         for p in same:
             if not traits.strip() or not p["traits"].strip() or p["traits"].strip().lower() == traits.strip().lower():
                 return p
-        return self.db.create_persona(name, "", traits=traits, marks=marks, wardrobe=wardrobe)
+        return self.db.create_persona(clean, "", traits=traits, marks=marks, wardrobe=wardrobe)
 
     def _people_in(self, shot: dict, opts: dict, bible: list[dict]) -> list[dict]:
         """Whose photos this shot needs: chosen for it, tagged @Name, or in the project's cast and named in the shot."""
@@ -2117,7 +2849,7 @@ class MythicStudio:
             name = p["name"].strip()
             key = name.lower()
             if p["id"] in chosen or (name and key not in found and not chosen and (named(name, "@") or (key in cast and (named(name) or named(name, "@"))))):
-                found[key] = {"name": name, "id": p["id"], "photo": p.get("face_media"), "persona": p}
+                found[key] = {"name": name, "id": p["id"], "photo": (p["id"] in chosen and opts.get("person_photo")) or p.get("face_media"), "persona": p}
         for key, e in cast.items():  # a photo added straight to the Story Bible
             path = self._local_media(e.get("ref_media"))
             if path and key not in found and (named(e["name"]) or named(e["name"], "@")):
@@ -2170,18 +2902,39 @@ class MythicStudio:
                 faces.append(path)
         return faces
 
-    def _scene_photo(self, shot: dict, opts: dict, prompt: str, people: list[dict], backend: Any, job_id: str, report: Any) -> str:
+    def _qwen_ref_pack(self, people: list[dict], faces: list[str]) -> tuple[list[str], bool, str]:
+        """Prepend primary character's full-body reference as picture 1 for 1- or 2-character Qwen-Image renders."""
+        if len(people) not in (1, 2) or not faces:
+            return faces, False, ""
+        per = people[0].get("persona") or {}
+        bp = per.get("body_preset") or ""
+        bp_clean = "" if bp.lower() in ("", "editorial neutral") else bp
+        body_desc = ", ".join(x.strip() for x in (bp_clean, per.get("marks") or "") if x and x.strip())
+        body_path = self._local_media(per.get("body_media"))
+        if body_path and body_path != faces[0]:
+            return [body_path, *faces], True, body_desc
+        return faces, False, body_desc
+
+    def _scene_photo(self, shot: dict, opts: dict, prompt: str, people: list[dict], backend: Any, job_id: str, report: Any, *, prefer_qwen: bool = False) -> str:
         """The photo a clip starts from. Kept with the shot, so the storyboard photo is the one that gets animated."""
         faces = self._faces(people, backend, job_id, report)
-        key = hashlib.sha256(json.dumps([prompt, shot["seed"], shot["width"] > shot["height"], faces]).encode()).hexdigest()[:16]
+        settings = (self._qwen_photo_settings() if prefer_qwen else None) or self._photo_settings("fast" if faces else opts.get("photo_first") or "fast")
+        arch = (settings or {}).get("architecture")
+        if not arch and settings:
+            arch = next((m.get("architecture") for m in self.db.list_models() if m.get("id") == settings.get("model_id")), None)
+        has_body_ref = False
+        body_desc = ""
+        if arch == "qwen-image":
+            faces, has_body_ref, body_desc = self._qwen_ref_pack(people, faces)
+        key = hashlib.sha256(json.dumps([prompt, shot["seed"], shot["width"] > shot["height"], faces, (settings or {}).get("model_id"), body_desc]).encode()).hexdigest()[:16]
         made = opts.get("scene_photo") or {}
         if made.get("key") == key and Path(str(made.get("path"))).is_file():
             return made["path"]
         path = self._make_photo(
-            backend, job_id, "scene", scene_prompt(prompt, [p["name"] for p in people]), _same_shape(shot["width"], shot["height"], "1080p"), faces,
-            self._photo_settings("fast" if faces else opts.get("photo_first") or "fast"), shot["seed"], self.config.media_dir / "takes" / shot["project_id"], report,
+            backend, job_id, "scene", scene_prompt(prompt, [p["name"] for p in people], arch, has_body_ref=has_body_ref, body_desc=body_desc),
+            _same_shape(shot["width"], shot["height"], "1080p"), faces, settings, shot["seed"], self.config.media_dir / "takes" / shot["project_id"], report,
         )
-        opts["scene_photo"] = {"key": key, "path": path}
+        opts["scene_photo"] = {"key": key, "path": path, "model": next((m["path"] for m in self.db.list_models() if m["id"] == (settings or {}).get("model_id")), None)}
         self.db.update_shot(shot["id"], options_json=json.dumps(opts))
         return path
 
@@ -2281,11 +3034,16 @@ class MythicStudio:
         quality: str = "",
         source_video: str | None = None,
         source_start: float = 0.0,
+        person_photo: str | None = None,
+        finish: str = "",
     ) -> dict:
-        """source_video: put the one person in characters into this clip; the prompt then says who is replaced. lora_paths: "path" or "path@strength"; None keeps the LoRAs paired with the model, [] uses none.
+        """person_photo: draw the one person in characters from this photo instead of their saved face. source_video: put the one person in characters into this clip; the prompt then says who is replaced. lora_paths: "path" or "path@strength"; None keeps the LoRAs paired with the model, [] uses none.
         characters: ids of saved characters to show (or write @Name in the prompt). photo_first: "fast" or "best" makes a photo
-        of the scene and animates it; leave it empty with characters, their own photos keep the face better. quality: preview, good or best (photos: fast, best) chooses the tested model and settings."""
+        of the scene and animates it; leave it empty with characters, their own photos keep the face better. quality: preview, good or best (photos: fast, best) chooses the tested model and settings.
+        finish: the size it is saved at, 720p to 1440p (photos also 2160p); a clip is drawn at the size of its quality and enlarged."""
         clean_prompt = prompt.strip()
+        if finish:
+            finish = _finish_size(finish, task == "t2i")
         if not clean_prompt:
             raise ValueError("Prompt cannot be empty")
         if task not in ("t2v", "i2v", "t2i"):
@@ -2294,6 +3052,8 @@ class MythicStudio:
         chosen_model = model_name.strip() if isinstance(model_name, str) and model_name.strip() else None
         if chosen_model and chosen_model.lower() == "auto":
             chosen_model = None
+        if chosen_model:  # Tandemind picks by name; everything below, like the tested quality settings, goes by id
+            chosen_model = next((c["model_id"] for c in self.model_choices() if c["name"].lower() == chosen_model.lower()), chosen_model)
         if recipe_id:
             rcp = self.db.get_recipe(recipe_id)
             if rcp:
@@ -2377,7 +3137,7 @@ class MythicStudio:
                 raise ValueError(f"No saved character has the id {str(who)[:40]!r}")
         if photo_first not in ("", "fast", "best"):
             raise ValueError('photo_first must be "fast" or "best"')
-        options.update(characters=characters or None, photo_first=photo_first or None)
+        options.update(characters=characters or None, photo_first=photo_first or None, person_photo=self._resolve_start_image(person_photo) if person_photo else None)
         if source_video:
             options.update(source_video=source_video, source_start=max(0.0, float(source_start)))
         title = clean_prompt[:32].strip() or ("Photo" if task == "t2i" else "Video Clip")
@@ -2395,7 +3155,7 @@ class MythicStudio:
             model_name=chosen_model,
             options=options,
         )
-        job = self.enqueue_shot(shot["id"], backend=backend, quality=quality)
+        job = self.enqueue_shot(shot["id"], backend=backend, quality=quality, finish=finish)
         return {
             "project_id": proj["id"],
             "shot": shot,
@@ -2427,10 +3187,13 @@ class MythicStudio:
         model_name: str | None = None,
         steps: int = 12,
         quality: str = "",
+        photo: str | None = None,
+        clothes: str = "",
     ) -> dict:
         persona = self.db.get_persona(persona_id)
         if not persona:
             raise KeyError(f"Persona not found: {persona_id}")
+        persona["wardrobe"] = persona["wardrobe"] or clothes
         if step == "face":
             prompt = portrait_prompt(persona["name"], persona["traits"], persona["marks"], persona["wardrobe"])
             width, height = 1024, 1024
@@ -2442,9 +3205,11 @@ class MythicStudio:
             width, height = 768, 1152
             field = "body_media"
         elif step == "sheet":
+            body_desc = persona["body_preset"] if (persona.get("body_preset") or "").lower() not in ("", "editorial neutral") else ""
+            extra = ", ".join(x for x in (persona.get("traits"), body_desc, persona.get("marks")) if x)
             compiled = compile_asset_sheet(
                 "character",
-                f"{persona['name']} ({persona['trigger_word']}), {persona['traits']}, wearing {persona['wardrobe'] or 'neutral studio wear'}",
+                f"{persona['name']} ({persona['trigger_word']}), {extra}, wearing {persona['wardrobe'] or 'neutral studio wear'}",
                 ["portrait", "left_portrait", "front", "left_side", "back", "expressions"],
                 panel_height=768,
             )
@@ -2464,12 +3229,59 @@ class MythicStudio:
             steps=steps,
             model_name=model_name,
             quality=quality,
-            characters=None if step == "face" or not persona.get("face_media") else [persona_id],
+            characters=[persona_id] if photo or (step != "face" and persona.get("face_media")) else None,
+            person_photo=photo,
             seed=None if step == "face" else 7,
             project_name=f"Persona: {persona['name']}",
         )
         self._persona_hooks[res["job"]["id"]] = (persona_id, field)
         return {"persona_id": persona_id, "step": step, "job_id": res["job"]["id"], "project_id": res["project_id"]}
+
+    def references_from_photo(self, persona_id: str, url: str, parts: list[str], *, model_name: str | None = None) -> dict:
+        """The missing reference photos of a character, all drawn from one chosen photo of them. An empty Face, Full Body or Sheet place is filled; the rest become extra references."""
+        persona = self.db.get_persona(persona_id)
+        if not persona:
+            raise KeyError(f"Persona not found: {persona_id}")
+        photo = self._resolve_start_image(url)
+        if model_name and self._model_family(model_name, "t2i") not in ("sensenova", "qwen-image"):
+            raise ValueError("This photo model cannot copy a person from a photo. Choose Auto Smart, SenseNova or Qwen-Image.")
+        parts = list(dict.fromkeys(str(x) for x in parts))
+        if not parts or (unknown := [x for x in parts if x not in PHOTO_VIEWS]):
+            raise ValueError(f"Choose what to make: {', '.join(PHOTO_VIEWS)}" + (f". Not known: {', '.join(unknown)}" if parts else ""))
+        try:
+            clothes = persona["wardrobe"] or watcher.part_in(_small_jpeg(photo))["clothes"]
+        except (RuntimeError, OSError, ValueError, KeyError):  # nobody can look now: plain clothes do
+            clothes = ""
+        clothes = clothes or "a plain grey t-shirt, blue jeans and white shoes"
+        look = ", ".join(x for x in (persona["traits"], persona["marks"]) if x)
+        jobs = []
+        for n, part in enumerate(parts):
+            step, view = PHOTO_VIEWS[part]
+            if step and not persona.get(f"{step}_media"):
+                jobs.append({"id": self.run_persona_step(persona_id, step, model_name=model_name, quality="good", photo=photo, clothes=clothes)["job_id"], "part": part})
+                continue
+            res = self.quick_create(
+                f"Photo of {persona['name']}, the same person as in the reference photo{', ' + look if look else ''}, wearing {clothes}. {view} One person, one single photo, plain light grey background, soft daylight.",
+                task="t2i", style="", resolution="custom", width=768, height=1024, model_name=model_name, seed=700 + n * 17, quality="good",
+                characters=[persona_id], person_photo=photo, project_name=f"Persona: {persona['name']}",
+            )
+            self.db.add_dataset_item(persona_id, part, f"{persona['name']}, {view.rstrip('.').lower()}, wearing {clothes}", shot_id=res["shot"]["id"], job_id=res["job"]["id"])
+            jobs.append({"id": res["job"]["id"], "part": part})
+        return {"persona_id": persona_id, "jobs": jobs}
+
+    def sort_reference(self, item_id: str) -> dict:
+        """Look at one extra reference and give it the right body part. It moves to Face, Full Body or Sheet when that place is still empty."""
+        item = self.db.get_dataset_item(item_id)
+        if not item or not item.get("media_path"):
+            raise KeyError("That reference is gone")
+        part = watcher.part_in(_small_jpeg(item["media_path"]))["part"]
+        step = {"Face Close-up": "face", "Full Body": "body", "Character Sheet": "sheet"}.get(part)
+        if step and not (self.db.get_persona(item["persona_id"]) or {}).get(f"{step}_media"):
+            self.db.update_persona(item["persona_id"], **{f"{step}_media": item["media_path"]})
+            self.db.delete_dataset_item(item_id)
+            return {"part": part, "moved": True}
+        self.db.update_dataset_item(item_id, label=part)
+        return {"part": part, "moved": False}
 
     def generate_dataset_batch(
         self,
@@ -2538,7 +3350,18 @@ class MythicStudio:
         target.write_bytes(raw)
         return str(target)
 
-    def generate_all_pending(self, project_id: str, backend: str = "auto", quality: str = "", shot_ids: list[str] | None = None) -> dict:
+    def generate_all_pending(
+        self,
+        project_id: str,
+        backend: str = "auto",
+        quality: str = "",
+        shot_ids: list[str] | None = None,
+        *,
+        finish: str = "",
+        smart_mix: bool = False,
+        batch_by_model: bool = False,
+        allow_nsfw: bool = False,
+    ) -> dict:
         """shot_ids: make exactly these again, whatever they have; otherwise every shot without a clip."""
         proj = self.db.get_project(project_id)
         if not proj:
@@ -2549,11 +3372,17 @@ class MythicStudio:
             finished = {s["id"] for s in proj["shots"] if s["task"] == "t2i" or self._scene_photo_url(s)}
         else:  # a rejected take asks for another try
             finished = {t["shot_id"] for t in proj["takes"] if t["status"] != "rejected"}
+        pending = [dict(shot) for shot in proj["shots"] if shot["id"] not in finished]
+        if smart_mix and backend != "scene-photo":
+            choices = self.model_choices()
+            for shot in pending:
+                if shot.get("model_name") in (None, "", "auto"):
+                    if picked := smart_mix_model_for_shot(shot, choices, allow_nsfw=allow_nsfw):
+                        self.db.update_shot(shot["id"], model_name=picked)
+                        shot["model_name"] = picked
         queued = []
-        for shot in proj["shots"]:
-            if shot["id"] in finished:
-                continue
-            queued.append(self.enqueue_shot(shot["id"], backend=backend, quality=quality, fresh=shot_ids is not None and any(t["shot_id"] == shot["id"] for t in proj["takes"])))
+        for shot in order_shots_for_queue(pending, batch_by_model and backend != "scene-photo"):
+            queued.append(self.enqueue_shot(shot["id"], backend=backend, quality=quality, finish=finish, fresh=shot_ids is not None and any(t["shot_id"] == shot["id"] for t in proj["takes"])))
         return {"queued_count": len(queued), "jobs": queued}
 
     def render_cut(
@@ -2621,6 +3450,7 @@ class MythicStudio:
                         self._join_long_video(done["project_id"])
                     except Exception as exc:  # noqa: BLE001 - the clip itself is fine
                         logging.getLogger(__name__).warning("Joining %s failed: %s", done["project_id"], exc)
+                        self.db.set_setting(f"join_error_{done['project_id']}", str(exc)[:300])
             except JobCancelled:
                 pass
             except Exception as exc:
@@ -2643,13 +3473,13 @@ class MythicStudio:
         _release_vram()
         state, good = "running", 0
         while good < 2:  # two looks in a row, so a short gap between another program's own jobs is left alone
-            free = (engine_config._probe_nvidia_smi() or {}).get("vram_free_mib")
-            if free is None:  # no reading: let the render decide
-                free = needed_mib
-            good = good + 1 if free >= needed_mib else 0
-            if not self.db.move_job(job_id, state, "queued", {"allowed": False, "status": "waiting", "reasons": [GpuBusy.text(free, needed_mib)]}):
+            card = engine_config._probe_nvidia_smi() or {}
+            good = 0 if card_is_busy(card, needed_mib) else good + 1
+            if not self.db.move_job(job_id, state, "queued", {"allowed": False, "status": "waiting", "reasons": [GpuBusy.text(card.get("vram_free_mib", needed_mib), needed_mib, bool(card.get("chat_model")))]}):
                 raise JobCancelled
             state = "queued"
+            if card.get("chat_model"):
+                self._yield_external_llm(job_id, needed_mib)  # the first request can get lost while the PC is busy
             if self._closing.wait(GPU_WAIT_SECONDS):
                 raise JobCancelled  # stays queued for the next start
         if not self.db.move_job(job_id, "queued", "running", admission):
@@ -2689,6 +3519,9 @@ class MythicStudio:
             effective_model_path = resolved_stack.diffusion_path if resolved_stack else model_ref_raw
             if effective_model_path.lower() == "auto":
                 effective_model_path = None
+            effective_arch = resolved_stack.architecture if resolved_stack else None
+            if requested_backend == "auto" and effective_model_path and effective_model_path.lower().endswith(".gguf") and effective_arch != "wan":
+                backend = self.registry.resolve("sd_cpp")
             if requested_backend == "auto" and backend.name == "ffmpeg_local":
                 if effective_model_path:
                     # A chosen model must never "succeed" as an FFmpeg test pattern.
@@ -2734,7 +3567,9 @@ class MythicStudio:
             )
             return
 
-        if not self.vram.acquire_gpu(job_id, backend.required_vram_mib):
+        with self._photo_turn:
+            got_card = self.vram.acquire_gpu(job_id, backend.required_vram_mib)
+        if not got_card:
             self.db.update_job(job_id, state="failed", error="GPU currently held by another job")
             return
 
@@ -2767,6 +3602,8 @@ class MythicStudio:
                 vocoder_path=resolved_stack.vocoder_path if resolved_stack else None,
                 inference_preset=resolved_stack.inference_preset if resolved_stack else None,
                 hires_fix=bool(opts.get("hires_fix")),
+                finish_size=_same_shape(int(shot["width"]), int(shot["height"]), opts["finish"].partition("+")[0]) if opts.get("finish") else None,
+                detail_files=self._detail_files() if str(opts.get("finish") or "").endswith("+detail") and shot["task"] != "t2i" else None,
                 face_finder=self._face_finder(),
                 negative_prompt=opts.get("negative_prompt") or "",
                 accel_profile=opts.get("accel_profile") or "balanced",
@@ -2790,6 +3627,7 @@ class MythicStudio:
                 self.db.update_job(job_id, progress=progress)
 
             local = backend.name == "torch_cuda" and resolved_stack is not None and self._photo_settings("fast") is not None
+            starts = wan_kind(req.model_path) if req.architecture == "wan" else None  # a big Wan works from words or from a photo, not both
             swap = opts.get("source_video")
             people = self._people_in({**shot, "prompt": ""}, opts, []) if swap else self._people_in(shot, opts, bible_entries) if local and not (req.start_image or req.reference_images) else []
             before = self._take_before(shot) if opts.get("continues") and req.task != "t2i" and not swap else None
@@ -2818,14 +3656,33 @@ class MythicStudio:
                 qwen = req.architecture == "qwen-image"  # its first portrait takes the slow way for real skin, and every later photo keeps that skin
                 own = {"model_id": resolved_stack.model_id, "steps": 25, "lora_paths": [], "accel_profile": req.accel_profile} if qwen else None
                 faces = self._faces(people, backend, job_id, report, own)
-                req = replace(req, reference_images=faces, prompt=scene_prompt(req.prompt, [p["name"] for p in people], req.architecture))
+                has_body_ref = False
+                body_desc = ""
+                if qwen:
+                    faces, has_body_ref, body_desc = self._qwen_ref_pack(people, faces)
+                req = replace(req, reference_images=faces, prompt=scene_prompt(req.prompt, [p["name"] for p in people], req.architecture, has_body_ref=has_body_ref, body_desc=body_desc))
                 quick = self._photo_settings("fast")
-                if faces and qwen and not req.lora_paths:  # 25 steps without its 8-step LoRA burnt the picture in 2 of 3 scenes with a person
+                if faces and qwen and not req.lora_paths:  # 25+ steps with its 8-step LoRA burnt the picture unless steps matched
                     speed = resolve_stack_for_request(resolved_stack.model_id, self.db.list_models()).lora_paths
-                    req = replace(req, lora_paths=speed or None)
+                    if speed:
+                        req = replace(req, lora_paths=speed, steps=distilled_steps(speed) or 8)
                 if faces and req.architecture == "sensenova" and not req.lora_paths and quick["lora_paths"]:  # 8 steps keep the face better than 50 (match 0.53 against 0.32, 5 of 5 pairs)
                     req = replace(req, steps=quick["steps"], lora_paths=quick["lora_paths"])
-            elif (people or opts.get("place")) and local and not (req.start_image or req.reference_images) and req.task == "t2v" and req.architecture == "minimax-h3" and not (photo_only or opts.get("photo_first") or opts.get("scene_photo")) and self._reference_model():
+            elif people and req.task == "t2i":
+                # Text-only photo models (Z-Image / SDXL) have no native face-lock: inject saved character description so the model knows who is in the shot.
+                undressed = bool(re.search(r"\b(naked|nude|nudity|topless|bikini|lingerie|underwear|swimsuit|undressed)\b", req.prompt, re.I))
+                descs = []
+                for item in people:
+                    per = item.get("persona") or {}
+                    bits = [per.get("traits") or "", per.get("body_preset") if (per.get("body_preset") or "").lower() not in ("", "editorial neutral") else "", per.get("marks") or ""]
+                    if not undressed and per.get("wardrobe"):
+                        bits.append(f"wearing {per['wardrobe']}")
+                    desc = ", ".join(b.strip() for b in bits if b and b.strip())
+                    if desc:
+                        descs.append(f"{item['name']} ({desc})")
+                if descs:
+                    req = replace(req, prompt=f"{', '.join(descs)}. {req.prompt}")
+            elif (people or opts.get("place")) and local and not (req.start_image or req.reference_images) and req.task == "t2v" and req.architecture == "minimax-h3" and not (photo_only or opts.get("photo_first") or opts.get("scene_photo")) and self._reference_model() and not ADULT_ONLY.search(Path(req.model_path).name):
                 # Their own photos keep the face twice as well as a photo of the scene (match 0.57 against 0.24) and save a step.
                 faces = self._faces(people, backend, job_id, report)
                 place = self._place_photo(shot, opts, bible_entries, backend, job_id, report) if len(faces) < 3 else None  # three pictures at most
@@ -2835,8 +3692,11 @@ class MythicStudio:
                         replace(req, prompt=req.prompt.replace("@", "")), [x for x in (*faces, place) if x], [p["name"] for p in people],
                         place=bool(place), nobody_else=alone,
                     )
-            elif local and req.task == "t2v" and not (req.start_image or req.reference_images) and (people or photo_only or opts.get("photo_first")):
-                photo = self._scene_photo(shot, opts, req.prompt, people, backend, job_id, report)
+            elif local and req.task == "t2v" and not (req.start_image or req.reference_images) and (people or photo_only or starts == "photo" or (opts.get("photo_first") and starts != "text")):
+                if starts == "text" and not photo_only:
+                    raise RuntimeError("This Wan model works from words only, so it cannot keep a person's face. Choose a Wan that starts from a photo, or MiniMax H3.")
+                prefer_qwen = bool(ADULT_ONLY.search(Path(req.model_path).name) or any((p.get("persona") or {}).get("body_media") for p in people) or starts == "photo")
+                photo = self._scene_photo(shot, opts, req.prompt, people, backend, job_id, report, prefer_qwen=prefer_qwen)
                 if photo_only:
                     self.db.update_job(job_id, state="done", progress=1.0)
                     return
@@ -2890,7 +3750,7 @@ class MythicStudio:
             if hook:
                 p_id, p_field = hook
                 self.db.update_persona(p_id, **{p_field: str(res.media_path)})
-            if resolved_stack is not None:
+            if resolved_stack is not None and (self.db.get_project(shot["project_id"]) or {}).get("name") != PRACTICE_PROJECT:  # a test is not the user's choice for Auto
                 self._remember_pairing("last_working_pairing", self._build_pairing_snapshot(resolved_stack.to_dict()))
             self.db.update_job(job_id, state="done", progress=1.0, take_id=take["id"])
         finally:
@@ -3015,13 +3875,43 @@ class MythicStudio:
             "reference_images": args.get("reference_images") or None,
             "reference_model": str(args.get("reference_model") or ""),
             "quality": str(args.get("quality") or ""),
+            "finish": str(args.get("finish") or ""),
             "photo_first": str(args.get("photo_first") or ""),
             "lora_paths": args.get("lora_paths"),
             "recipe_id": args.get("recipe_id") or None,
         }
 
+    def _character_summaries(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": p["id"],
+                "name": p["name"],
+                "traits": p.get("traits") or "",
+                "body_preset": p.get("body_preset") or "",
+                "has_face": bool(p.get("face_media")),
+                "has_body": bool(p.get("body_media")),
+            }
+            for p in self.db.list_personas()
+        ]
+
+    def _resolve_character_refs(self, refs: list[Any] | None) -> list[str] | None:
+        if not refs:
+            return None
+        personas = self.db.list_personas()
+        by_id = {p["id"]: p["id"] for p in personas}
+        by_name = {p["name"].strip().lower(): p["id"] for p in personas if p.get("name")}
+        out: list[str] = []
+        for raw in refs:
+            key = str(raw).strip()
+            pid = by_id.get(key) or by_name.get(key.lower()) or key
+            if pid and pid not in out:
+                out.append(pid)
+        return out or None
+
     def dispatch_tool(self, name: str, args: dict[str, Any]) -> Any:
         args = {k: v for k, v in args.items() if v is not None}  # null means "not given"
+        if isinstance(args.get("characters"), list):
+            args["characters"] = self._resolve_character_refs(args["characters"])
         if name in ("mf_create", "quick_create") and args.get("task") == "i2v" and not (args.get("start_image") or args.get("end_image")):
             raise ValueError("i2v needs start_image (path of the photo to animate), end_image, or both")
         # --- Core 8 Smart-Router MCP Tools (Local 7B-32B & Frontier Token-Lean) ---
@@ -3035,11 +3925,22 @@ class MythicStudio:
                 "queue_depth": h["queue_depth"],
                 "vram_busy": h["vram"]["busy"],
                 "model_count": len(self.db.list_models()),
+                "new_models": len(self.unlabelled_models()),
                 "backends": [{k: b[k] for k in ("name", "available", "kind")} for b in h["backends"]],
+                "characters": self._character_summaries(),
             }
         if name == "mf_create":
+            if args.get("task") == "practice":
+                return self.practice(args)
             prompt_text = str(args["prompt"])
             task = str(args.get("task", "t2v"))
+            if task in ("t2v", "i2v") and not args.get("resolution") and not args.get("finish"):
+                args = {**args, "finish": "1080p"}  # the same as the pages
+            wants = float(args.get("duration_sec") or 0)
+            if task == "t2v" and not args.get("source_video") and wants > ONE_CLIP:
+                return self._film_job(prompt_text, args)
+            if not any(args.get(k) for k in ("quality", "steps", "accel_profile", "recipe_id", "hires_fix", "source_video")) and task != "batch_4x":
+                args = {**args, "quality": "fast" if task == "t2i" else "good"}  # tested settings, not the leftovers of the older defaults
             if bool(args.get("auto_compile", False)):
                 comp = self.compile_prompt_for_model(
                     prompt_text,
@@ -3059,7 +3960,7 @@ class MythicStudio:
             return self.quick_create(
                 prompt_text,
                 task=task,
-                resolution=str(args.get("resolution", "480p")),
+                resolution=str(args.get("resolution") or ("1080p" if task == "t2i" else "480p")),
                 accel_profile=str(args.get("accel_profile", "balanced")),
                 **self._create_options(args),
             )
@@ -3070,6 +3971,11 @@ class MythicStudio:
             jid = str(args["job_id"])
             if action == "get":
                 return self.dispatch_tool("get_job", {"job_id": jid})
+            if action == "wait":  # under a minute: MCP clients give up on a call that takes longer
+                end = time.monotonic() + 45
+                while (job := self.dispatch_tool("get_job", {"job_id": jid}))["state"] in ("queued", "assigned", "running") and time.monotonic() < end:
+                    time.sleep(1)
+                return job
             if action == "cancel":
                 return self.dispatch_tool("cancel_job", {"job_id": jid})
             if action == "retry":
@@ -3079,6 +3985,8 @@ class MythicStudio:
             return self.dispatch_tool("compile_model_prompt", args)
         if name == "mf_project":
             action = str(args["action"])
+            if action == "list_characters":
+                return self._character_summaries()
             if action == "list":
                 return self.db.list_projects()
             if action == "create":
@@ -3142,9 +4050,9 @@ class MythicStudio:
             if action == "plan_drama":
                 return self.dispatch_tool("create_drama_episode", args)
             if action == "drama_photos":
-                return self.render_drama_episode(str(args["episode_id"]), "scene-photo", str(args.get("quality") or "good"))
+                return self.render_drama_episode(str(args["episode_id"]), "scene-photo", str(args.get("quality") or "good"), finish=str(args.get("finish") or ""))
             if action == "render_drama":
-                return self.render_drama_episode(str(args["episode_id"]), "auto", str(args.get("quality") or "good"))
+                return self.render_drama_episode(str(args["episode_id"]), "auto", str(args.get("quality") or "good"), finish=str(args.get("finish") or ""))
             if action == "export_drama":
                 return self.dispatch_tool("export_drama_episode", args)
             if action == "edit_clip":
@@ -3154,10 +4062,22 @@ class MythicStudio:
                     raise ValueError("edit_chain needs operations")
                 return self.run_edit_room_operation(str(args["input_path"]), operations=args["operations"])
             raise ValueError(f"Unknown mf_drama_edit action: {action}")
+        if name == "mf_reference":
+            return self.reference(args)
         if name == "mf_models":
             action = str(args["action"])
+            if action == "new":
+                self.pick_up_new_files()
+                rows = self.unlabelled_models()
+                return {"left": len(rows), "files": rows[:10], "purposes": LORA_GROUPS,
+                        "next": "Label these files in one call: action=label with labels = a list of {model_id, adult, purpose for a LoRA, about in one plain line: what it is, not whether it runs}. Then call new again until left is 0." if rows else "Everything is labelled."}
+            if action == "label":
+                return self.label_models(args.get("labels") or [args])
             if action == "ready":
-                return {"choices": self.model_choices(), "loras": self.lora_choices()}
+                self.pick_up_new_files()
+                choices = [c for c in self.model_choices() if c["blocker"] is None and not c.get("helper")]
+                loras = self.lora_choices()
+                return {"choices": choices, "qualities": self.quality_choices(), "loras": {c["model_id"]: [x for x in loras.get(c["model_id"], []) if not x.get("note")] for c in choices}}
             if action == "list":
                 return self.db.list_models()
             if action == "scan":
@@ -3232,6 +4152,16 @@ class MythicStudio:
         if name == "generate_take":
             job = self.enqueue_shot(str(args["shot_id"]), str(args.get("backend", "auto")))
             return {"job_id": job["id"], "state": job["state"], "shot_id": job["shot_id"]}
+        if name in ("get_job", "cancel_job") and str(args["job_id"]).startswith("film_"):
+            film = self._film_state(str(args["job_id"]))
+            if name == "cancel_job" and film["state"] == "running":
+                if not film.get("project_id"):
+                    self._brief = {}  # the writer stops at its next step
+                for j in self.db.last_jobs(film.get("project_id") or "").values():
+                    if j["state"] in ("queued", "assigned", "running"):
+                        self.db.cancel_job(j["id"])
+                film["state"] = "cancelled"
+            return film
         if name == "get_job":
             job = self.db.get_job(str(args["job_id"]))
             if not job:
@@ -3245,7 +4175,7 @@ class MythicStudio:
                 "take_id": job["take_id"],
                 "media_path": str(Path(take["media_path"]).resolve()) if take.get("media_path") else None,
                 "error": job["error"],
-                "waiting_for": job["admission"]["reasons"][0] if job["state"] == "queued" and job["admission"].get("status") == "waiting" else None,
+                "waiting_for": job["admission"]["reasons"][0] + CARD_BUSY_ADVICE if job["state"] == "queued" and job["admission"].get("status") == "waiting" else None,
             }
         if name == "cancel_job":
             job = self.db.cancel_job(str(args["job_id"]))
@@ -3292,6 +4222,12 @@ class MythicStudio:
             return {"project_id": res["project_id"], "shot_id": res["shot"]["id"], "job_id": res["job"]["id"], "task": res["task"]}
         if name == "delete_shot":
             return {"deleted": self.db.delete_shot(str(args["shot_id"])), "shot_id": str(args["shot_id"])}
+        if name == "analyze_reference_video":
+            return self.analyze_reference_video(
+                str(args["video_path"]),
+                character_ids=args.get("characters") or None,
+                instruction=str(args.get("instruction") or ""),
+            )
         if name == "generate_asset_sheet":
             compiled = compile_asset_sheet(
                 str(args["kind"]),
@@ -3438,11 +4374,21 @@ class StudioHTTPServer(ThreadingHTTPServer):
     request_queue_size = 128  # the page opens about 17 requests at once; with the default of 5 Windows refuses some
 
 
+class HomeHTTPServer(StudioHTTPServer):
+    """The listener for other devices at home. Any other sender is dropped before a byte is read."""
+
+    allow_reuse_address = os.name != "nt"  # on Windows that would share a port another program already has
+
+    def verify_request(self, request: Any, client_address: Any) -> bool:
+        return is_home_address(client_address[0])
+
+
 def create_http_server(
     studio: MythicStudio,
     host: str = "127.0.0.1",
     port: int = 4200,
     api_token: str | None = None,
+    home: bool = False,
 ) -> ThreadingHTTPServer:
     """Create the hardened HTTP server mounting Studio UI, REST API, OpenAPI, and POST /mcp."""
     mcp = McpDispatcher(
@@ -3479,10 +4425,15 @@ def create_http_server(
             )
 
         def _check_request_security(self, path: str, *, mutating: bool = False) -> bool:
-            if not is_allowed_host(self.headers.get("Host"), bound_host=bound_host):
+            if home:
+                refused = why_refused(self.headers, bound_host)
+                if refused:
+                    self._send_json(403, {"error": refused})
+                    return False
+            elif not is_allowed_host(self.headers.get("Host"), bound_host=bound_host):
                 self._send_json(403, {"error": "Forbidden host header"})
                 return False
-            if mutating and not is_allowed_origin(self.headers.get("Origin"), bound_host=bound_host):
+            if mutating and not home and not is_allowed_origin(self.headers.get("Origin"), bound_host=bound_host):
                 self._send_json(403, {"error": "Forbidden cross-origin request"})
                 return False
             if required_token and (path == "/mcp" or (path.startswith("/api/") and path != "/api/health")):
@@ -3494,7 +4445,7 @@ def create_http_server(
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             origin = self.headers.get("Origin")
-            if not is_allowed_origin(origin, bound_host=bound_host):
+            if (home and why_refused(self.headers, bound_host)) or not is_allowed_origin(origin, bound_host=bound_host):
                 self._send_json(403, {"error": "Forbidden origin"})
                 return
             self.send_response(HTTPStatus.NO_CONTENT)
@@ -3667,6 +4618,16 @@ def create_http_server(
                 base = f"http://{self.headers.get('Host') or f'{bound_host}:{port}'}"
                 self._send_json(200, build_openapi_schema(base))
                 return
+            if p == "/api/app":
+                self._send_json(200, studio.app_settings())
+                return
+            if p == "/api/update":
+                if studio.updater is None:
+                    self._send_json(404, {"error": "This copy cannot update itself"})
+                    return
+                qs = parse_qs(urlparse(self.path).query)
+                self._send_json(200, studio.updater.status(fresh="fresh" in qs, look="progress" not in qs))
+                return
             if p == "/api/mcp-config":
                 self._send_json(200, studio.mcp_stdio_config())
                 return
@@ -3704,10 +4665,7 @@ def create_http_server(
                 self._send_json(200, studio._decorate_persona(per))
                 return
             if p == "/api/models":
-                auto = {"photo": studio._auto_model("t2i"), "video": studio._auto_model("t2v")}
-                self._send_json(
-                    200, {"models": studio.db.list_models(), "choices": studio.model_choices(), "loras": studio.lora_choices(), "auto": auto, "quality": studio.quality_choices()}
-                )
+                self._send_json(200, studio.models_payload())
                 return
             if p == "/api/models/starter-catalog":
                 self._send_json(200, studio.downloader.list_catalog())
@@ -3740,7 +4698,14 @@ def create_http_server(
                 self._send_json(200, build_n8n_workflow_template())
                 return
             if p == "/api/director/writer":
-                self._send_json(200, {"model": writer.writer_model(studio.db.get_setting("writer_model")), "models": writer.installed()})
+                self._send_json(200, {
+                    "model": writer.writer_model(studio.db.get_setting("writer_model")),
+                    "models": writer.writers(),
+                    "tandemind_connected": writer.tandemind_available(),
+                })
+                return
+            if p == "/api/director/sent":  # the last video or plan an agent made
+                self._send_json(200, studio.db.get_setting("director_sent") or {})
                 return
             if p.startswith(("/api/director/watch/", "/api/director/brief/")):
                 kind, one = p.split("/")[3:5]
@@ -3848,8 +4813,11 @@ def create_http_server(
                 self._serve_file(target)
                 return
 
-            if p == "/" or p == "/index.html":
+            if p in ("/pro", "/pro/"):  # every setting; the Simple design is the front page
                 self._serve_file(UI_DIR / "index.html")
+                return
+            if p in ("/", "/index.html", "/beta", "/beta/"):
+                self._serve_file(UI_DIR / "beta" / "index.html")
                 return
             try:
                 target = safe_resolve_path(UI_DIR, p.lstrip("/"))
@@ -3893,6 +4861,10 @@ def create_http_server(
             if p.startswith("/api/personas/"):
                 deleted = studio.db.delete_persona(p.split("/")[3])
                 self._send_json(200 if deleted else 404, {"deleted": True} if deleted else {"error": "Character not found"})
+                return
+            if p.startswith("/api/dataset-items/"):
+                deleted = studio.db.delete_dataset_item(p.split("/")[3])
+                self._send_json(200 if deleted else 404, {"deleted": True} if deleted else {"error": "Reference item not found"})
                 return
             if p.startswith("/api/bible/"):
                 eid = p.split("/")[3]
@@ -3948,6 +4920,14 @@ def create_http_server(
                     return
                 self._send_json(200, shot)
                 return
+            if p.startswith("/api/dataset-items/"):
+                did = p.split("/")[3]
+                updated = studio.db.update_dataset_item(did, label=body.get("label"), caption=body.get("caption"))
+                if not updated:
+                    self._send_json(404, {"error": "Reference item not found"})
+                    return
+                self._send_json(200, updated)
+                return
             self._send_json(404, {"error": f"Unknown endpoint: {p}"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -3986,9 +4966,25 @@ def create_http_server(
                     self._send_json(200, {"gate_mode": mode})
                     return
 
+                if p == "/api/update/install" and studio.updater:
+                    self._send_json(200, studio.updater.install())
+                    return
+
+                if p == "/api/app/home" and studio.home_network:
+                    if not isinstance(body.get("on"), bool):
+                        raise ValueError("Say on: true or false")
+                    self._send_json(200, studio.home_network.turn(body["on"]))
+                    return
+
+                if p == "/api/app/startup" and starts_with_windows() is not None:
+                    if not isinstance(body.get("on"), bool):
+                        raise ValueError("Say on: true or false")
+                    self._send_json(200, {"starts_with_windows": start_with_windows(body["on"], Path(__file__).resolve().parents[1])})
+                    return
+
                 if p == "/api/shutdown":
                     self._send_json(200, {"shutting_down": True})
-                    threading.Timer(0.15, self.server.shutdown).start()
+                    threading.Timer(0.15, (studio.main_server or self.server).shutdown).start()
                     return
 
                 if p == "/api/results/delete":
@@ -4025,6 +5021,7 @@ def create_http_server(
                         characters=body.get("characters") or None,
                         photo_first=str(body.get("photo_first") or ""),
                         quality=str(body.get("quality") or ""),
+                        finish=str(body.get("finish") or ""),
                         source_video=body.get("source_video") or None,
                         source_start=float(body.get("source_start") or 0),
                         project_name=body.get("project_name") or None,
@@ -4035,16 +5032,21 @@ def create_http_server(
                     return
 
                 if p == "/api/models/scan-all":
-                    self._send_json(200, studio.scan_all_models())
+                    res = studio.scan_all_models()
+                    studio.invalidate_models_cache()
+                    self._send_json(200, res)
                     return
                 if p == "/api/models/gather":
-                    self._send_json(200, studio.gather_models())
+                    res = studio.gather_models()
+                    studio.invalidate_models_cache()
+                    self._send_json(200, res)
                     return
                 if p == "/api/models/scan-folder":
                     res = studio.scan_models_folder(
                         str(body.get("path", "")),
                         recursive=bool(body.get("recursive", True)),
                     )
+                    studio.invalidate_models_cache()
                     self._send_json(200, res)
                     return
 
@@ -4055,6 +5057,7 @@ def create_http_server(
                         # A failure here must surface as a failed download, not a model that silently never appears.
                         if dest.is_dir() or dest.suffix.lower() in (".safetensors", ".gguf"):
                             studio.import_model_path(str(dest))
+                        studio.invalidate_models_cache()
                     st = studio.downloader.start_download(mid, studio.config.models_dir, custom_url=custom_url, on_complete=_on_done)
                     self._send_json(202, st)
                     return
@@ -4073,11 +5076,20 @@ def create_http_server(
                     self._send_json(200, studio.unload_pipeline())
                     return
 
+                if p == "/api/studio/analyze-video":
+                    vref = str(body.get("video_url") or body.get("video_path") or "").strip()
+                    if not vref:
+                        raise ValueError("video_url or video_path is required")
+                    chars = body.get("characters") if isinstance(body.get("characters"), list) else []
+                    self._send_json(200, studio.analyze_reference_video(vref, character_ids=[str(c) for c in chars], instruction=str(body.get("instruction") or "")))
+                    return
+
                 if p == "/api/edit-room/process":
                     ref = str(body.get("media_path") or body.get("media_url") or "")
                     op = body.get("operation")
                     ops = body.get("operations") if isinstance(body.get("operations"), list) else None
-                    self._send_json(200, studio.run_edit_room_operation(ref, operation=op, operations=ops))
+                    params = body.get("params") if isinstance(body.get("params"), dict) else None
+                    self._send_json(200, studio.run_edit_room_operation(ref, operation=op, operations=ops, params=params))
                     return
 
                 if p == "/api/autopilot/rules":
@@ -4138,6 +5150,7 @@ def create_http_server(
                         characters=body.get("characters") or None,
                         photo_first=str(body.get("photo_first") or ""),
                         quality=str(body.get("quality") or ""),
+                        finish=str(body.get("finish") or ""),
                         source_video=body.get("source_video") or None,
                         source_start=float(body.get("source_start") or 0),
                         lora_paths=body.get("lora_paths"),
@@ -4243,17 +5256,17 @@ def create_http_server(
                     return
 
                 if p == "/api/prompts/improve":
-                    model = writer.writer_model(studio.db.get_setting("writer_model"))
+                    model = writer.writer_model(studio.db.get_setting("writer_model"), wake=True)
                     if not model:
-                        raise ValueError("The writer needs Ollama. Start Ollama, or use your own words. No writing model yet? Run: ollama pull huihui_ai/gemma-4-abliterated:e4b")
+                        raise ValueError("The graphics card is busy and Ollama did not start. Try again when the card is free, or use your own words. No writing model yet? Run: ollama pull huihui_ai/gemma-4-abliterated:e4b")
                     people = [w["name"] for w in map(studio.db.get_persona, map(str, body.get("people") or [])) if w]
                     self._send_json(200, {"better": writer.improve_words(str(body.get("kind")), str(body.get("idea", ""))[:6000], people, model, int(time.time()) % 100000)})
                     return
 
                 if p == "/api/creator/plan-photos":
-                    model = writer.writer_model(studio.db.get_setting("writer_model"))
+                    model = writer.writer_model(studio.db.get_setting("writer_model"), wake=True)
                     if not model:
-                        raise ValueError("The list writer needs Ollama. Start it, or write the photos yourself. No writing model yet? Run: ollama pull huihui_ai/gemma-4-abliterated:e4b")
+                        raise ValueError("The graphics card is busy and Ollama did not start. Try again when the card is free, or write the photos yourself. No writing model yet? Run: ollama pull huihui_ai/gemma-4-abliterated:e4b")
                     brief = str(body.get("brief", "")).strip()[:1500]
                     if not brief:
                         raise ValueError("Say what photos you want first")
@@ -4362,12 +5375,14 @@ def create_http_server(
                             name or (who["name"] if who else ""),
                             visual_traits=traits or (who["traits"] if who else ""),
                             voice_profile=str(body.get("voice_profile", "female-warm")),
-                            persona_id=who["id"] if who else None,
+                            persona_id=who["id"] if (who and who.get("id")) else None,
                             ref_media=body.get("ref_media") or None,
                         )
                         self._send_json(201, member)
                         return
                     if action == "episodes":
+                        raw_max = body.get("max_clips")
+                        max_clips = int(raw_max) if raw_max not in (None, "", 0, "0") else None
                         ep = studio.create_drama_episode_from_script(
                             sid,
                             episode_number=int(body.get("episode_number", 1)),
@@ -4376,6 +5391,7 @@ def create_http_server(
                             location=str(body.get("location", "")),
                             resolution=str(body.get("resolution", "480p")),
                             model_name=body.get("model_name") or None,
+                            max_clips=max_clips,
                         )
                         self._send_json(201, ep)
                         return
@@ -4386,7 +5402,15 @@ def create_http_server(
                     action = parts[5] if len(parts) > 5 else ""
                     if action == "render-all":
                         self._send_json(202, studio.render_drama_episode(
-                            eid, str(body.get("backend", "auto")), str(body.get("quality", "good")), bool(body.get("missing_only", False))))
+                            eid,
+                            str(body.get("backend", "auto")),
+                            str(body.get("quality", "good")),
+                            bool(body.get("missing_only", False)),
+                            finish=str(body.get("finish") or ""),
+                            smart_mix=bool(body.get("smart_mix")),
+                            batch_by_model=bool(body.get("batch_by_model")),
+                            allow_nsfw=bool(body.get("allow_nsfw")),
+                        ))
                         return
                     if action == "export":
                         res = studio.export_drama_episode_cut(
@@ -4532,15 +5556,33 @@ def create_http_server(
                     pid = parts[3]
                     action = parts[4] if len(parts) > 4 else ""
                     if action == "":
-                        per = studio.db.update_persona(pid, **{k: str(body[k]).strip() for k in ("name", "traits", "marks", "wardrobe") if body.get(k) is not None})
+                        per = studio.db.update_persona(pid, **{k: str(body[k]).strip() for k in ("name", "traits", "marks", "wardrobe", "body_preset") if body.get(k) is not None})
                         self._send_json(200 if per else 404, studio._decorate_persona(per) if per else {"error": "Character not found"})
                         return
                     if action == "photo":  # the user's own photo, or one made in the app
-                        if not studio.db.get_persona(pid):
+                        per = studio.db.get_persona(pid)
+                        if not per:
                             self._send_json(404, {"error": "Character not found"})
                             return
-                        path = studio._resolve_start_image(str(body["url"])) if body.get("url") else studio._save_photo(pid, str(body.get("filename", "face.png")), str(body.get("data_base64", "")))
-                        self._send_json(200, studio._decorate_persona(studio.db.update_persona(pid, face_media=path)))
+                        slot = str(body.get("slot") or "face").strip().lower()
+                        col = {"face": "face_media", "body": "body_media", "sheet": "sheet_media"}.get(slot)
+                        if body.get("clear") and col:
+                            studio.db.update_persona(pid, **{col: None})
+                            self._send_json(200, studio._decorate_persona(studio.db.get_persona(pid)))
+                            return
+                        path = studio._resolve_start_image(str(body["url"])) if body.get("url") else studio._save_photo(pid, str(body.get("filename", f"{slot}.png")), str(body.get("data_base64", "")))
+                        if body.get("preserve_previous") and col:
+                            old_path = per.get(col)
+                            existing_paths = {it.get("media_path") for it in per.get("items") or [] if it.get("media_path")}
+                            if old_path and old_path != path and old_path not in existing_paths:
+                                studio.db.add_dataset_item(pid, f"Previous {slot.title()}", "", media_path=old_path)
+                        if col:
+                            studio.db.update_persona(pid, **{col: path})
+                            if body.get("item_id"):  # moved, not copied
+                                studio.db.delete_dataset_item(str(body["item_id"]))
+                        elif slot == "reference":
+                            studio.db.add_dataset_item(pid, str(body.get("label") or "Reference"), str(body.get("caption") or ""), media_path=path)
+                        self._send_json(200, studio._decorate_persona(studio.db.get_persona(pid)))
                         return
                     if action == "step":
                         res = studio.run_persona_step(
@@ -4551,6 +5593,9 @@ def create_http_server(
                             quality=str(body.get("quality", "")),
                         )
                         self._send_json(202, res)
+                        return
+                    if action == "from-photo":
+                        self._send_json(202, studio.references_from_photo(pid, str(body.get("url") or ""), body.get("parts") or [], model_name=body.get("model_name") or None))
                         return
                     if action == "dataset":
                         custom = body.get("custom_scenes")
@@ -4569,6 +5614,13 @@ def create_http_server(
                     if action == "export":
                         self._send_json(200, studio.export_persona_dataset(pid))
                         return
+                    if action == "merge":
+                        source_ids = [str(x) for x in (body.get("source_ids") or []) if str(x) and str(x) != pid]
+                        if not source_ids:
+                            raise ValueError("Pick at least one other character to merge")
+                        merged = studio.db.merge_personas(pid, source_ids)
+                        self._send_json(200 if merged else 404, studio._decorate_persona(merged) if merged else {"error": "Character not found"})
+                        return
                     if action == "save-bible":
                         per = studio.db.get_persona(pid)
                         if not per:
@@ -4581,6 +5633,9 @@ def create_http_server(
                         self._send_json(201, entry)
                         return
 
+                if p.startswith("/api/dataset-items/") and p.endswith("/sort"):
+                    self._send_json(200, studio.sort_reference(p.split("/")[3]))
+                    return
                 if p.startswith("/api/dataset-items/") and p.endswith("/keep"):
                     did = p.split("/")[3]
                     updated = studio.db.set_dataset_item_kept(did, bool(body.get("kept", True)))
@@ -4650,10 +5705,27 @@ def create_http_server(
                         self._send_json(201, res)
                         return
                     if action == "long-video":
-                        self._send_json(202, studio.long_video_clips(pid, str(body.get("quality", "good")), body.get("shot_ids")))
+                        self._send_json(202, studio.long_video_clips(
+                            pid,
+                            str(body.get("quality", "good")),
+                            body.get("shot_ids"),
+                            finish=str(body.get("finish") or ""),
+                            smart_mix=bool(body.get("smart_mix")),
+                            batch_by_model=bool(body.get("batch_by_model")),
+                            allow_nsfw=bool(body.get("allow_nsfw")),
+                        ))
                         return
                     if action == "generate-all":
-                        res = studio.generate_all_pending(pid, str(body.get("backend", "auto")), str(body.get("quality", "")), body.get("shot_ids"))
+                        res = studio.generate_all_pending(
+                            pid,
+                            str(body.get("backend", "auto")),
+                            str(body.get("quality", "")),
+                            body.get("shot_ids"),
+                            finish=str(body.get("finish") or ""),
+                            smart_mix=bool(body.get("smart_mix")),
+                            batch_by_model=bool(body.get("batch_by_model")),
+                            allow_nsfw=bool(body.get("allow_nsfw")),
+                        )
                         self._send_json(202, res)
                         return
                     if action == "upload-reference":
@@ -4698,7 +5770,17 @@ def create_http_server(
                     ))
                     return
                 if p == "/api/director/watch":
-                    self._send_json(202, studio.watch(str(body.get("video", ""))))
+                    self._send_json(202, studio.watch(str(body.get("video", "")), photos=[str(x) for x in body.get("photos") or []]))
+                    return
+                if p == "/api/references/pictures":
+                    most = min(24, max(1, int(body.get("max_frames") or 12)))
+                    self._send_json(201, studio.reference_pictures(str(body.get("url", "")), most=most))
+                    return
+                if p == "/api/references/place":
+                    self._send_json(200, watcher.place_in(studio._reference_file(str(body.get("picture", ""))).read_bytes()))
+                    return
+                if p == "/api/director/people":
+                    self._send_json(200, studio.people_from_picture(str(body.get("picture", "")), [str(x)[:40] for x in (body.get("taken") or [])[:20]], bool(body.get("keep_face"))))
                     return
                 if p.startswith("/api/director/watch/") and p.endswith("/stop"):
                     studio.stop_watch(p.split("/")[4])
@@ -4711,13 +5793,13 @@ def create_http_server(
                 if p == "/api/long-video":
                     self._send_json(202, studio.make_long_video(
                         str(body.get("story", "")), seconds=float(body.get("seconds") or 30), people=[str(x) for x in body.get("people") or []],
-                        shape=str(body.get("shape") or "16:9"), quality=str(body.get("quality") or "good"), look=str(body.get("look") or ""), photos_first=bool(body.get("photos_first")), one_take=bool(body.get("one_take")),
+                        shape=str(body.get("shape") or "16:9"), quality=str(body.get("quality") or "good"), look=str(body.get("look") or ""), photos_first=bool(body.get("photos_first")), one_take=bool(body.get("one_take")), finish=str(body.get("finish") or ""),
                     ))
                     return
                 if p == "/api/director/writer":
                     chosen = str(body.get("model") or "")
-                    if chosen and chosen not in writer.installed():
-                        raise ValueError("Ollama does not have that model")
+                    if chosen and chosen not in writer.writers():
+                        raise ValueError("That model is not on this PC")
                     studio.db.set_setting("writer_model", chosen)
                     self._send_json(200, {"model": writer.writer_model(chosen)})
                     return
@@ -4763,7 +5845,7 @@ def create_http_server(
                     return
 
                 if p == "/api/jobs":
-                    job = studio.enqueue_shot(str(body["shot_id"]), str(body.get("backend", "auto")), str(body.get("quality", "")), bool(body.get("fresh", False)))
+                    job = studio.enqueue_shot(str(body["shot_id"]), str(body.get("backend", "auto")), str(body.get("quality", "")), bool(body.get("fresh", False)), str(body.get("finish") or ""))
                     self._send_json(202, job)
                     return
 
@@ -4840,4 +5922,4 @@ def create_http_server(
                 _log_server_error(p, exc)
                 self._send_json(500, {"error": redact_secrets(str(exc))})
 
-    return StudioHTTPServer((host, port), Handler)
+    return (HomeHTTPServer if home else StudioHTTPServer)((host, port), Handler)

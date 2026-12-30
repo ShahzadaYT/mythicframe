@@ -23,7 +23,7 @@ import torch
 from engine.backends.native_loader import UnsupportedModelFile
 from engine.pipeline import plain_h3_names
 
-_DTYPES = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16, "I8": torch.int8, "U8": torch.uint8}
+_DTYPES = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16, "I8": torch.int8, "U8": torch.uint8, "I32": torch.int32, "I64": torch.int64, "F8_E4M3": torch.float8_e4m3fn, "F8_E5M2": torch.float8_e5m2}
 _PAGE = 4096
 _PART = 8 << 20
 _GAP = 1 << 20  # tensors closer than this are read together
@@ -207,17 +207,33 @@ class _RamCache:
 RAM = _RamCache()
 
 
+def _gguf_header(path: str) -> dict:
+    """A GGUF file's tensors in the form of a safetensors header. "stored" is the shape of a packed one in bytes."""
+    import gguf
+
+    out = {}
+    for t in gguf.GGUFReader(path).tensors:
+        kind = t.tensor_type.name if t.tensor_type.name in ("F32", "F16", "BF16") else f"gguf-{int(t.tensor_type)}"
+        out[t.name] = {"dtype": kind, "shape": t.shape.tolist()[::-1], "data_offsets": [int(t.data_offset), int(t.data_offset + t.n_bytes)]}
+        if kind.startswith("gguf-"):
+            out[t.name]["stored"] = list(t.data.shape)
+    return out
+
+
 class WeightFile:
-    """Safetensors reader. Memory-mapping these files counts against Windows' commit limit and can crash."""
+    """Safetensors and GGUF reader. Memory-mapping these files counts against Windows' commit limit and can crash."""
 
     def __init__(self, path: str | Path):
         self.path = str(path)
         self._f = open(path, "rb")
-        size = int.from_bytes(self._f.read(8), "little")
-        self.header = json.loads(self._f.read(size))
-        self.metadata = self.header.pop("__metadata__", None) or {}
-        self.header = plain_h3_names(self.header)
-        self.base = 8 + size
+        if self.path.lower().endswith(".gguf"):
+            self.header, self.metadata, self.base = _gguf_header(self.path), {}, 0
+        else:
+            size = int.from_bytes(self._f.read(8), "little")
+            self.header = json.loads(self._f.read(size))
+            self.metadata = self.header.pop("__metadata__", None) or {}
+            self.header = plain_h3_names(self.header)
+            self.base = 8 + size
         self.id = self.identity(path)
         self._loaded: tuple[_Layout, torch.Tensor] | None = None
         self._reader: _DirectReader | None = None
@@ -254,15 +270,15 @@ class WeightFile:
     def read(self, key: str, device: str = "cuda") -> torch.Tensor:
         info = self.header[key]
         start, end = info["data_offsets"]
-        dtype = _DTYPES[info["dtype"]]
+        dtype, shape = (torch.uint8, info["stored"]) if "stored" in info else (_DTYPES[info["dtype"]], info["shape"])
         if device == "cuda" and self._loaded is not None and key in self._loaded[0].at:
             layout, blob = self._loaded
-            return blob[layout.at[key] : layout.at[key] + end - start].view(dtype).reshape(info["shape"])
+            return blob[layout.at[key] : layout.at[key] + end - start].view(dtype).reshape(shape)
         data = torch.empty(end - start, dtype=torch.uint8)
         self._f.seek(self.base + start)
         if self._f.readinto(memoryview(data.numpy())) != end - start:
             raise UnsupportedModelFile(f"{Path(self.path).name} is incomplete; copy or download it again.")
-        return data.view(dtype).reshape(info["shape"]).to(device)
+        return data.view(dtype).reshape(shape).to(device)
 
     def kind(self, base: str) -> str | None:
         """Packed kind of a layer, or None when its weight is stored uncompressed."""
@@ -327,7 +343,7 @@ class BlockStream:
         _OPEN_STREAMS.add(self)
 
     def _name(self, i: int) -> tuple:
-        return (self.f.id, self.layouts[i].runs[0][1])
+        return (self.f.id, tuple(self.layouts[i].runs))  # all of them: small tensors of two blocks can start in the same page
 
     def _choose_kept(self, budget: int) -> None:
         """Blocks to hold in memory: those already there, then evenly spread, so each disk read hides behind others."""

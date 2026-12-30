@@ -58,6 +58,7 @@ class SceneTests(unittest.TestCase):
             "model_id": ref, "diffusion_path": f"{ref}.safetensors", "architecture": "sensenova" if ref == "photo" else "minimax-h3", "compatibility": "ok",
             "vae_path": None, "text_encoders": {}, "lora_paths": [], "audio_vae_path": None, "audio_encoder_path": None, "vision_encoder_path": None,
             "vocoder_path": None, "inference_preset": None, "to_dict": lambda self: {}})()
+        self.wan = lambda ref, *_: (lambda st: (setattr(st, "architecture", "wan"), st)[1])(stack(ref))
         for target, value in (
             ("engine.server.resolve_stack_for_request", stack), ("engine.server.with_loras", lambda st, _l: st),
         ):
@@ -70,6 +71,16 @@ class SceneTests(unittest.TestCase):
         s._remember_pairing = lambda *_: None
         s._build_pairing_snapshot = lambda *_: {}
         s._jobs.put = lambda _j: None  # the test runs each job itself
+
+    def test_a_wan_that_works_from_words_gets_no_start_photo(self):
+        shot = lambda **more: self.studio.quick_create("A boat in a harbour.", task="t2v", duration_sec=1, model_name="video", quality="", photo_first="fast", **more)["job"]  # noqa: E731
+        who = self.studio.db.create_persona("Ada", "ada", traits="woman, adult")
+        with unittest.mock.patch("engine.server.wan_kind", return_value="text"), unittest.mock.patch("engine.server.resolve_stack_for_request", self.wan):
+            self.run_jobs([shot()])
+            self.assertEqual([(r.task, r.start_image) for r in self.card.seen], [("t2v", None)])
+            with self.assertRaisesRegex(RuntimeError, "cannot keep a person's face"):
+                self.studio._execute_job(shot(characters=[who["id"]])["id"])
+        self.assertEqual(len(self.card.seen), 1)  # said before any photo was made
 
     def run_jobs(self, jobs):
         for j in jobs:
@@ -94,7 +105,7 @@ class SceneTests(unittest.TestCase):
 
         self.card.seen.clear()
         self.run_jobs(s.render_drama_episode(ep["id"])["jobs"])
-        self.assertEqual([(r.task, r.steps, min(r.width, r.height)) for r in self.card.seen], [("i2v", 14, 720)] * 2)  # photos are reused
+        self.assertEqual([(r.task, r.steps, min(r.width, r.height)) for r in self.card.seen], [("i2v", 14, 576)] * 2)  # photos are reused
         self.assertIn("<d>[English] Run.</d>", self.card.seen[0].prompt)
         self.assertIn("<Picture 1>", self.card.seen[0].prompt)
 

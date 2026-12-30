@@ -94,7 +94,7 @@ class TestAutopilotAndPublish(unittest.TestCase):
                     tpl = json.loads(r.read().decode("utf-8"))
                 self.assertIn("nodes", tpl)
                 self.assertIn("connections", tpl)
-                self.assertEqual(len(TOOLS), 42)
+                self.assertEqual(len(TOOLS), 43)
             finally:
                 httpd.shutdown()
                 httpd.server_close()

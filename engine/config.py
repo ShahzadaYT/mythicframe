@@ -55,6 +55,15 @@ def _has_module(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
+def _chat_model_on(smi: str) -> bool:
+    """Whether llama-server (Tandemind, Unsloth, llama.cpp) has a model on the graphics card now."""
+    try:
+        out = subprocess.check_output([smi, "--query-compute-apps=process_name", "--format=csv,noheader"], stderr=subprocess.DEVNULL, timeout=3, text=True, errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "llama-server" in out.lower()
+
+
 def _probe_nvidia_smi() -> dict | None:
     exe = shutil.which("nvidia-smi")
     if not exe:
@@ -81,6 +90,7 @@ def _probe_nvidia_smi() -> dict | None:
             "vram_total_mib": int(float(parts[1])),
             "vram_free_mib": int(float(parts[2])),
             "driver": parts[3],
+            "chat_model": _chat_model_on(exe),
         }
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -378,13 +388,15 @@ def probe_hardware() -> dict:
             cuda_available = False
             rocm_available = False
 
+    from engine.backends.sd_cpp import find_sd_cli  # here, not on top: the backends import this file
+
     hw = {
         "platform": platform.platform(),
         "python": platform.python_version(),
         "cpu_count": os.cpu_count() or 1,
         "ffmpeg": shutil.which("ffmpeg"),
         "ffprobe": shutil.which("ffprobe"),
-        "sd_cpp": shutil.which("sd-cli") or shutil.which("sd"),
+        "sd_cpp": find_sd_cli(),
         "nvidia": nvidia,
         "rocm": rocm,
         "gpus": gpus,

@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/simple-social.css" />
   <link rel="stylesheet" href="/simple-models.css" />
 </head>
-<body>
+<body class="pro">
   <header class="topbar">
     <div class="brand">
       <svg class="brand-logo" viewBox="0 0 32 32" aria-hidden="true">
@@ -19,7 +19,7 @@
       </svg>
       <div class="brand-text">
         <strong>MythicFrame</strong>
-        <span class="version-tag" id="app-version-tag">v2.12.0</span>
+        <span class="version-tag" id="app-version-tag">v2.13.0</span>
       </div>
       <span class="hw-badge" id="gpu-badge">probing</span>
     </div>
@@ -32,8 +32,8 @@
         <span id="backend-label">Checking the graphics card…</span>
       </span>
       <div class="mode-switch" role="group" aria-label="Settings shown">
-        <button type="button" data-pro="0" aria-pressed="true">Simple</button>
-        <button type="button" data-pro="1" aria-pressed="false" title="Shows model, LoRA, steps, size and the other fine settings">Pro</button>
+        <button type="button" data-pro="0" aria-pressed="false">Simple</button>
+        <button type="button" data-pro="1" aria-pressed="true" title="Shows model, LoRA, steps, size and the other fine settings">Pro</button>
       </div>
       <button class="status-pill clickable mono" id="mcp-jump-btn" type="button" title="Open Agents & MCP panel">AI agents</button>
       <button class="status-pill clickable" id="shortcuts-open-btn" type="button" title="Keyboard shortcuts (?)">?</button>
@@ -170,6 +170,7 @@
                 <button type="button" class="choice" data-v="A music video, nobody talks." aria-pressed="false">Music video</button>
                 <button type="button" class="choice" data-v="A documentary." aria-pressed="false">Documentary</button>
               </div>
+              <div class="ref-box dock-group" data-ref="long"></div>
             </div></section>
             <section class="step-row"><span class="step-num" aria-hidden="true">2</span><div class="step-body">
               <h2>Who is in it?</h2>
@@ -233,12 +234,17 @@
           <div>
             <div class="row-gap dr-go">
               <button id="dr-video-btn" type="button" class="btn-secondary">Start from a video</button>
+              <form id="dr-link-form" class="dr-link">
+                <input id="dr-link" type="text" inputmode="url" maxlength="500" autocomplete="off" placeholder="or paste a YouTube link" aria-label="Link to a video" aria-describedby="dr-video-status" />
+                <button type="submit" class="btn-secondary">Read link</button>
+              </form>
               <button id="dr-video-stop" type="button" class="btn-secondary hidden">Stop</button>
-              <span id="dr-video-status" class="muted" role="status">Optional. Get new people and a new story like a video you have, up to 5 minutes long.</span>
+              <span id="dr-video-status" class="muted" role="status">Optional. It takes the story, places, mood and how people look. Up to 5 minutes long.</span>
               <input id="dr-video-file" type="file" accept="video/*" aria-label="Reference video" hidden />
             </div>
             <div id="dr-seen" class="dr-seen hidden" role="group" aria-labelledby="dr-seen-title" tabindex="-1"></div>
           </div>
+          <div class="ref-box dock-group" data-ref="director"></div>
           <div>
             <label for="dr-idea" id="dr-idea-label" class="dock-label">Your idea</label>
             <textarea id="dr-idea" rows="5" maxlength="6000" placeholder="A 1 minute story. Lena finds a letter from her brother Tom, who vanished ten years ago, and goes to the lighthouse where he was last seen."></textarea>
@@ -303,6 +309,11 @@
               <div class="dock-label" style="margin-top:8px">End Photo <span class="muted">(optional, MiniMax H3)</span></div>
               <div id="end-frame-chip" class="start-frame-chip"></div>
               <input id="frame-file" type="file" accept=".png,.jpg,.jpeg,.webp" hidden />
+            </div>
+
+            <div class="dock-group" id="reference-group">
+              <div class="ref-box dock-group" data-ref="quick"></div>
+              <div id="reference-list"></div>
             </div>
 
             <div id="swap-controls-panel" class="swap-panel hidden">
@@ -424,10 +435,6 @@
                 <span class="mono tiny muted" id="video-adv-summary">Auto · 360p · 12 steps · Balanced</span>
               </div>
               <div class="adv-body">
-                <div class="dock-group" id="reference-group">
-              <div class="dock-label">Reference Photos <span class="muted">(optional, MiniMax H3)</span></div>
-              <div id="reference-list"></div>
-            </div>
                 <div class="dock-group">
                   <label for="video-model" class="dock-label">Model</label>
                   <select id="video-model"><option value="auto">Let the app choose</option>
@@ -641,6 +648,7 @@
               </div>
             </div>
 
+            <div class="ref-box dock-group" data-ref="photo"></div>
             <div class="dock-group">
               <div class="dock-label">Who is in it <span class="muted">(same face every time)</span></div>
               <div id="photo-people" class="people-picker"></div>
@@ -1095,6 +1103,7 @@
                 <div class="dock-label-row"><label class="dock-label" for="drama-script-input">Who says what, one line per scene</label><span class="row-gap"><button type="button" class="btn-link" data-direct="drama">Let the Director write it</button><button id="drama-sample-btn" type="button" class="btn-link">Show me an example</button></span></div>
                 <textarea id="drama-script-input" rows="10" placeholder="Maya [whisper]: Don't turn around.&#10;Kai [tense]: Only two people had the code."></textarea>
               </div>
+              <div class="ref-box dock-group" data-ref="drama"></div>
               <div class="dock-group" id="drama-people-group">
                 <div class="dock-label">People in this story</div>
                 <div id="drama-people"></div>
@@ -2019,7 +2028,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
           <div class="row-between" style="margin-bottom:12px">
             <div>
               <h3>Connect an agent</h3>
-              <p class="tiny muted" style="margin:2px 0 0">Pick the agent, copy the text, paste it into its settings. Small models work best with the short list of 8 tools.</p>
+              <p class="tiny muted" style="margin:2px 0 0">Pick the agent, copy the text, paste it into its settings. Small models work best with the short list of 9 tools.</p>
             </div>
             <div class="seg-group" id="mcp-client-tabs" role="tablist">
               <button type="button" class="seg active" data-mcp-tab="antigravity">Antigravity</button>
@@ -2067,7 +2076,7 @@ core: mf_status, mf_create, mf_job, mf_prompt</div>
             </div>
             <pre class="code-box mono" id="mcp-core-box">{
   "url": "http://127.0.0.1:4200/mcp?profile=core",
-  "tools": ["mf_status", "mf_create", "mf_job", "mf_prompt", "mf_project", "mf_creator", "mf_drama_edit", "mf_models"],
+  "tools": ["mf_status", "mf_create", "mf_job", "mf_prompt", "mf_project", "mf_creator", "mf_drama_edit", "mf_reference", "mf_models"],
   "stdio": "python -m engine mcp --profile core"
 }</pre>
           </div>

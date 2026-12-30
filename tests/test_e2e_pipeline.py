@@ -49,7 +49,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 toggled = _http_json(f"{base}/api/settings/gate-mode", "POST", {"mode": "enforce"})
                 self.assertEqual(toggled["gate_mode"], "enforce")
                 _http_json(f"{base}/api/settings/gate-mode", "POST", {"mode": "report"})
-                with urlrequest.urlopen(f"{base}/", timeout=5) as ui_resp:
+                with urlrequest.urlopen(f"{base}/pro", timeout=5) as ui_resp:
                     self.assertIn(b"Story Bible", ui_resp.read())
 
                 # 2. Templates + Script planner + Story Bible + Director gates
@@ -243,7 +243,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 self.assertTrue(Path(exp["zip_path"]).is_file())
 
                 tools_reply = _http_json(f"{base}/mcp", "POST", {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-                self.assertEqual(len(tools_reply["result"]["tools"]), 42)
+                self.assertEqual(len(tools_reply["result"]["tools"]), 43)
                 call_reply = _http_json(
                     f"{base}/mcp",
                     "POST",
@@ -270,7 +270,7 @@ class TestEndToEndPipeline(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
-                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.12.0")
+                self.assertEqual(lines[0]["result"]["serverInfo"]["version"], "2.13.0")
                 self.assertEqual(len(lines[1]["result"]["structuredContent"]["items"]), 1)
             finally:
                 httpd.shutdown()

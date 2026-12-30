@@ -151,10 +151,11 @@ class VramCoordinator:
                     ),
                     encoding="utf-8",
                 )
-            if self.on_acquire is not None:
-                self.on_acquire(job_id, required_vram_mib)
-            self._notify_webhook("acquire", job_id, required_vram_mib)
-            return True
+        # Outside the lock: moving a chat model away takes seconds, and status() must keep answering.
+        if self.on_acquire is not None:
+            self.on_acquire(job_id, required_vram_mib)
+        self._notify_webhook("acquire", job_id, required_vram_mib)
+        return True
 
     def release_gpu(self, job_id: str) -> None:
         """Release the GPU lock and allow local LLMs to reload."""

@@ -289,12 +289,17 @@ def _quick_block(self, x, temb, rows, rotary, attention_mask=None):
     def prepare(norm, x, scale, shift):
         out, weight = torch.empty_like(x), norm.weight.to(x.dtype)
         for a, b, i in runs:
-            out[:, a:b] = kitchen.rms_adaln(x[:, a:b], (weight * (1 + scale[i]) - 1)[None, None], shift[i][None, None], norm.eps)
+            out[:, a:b] = kitchen.rms_adaln(
+                x[:, a:b],
+                (weight * (1 + scale[i]) - 1).to(x.dtype)[None, None],
+                shift[i].to(x.dtype)[None, None],
+                norm.eps,
+            )
         return out
 
     def add(x, more, gate):
         for a, b, i in runs:
-            x[:, a:b].addcmul_(more[:, a:b], gate[i])
+            x[:, a:b].addcmul_(more[:, a:b], gate[i].to(x.dtype))
         return x
 
     y = prepare(self.norm1, x, scale, shift)
@@ -308,7 +313,7 @@ def _quick_block(self, x, temb, rows, rotary, attention_mask=None):
 
 def _final_modulation(self, hidden_states, temb, timestep_indices):
     shift, scale = self.linear(temb.to(self.linear.weight.dtype)).chunk(2, dim=-1)
-    return self.norm(hidden_states) * (1.0 + scale.index_select(0, timestep_indices)) + shift.index_select(0, timestep_indices)
+    return (self.norm(hidden_states) * (1.0 + scale.index_select(0, timestep_indices)) + shift.index_select(0, timestep_indices)).to(hidden_states.dtype)
 
 
 def _convert(sd: dict) -> dict:
@@ -416,6 +421,7 @@ def load_transformer(path: str, loras: list[str], num_tokens: int, free_mib: int
 
     block_bytes = sum(v["data_offsets"][1] - v["data_offsets"][0] for k, v in f.header.items() if k.startswith("blocks.0."))
     lora_bytes = sum(Path(split_strength(r)[0]).stat().st_size for r in loras)
+    # ponytail: about 2 GiB more than it uses (measured 1.1 GiB + 169 kB a token). 10 blocks on the card instead of 3 were not faster (3.8 and 3.6 s a step), so it stays careful.
     working = 2.2 * 2**30 + num_tokens * 230_000 + lora_bytes + 3 * block_bytes  # more blocks are on their way
     # free_mib was measured before the shared parts above were loaded.
     room = free_mib * 2**20 - torch.cuda.memory_allocated() - working
@@ -437,13 +443,13 @@ def attach_lora(model: nn.Module, pairs: dict, deltas: dict) -> None:
     """Streamed blocks have empty weights between runs, so only their packed layers can take a LoRA."""
     # ponytail: LoRA parts for the timing projections of H3 blocks are skipped; they do not fit the condensed table.
     usable = {k: v for k, v in pairs.items() if isinstance(model.get_submodule(k.removesuffix(".weight")), PackedLinear)}
-    rest = {k: v for k, v in pairs.items() if k not in usable and not k.startswith("transformer_blocks.")}
-    if not usable:
+    rest = {k: v for k, v in pairs.items() if k not in usable and not k.startswith("transformer_blocks.") and "adaln" not in k and "norm_out" not in k}
+    if not usable and not rest:
         raise UnsupportedModelFile("This LoRA has no layers MiniMax H3 can use.")
     for key, (_, up) in usable.items():
         module = model.get_submodule(key.removesuffix(".weight"))
         module.loras.append(usable[key])
-    apply_lora(model, {k: v for k, v in rest.items() if "adaln" not in k and "norm_out" not in k}, {})
+    apply_lora(model, rest, {})
 
 
 def _convert_vae(sd: dict) -> dict:

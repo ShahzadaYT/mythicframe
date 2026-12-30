@@ -18,25 +18,27 @@ MCP_PROTOCOL_VERSIONS = (MCP_PROTOCOL_VERSION, "2025-06-18")
 CORE_TOOLS: list[dict[str, Any]] = [
     {
         "name": "mf_status",
-        "description": "Studio health, GPU class, active backends, VRAM lock, model count, and queue depth.",
+        "description": "Studio health, GPU class, active backends, VRAM lock, model count, queue depth, and saved characters (IDs, names, traits, body_preset).",
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
         "name": "mf_create",
-        "description": "Generate a photo (t2i), video (t2v/i2v), or 4-seed batch (batch_4x) from one prompt. @Name puts a saved character in it with the same face.",
+        "description": "Generate a photo (t2i), video (t2v/i2v), or 4-seed batch (batch_4x) from one prompt. @Name puts a saved character in it with the same face. Task practice makes small tests of the installed models and LoRAs instead, to learn what works here; call it again for the next ones (count, or only one model_name or some lora_paths).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "prompt": {"type": "string"},
-                "task": {"type": "string", "enum": ["t2i", "t2v", "i2v", "batch_4x"], "default": "t2v"},
-                "resolution": {"type": "string", "enum": ["360p", "480p", "720p", "1080p", "1440p", "2160p", "custom"]},
+                "task": {"type": "string", "enum": ["t2i", "t2v", "i2v", "batch_4x", "practice"], "default": "t2v"},
+                "resolution": {"type": "string", "enum": ["360p", "480p", "576p", "720p", "1080p", "1440p", "2160p", "custom"]},
                 "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1", "4:3"]},
                 "steps": {"type": "integer"},
                 "model_name": {"type": "string"},
                 "accel_profile": {"type": "string", "enum": ["turbo", "fast", "balanced", "quality"], "description": "Videos: quality renders up to 1280 px for real, the others render smaller and enlarge"},
+                "count": {"type": "integer", "description": "Task practice: how many tests, 1 to 8"},
                 "hires_fix": {"type": "boolean"},
                 "auto_compile": {"type": "boolean"},
-                "duration_sec": {"type": "number"},
+                "duration_sec": {"type": "number", "description": "Seconds. One clip is 1 to 8. More, up to 300, writes a story from the prompt, makes it as short clips with the same people and places, and joins them: give the whole story in prompt, with who, where and what happens"},
+                "one_take": {"type": "boolean", "description": "Longer than 8 s: no cuts, every part goes on from the one before. Only for one place"},
                 "style": {"type": "string"},
                 "start_image": {"type": "string", "description": "Image file path: the photo a clip starts on (task i2v), or the photo to change (task t2i, SenseNova or Qwen-Image; the prompt says what to change)"},
                 "end_image": {"type": "string", "description": "Image file path to end on (task i2v, MiniMax H3 only), with or without start_image"},
@@ -51,6 +53,7 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 "reference_model": {"type": "string", "description": "Part of the file name of the H3 reference model to use, e.g. singularity. Default: MiniMax's own"},
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
                 "quality": {"type": "string", "enum": ["preview", "good", "best", "fast"], "description": "Tested model and settings; use good unless told otherwise. Photos: fast or best"},
+                "finish": {"type": "string", "enum": ["720p", "1080p", "1440p", "2160p", "720p+detail", "1080p+detail", "1440p+detail"], "description": "Size of the saved file, enlarged sharply at almost no cost; 2160p is for photos only. +detail (videos) adds natural skin, hair and cloth detail but takes longer: use it when a good clip looks soft, not when a known face must stay exactly the same. Leave out resolution"},
                 "photo_first": {"type": "string", "enum": ["fast", "best"], "description": "Task t2v: make a photo of the scene and animate it. Sharper faces. Leave it out when you pass characters"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},
@@ -61,11 +64,11 @@ CORE_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "mf_job",
-        "description": "Inspect, list, cancel (also a running render), or retry jobs. get returns state and, when done, media_path.",
+        "description": "Follow a job. After mf_create use wait: it answers when the job is finished, or after 45 s; call wait again until the state is done, failed or cancelled, and do not finish before that. Only when it answers with waiting_for, do what that says. done has media_path. Also get, list, cancel (also a running render) and retry.",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["get", "list", "cancel", "retry"]},
+                "action": {"type": "string", "enum": ["wait", "get", "list", "cancel", "retry"]},
                 "job_id": {"type": "string"},
             },
             "required": ["action"],
@@ -95,7 +98,7 @@ CORE_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "create", "add_bible", "plan_script", "direct_blueprint", "add_shot", "generate_shot", "review_take", "render_cut"],
+                    "enum": ["list", "list_characters", "create", "add_bible", "plan_script", "direct_blueprint", "add_shot", "generate_shot", "review_take", "render_cut"],
                 },
                 "project_id": {"type": "string"},
                 "shot_id": {"type": "string"},
@@ -150,27 +153,58 @@ CORE_TOOLS: list[dict[str, Any]] = [
                 "series_id": {"type": "string"},
                 "episode_id": {"type": "string"},
                 "quality": {"type": "string", "enum": ["preview", "good", "best"]},
+                "finish": {"type": "string", "enum": ["720p", "1080p", "1440p", "720p+detail", "1080p+detail", "1440p+detail"], "description": "Size of the saved clips; +detail adds natural fine detail but takes longer"},
                 "script": {"type": "string"},
                 "title": {"type": "string"},
                 "input_path": {"type": "string"},
-                "operation": {"type": "string", "description": "rtx_1080p or rtx_4k (sharp NVIDIA upscaling), upscale, fps_boost, or a look such as color_cinematic"},
+                "operation": {"type": "string", "description": "Clips: rtx_1080p or rtx_4k (sharp NVIDIA upscaling), upscale, fps_boost, or a look such as color_cinematic. Photos, twice as large: photo_natural (standard, closest to the photo), photo_cartoon (drawn pictures only, crisp lines; bad for real faces), photo_repair (a blurry photo, 15-40 s; it guesses lost detail, so look at the result)"},
                 "operations": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["action"],
         },
     },
     {
+        "name": "mf_reference",
+        "description": "Use a video as a reference for a new film. 1 search (query) finds YouTube videos of up to 5 minutes. 2 watch (video = a url or file path) looks at it and answers with a card: people, places, story, mood, camera, style. 3 plan (wish = what should be different) writes a new story and shots from the card. While state is working, call wait. The results are put on the Director page for the user; nothing is rendered.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["search", "watch", "plan", "wait"]},
+                "query": {"type": "string", "description": "For search"},
+                "video": {"type": "string", "description": "For watch: a url from search, or a video file path"},
+                "wish": {"type": "string", "description": "For plan: what the new story should be about"},
+                "kind": {"type": "string", "enum": ["film", "drama"], "description": "For plan. Default film"},
+                "seconds": {"type": "number", "description": "For plan: length of the new video"},
+            },
+            "required": ["action"],
+        },
+    },
+    {
         "name": "mf_models",
-        "description": "ready = models that can render now plus the LoRAs that fit each. scan without a path finds every model folder on this PC; gather puts the files in one library folder (originals stay). Also list files, validate mix-and-match stacks, list cloud APIs, or benchmark.",
+        "description": "new = files put in the models folder that nobody has looked at yet, with what the file says about itself; look at them, then label = save what you found, all files in one call (labels). Labelling never renders. ready = models that can render now plus the LoRAs that fit each. scan without a path finds every model folder on this PC; gather puts the files in one library folder (originals stay). Also list files, validate mix-and-match stacks, list cloud APIs, or benchmark.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["ready", "list", "scan", "gather", "validate_stack", "cloud_providers", "benchmark"],
+                    "enum": ["ready", "new", "label", "list", "scan", "gather", "validate_stack", "cloud_providers", "benchmark"],
                 },
                 "path": {"type": "string"},
                 "model_id": {"type": "string"},
+                "labels": {
+                    "type": "array",
+                    "description": "label: one row per file",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "model_id": {"type": "string"},
+                            "adult": {"type": "boolean", "description": "true when it is made for 18+ pictures"},
+                            "purpose": {"type": "string", "description": "the group for a LoRA, one of purposes from new"},
+                            "about": {"type": "string", "description": "one plain line: what it is good for and which word switches it on"},
+                        },
+                        "required": ["model_id", "adult", "about"],
+                    },
+                },
                 "override": {"type": "object"},
             },
             "required": ["action"],
@@ -465,7 +499,7 @@ TOOLS: list[dict[str, Any]] = [
                 "task": {"type": "string", "enum": ["t2v", "i2v", "t2i"]},
                 "style": {"type": "string"},
                 "aspect": {"type": "string", "enum": ["16:9", "9:16", "1:1", "4:3"]},
-                "resolution": {"type": "string", "enum": ["360p", "480p", "720p", "1080p", "1440p", "2160p", "custom"]},
+                "resolution": {"type": "string", "enum": ["360p", "480p", "576p", "720p", "1080p", "1440p", "2160p", "custom"]},
                 "width": {"type": "integer"},
                 "height": {"type": "integer"},
                 "steps": {"type": "integer"},
@@ -486,6 +520,7 @@ TOOLS: list[dict[str, Any]] = [
                 "reference_model": {"type": "string", "description": "Part of the file name of the H3 reference model to use, e.g. singularity. Default: MiniMax's own"},
                 "lora_paths": {"type": "array", "items": {"type": "string"}, "description": "LoRA file paths, each optionally path@strength. [] = none"},
                 "quality": {"type": "string", "enum": ["preview", "good", "best", "fast"], "description": "Tested model and settings; use good unless told otherwise. Photos: fast or best"},
+                "finish": {"type": "string", "enum": ["720p", "1080p", "1440p", "2160p", "720p+detail", "1080p+detail", "1440p+detail"], "description": "Size of the saved file, enlarged sharply at almost no cost; 2160p is for photos only. +detail (videos) adds natural skin, hair and cloth detail but takes longer: use it when a good clip looks soft, not when a known face must stay exactly the same. Leave out resolution"},
                 "photo_first": {"type": "string", "enum": ["fast", "best"], "description": "Task t2v: make a photo of the scene and animate it. Sharper faces. Leave it out when you pass characters"},
                 "negative_prompt": {"type": "string"},
                 "seed": {"type": "integer"},
@@ -501,6 +536,19 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {"shot_id": {"type": "string"}},
             "required": ["shot_id"],
+        },
+    },
+    {
+        "name": "analyze_reference_video",
+        "description": "Extract keyframes and metadata from a reference video and map a synced shot plan onto selected saved characters.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "video_path": {"type": "string", "description": "Local path or /media/ URL of the reference video"},
+                "characters": {"type": "array", "items": {"type": "string"}, "description": "Saved character IDs or names to place in the recreation"},
+                "instruction": {"type": "string", "description": "Optional direction or changes to apply"},
+            },
+            "required": ["video_path"],
         },
     },
     {

@@ -234,7 +234,7 @@ def compile_asset_sheet(
         manual_height=manual_height,
     )
 
-    sheet_title = "character turnaround reference sheet" if clean_kind == "character" else "location environment reference sheet"
+    sheet_title = "photorealistic studio reference photo grid" if clean_kind == "character" else "location environment reference sheet"
     panel_lines = []
     for idx, vid in enumerate(selected_views, start=1):
         meta = lookup.get(vid, {"label": vid.replace("_", " ").title(), "prompt": vid})
@@ -242,7 +242,7 @@ def compile_asset_sheet(
         panel_lines.append(f"{'First' if idx == 1 else 'Then'}, {desc}")
 
     bg_note = (
-        "Neutral matte studio grey background, consistent lighting, identical proportions, clothing, face, and colors across every panel."
+        "Unretouched real full-frame 85mm studio photography, natural skin texture with pores, realistic body proportions matching the reference photos, neutral matte studio grey background, consistent lighting, clothing, face, and colors across every panel — not illustrated, not anime, not 3D."
         if clean_kind == "character"
         else "Consistent architectural geometry, materials, props, and atmosphere across every angle."
     )

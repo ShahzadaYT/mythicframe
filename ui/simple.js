@@ -209,6 +209,8 @@ const actionRow = (...nodes) => el("div", { className: "video-actions" }, ...nod
   const words = el("textarea", { rows: 4, maxLength: 6000, placeholder: "A baker holds a fresh loaf in a small warm kitchen, morning light" });
   words.setAttribute("aria-label", "What is in the picture");
   const eta = hint(), start = el("div", { className: "s-start" });
+  const ref = el("div", { className: "ref-box dock-group" }); // the same box as on the Pro page
+  ref.dataset.ref = "photo";
   const shown = []; // photos of this visit, newest first
   let who, look, shape, count, quality;
   // A model or preset chosen on the Models page: the settings then come from the Pro page, until the user lets the app choose again.
@@ -351,10 +353,11 @@ const actionRow = (...nodes) => el("div", { className: "video-actions" }, ...nod
     showTake,
     run,
   }, el("div", { className: "make-grid" }, el("div", { className: "steps-col long-form" },
-    stepRow(1, "What is in the picture?", words, start),
+    stepRow(1, "What is in the picture?", words, start, ref),
     stepRow(2, "Who is in it?", who, source, hint("Same face every time. Pick nobody for a photo without a saved person.")),
     stepRow(3, "How should it look?", look, el("div", { className: "dock-row-2" }, labelled("Shape", shape), models), qualityBox, mineRow, labelled("How many versions?", count)),
     el("div", {}, go, eta)), panel));
+  drawRef("photo");
 })();
 
 // --- Video: the same page in both designs, so only the model list is added for Simple. ---

@@ -1,5 +1,6 @@
 param(
-    [int]$Port = 4200
+    [int]$Port = 4200,
+    [switch]$Background  # start with Windows: only the engine, no window
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,6 +12,12 @@ $Python = if (Test-Path -LiteralPath $VenvPython) { $VenvPython } else { "python
 $Url = "http://127.0.0.1:$Port"
 $ProfileDir = Join-Path $Repo ".mythicframe\desktop-profile"
 New-Item -ItemType Directory -Force -Path $ProfileDir | Out-Null
+
+# An update that was cut off (power, restart) is undone before anything starts. It waits when an update is still running.
+$Update = Join-Path $Repo ".mythicframe\update"
+if ((Test-Path -LiteralPath (Join-Path $Update "swap.json")) -and (Test-Path -LiteralPath (Join-Path $Update "apply.py"))) {
+    Start-Process -FilePath $Python -ArgumentList "`"$Update\apply.py`"", "--recover", "`"$Update`"" -WindowStyle Hidden -Wait
+}
 
 # Reuse if already running, otherwise launch hidden backend.
 $startedByUs = $false
@@ -35,6 +42,8 @@ try {
         throw "MythicFrame backend failed to start on $Url."
     }
 }
+
+if ($Background) { return }
 
 $Edge = "C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
 $Chrome = "C:\Program Files\Google\Chrome\Application\chrome.exe"

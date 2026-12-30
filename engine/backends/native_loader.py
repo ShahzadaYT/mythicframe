@@ -17,7 +17,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from engine.pipeline import lora_layer
+from engine.pipeline import lora_layer, wan_kind, wan_pair
 
 try:  # optional maths library: the same INT8 layers and attention about 3x faster on NVIDIA cards
     import comfy_kitchen as kitchen
@@ -85,7 +85,7 @@ def rotate256(x: torch.Tensor) -> torch.Tensor:
 
 
 class PackedLinear(nn.Module):
-    """Linear layer whose weight stays 8-bit in VRAM. kind: "e4m3", "e5m2", "int8" or "int8rot".
+    """Linear layer whose weight stays 8-bit in VRAM. kind: "e4m3", "e5m2", "int8", "int8rot" or "gguf-<type>".
 
     Stored as uint8 so dtype probes never see FP8. LoRAs are added at run time, so they lose no precision.
     """
@@ -109,6 +109,10 @@ class PackedLinear(nn.Module):
         return self
 
     def weight_float(self) -> torch.Tensor:
+        if self.kind.startswith("gguf-"):
+            from diffusers.quantizers.gguf.utils import GGUFParameter, dequantize_gguf_tensor
+
+            return dequantize_gguf_tensor(GGUFParameter(self.raw, quant_type=int(self.kind[5:]))).float() * self.scale
         weight = self.raw.view(self._DTYPES[self.kind]).float() * self.scale
         return rotate256(weight) if self.kind == "int8rot" else weight
 
@@ -117,6 +121,8 @@ class PackedLinear(nn.Module):
         # In place: on long clips one extra copy of the output is close to 2 GB.
         if _quick and x.is_cuda and self.kind in ("int8", "int8rot"):
             out = kitchen.int8_linear(x, self.raw.view(torch.int8), self.scale, out_dtype=x.dtype, convrot=self.kind == "int8rot")
+        elif self.kind.startswith("gguf-"):
+            out = F.linear(x, self.weight_float().to(x.dtype))
         else:
             rotated = rotate256(x) if self.kind == "int8rot" else x
             out = F.linear(rotated, self.raw.view(self._DTYPES[self.kind]).to(x.dtype))
@@ -336,8 +342,8 @@ def _load_text_encoder(arch: str, path: str, dtype: torch.dtype, device: str) ->
     """Load the encoder one tensor at a time, re-packing linear weights to row-scaled FP8."""
     from accelerate import init_empty_weights
     from diffusers.quantizers.bfl.utils import dequantize_nvfp4
-    from safetensors import safe_open
     import transformers as tf
+    from engine.backends.weight_stream import WeightFile
 
     header = check_supported(path)
     if arch == "z-image":
@@ -376,28 +382,32 @@ def _load_text_encoder(arch: str, path: str, dtype: torch.dtype, device: str) ->
         model = cls(config)
     plain: dict = {}
     packed: dict = {}
-    with safe_open(path, framework="pt", device=device) as f:
+    f = WeightFile(path)  # not mapped: an 11 GB file in memory left Windows without any
+    try:
         for key in header:
             if key.startswith(skip) or key.endswith((".comfy_quant", ".weight_scale", ".weight_scale_2", ".input_scale")):
                 continue
             if key.endswith("scaled_fp8") or key.endswith((".scale_weight", ".scale_input")):
                 continue
-            val, base, name = f.get_tensor(key), key.rpartition(".")[0], key.removeprefix(prefix)
+            val, base, name = f.read(key, device), key.rpartition(".")[0], key.removeprefix(prefix)
             if arch == "qwen-image" and not name.startswith("visual."):
                 name = f"language_model.{name}"
             if f"{base}.weight_scale_2" in header and key.endswith(".weight"):
                 # Shared checkpoints put the first element in the high nibble; Diffusers expects it in the low one.
-                val = dequantize_nvfp4(((val & 0x0F) << 4) | (val >> 4), _in_rows(f.get_tensor(f"{base}.weight_scale").float()), f.get_tensor(f"{base}.weight_scale_2"))
+                val = dequantize_nvfp4(((val & 0x0F) << 4) | (val >> 4), _in_rows(f.read(f"{base}.weight_scale", device).float()), f.read(f"{base}.weight_scale_2", device))
             elif header[key]["dtype"] in _FP8:
                 scale_key = next((base + s for s in _SCALE_SUFFIXES if base + s in header), None)
-                scale = f.get_tensor(scale_key).float().reshape(-1, 1) if scale_key else 1.0
+                scale = f.read(scale_key, device).float().reshape(-1, 1) if scale_key else 1.0
                 val = val.float() * scale
             is_linear = name.endswith(".weight") and isinstance(model.get_submodule(name.removesuffix(".weight")), nn.Linear)
             # T5 reads wo.weight.dtype in its forward pass, so that layer must stay a normal Linear.
             if is_linear and not name.endswith(".wo.weight") and not name.startswith("visual."):
                 packed[name] = _pack_fp8(val)
             else:
-                plain[name] = val.to(dtype)
+                plain[name] = val.to(torch.float32 if ".wo." in name else dtype)  # T5 needs those exact; converting later holds them twice
+        del val  # the word table alone is 2 GB
+    finally:
+        f.close()
     if arch == "wan":
         plain.setdefault("encoder.embed_tokens.weight", plain["shared.weight"])
     return _assign(model, plain, packed, dtype, device)
@@ -448,7 +458,10 @@ def _load_vae(arch: str, path: str, device: str) -> nn.Module:
             raise UnsupportedModelFile(f"Qwen-Image 2.1 needs its own VAE; {Path(path).name} is a different VAE.")
         cls, config, sd = diffusers.AutoencoderKLQwenImage21, {}, {k: v.squeeze(2) if v.ndim == 5 else v for k, v in _convert_wan22_vae(sd).items()}  # one picture, no time
     else:
-        if sd.get("decoder.conv1.weight", torch.empty(0, 0)).shape[1] != 48:
+        ch = sd.get("decoder.conv1.weight", torch.empty(0, 0)).shape[1]
+        if ch == 16:
+            return diffusers.AutoencoderKLWan.from_single_file(path, torch_dtype=torch.bfloat16).to(device)
+        if ch != 48:
             raise UnsupportedModelFile(f"Wan 2.2 5B needs the Wan 2.2 VAE; {Path(path).name} is a different VAE.")
         cls, config, sd = diffusers.AutoencoderKLWan, _WAN22_VAE, _convert_wan22_vae(sd)
     with init_empty_weights():
@@ -471,10 +484,180 @@ def _tokenizer(arch: str, data_dir: Path):
     return AutoTokenizer.from_pretrained(str(local))
 
 
+def _expand_wan_lora_pairs(loras: list[str]) -> list[str]:
+    """Auto-pair -H-/-L-, -HN-/-LN-, and high_noise/low_noise Wan 2.2 LoRA twins in the same folder."""
+    seen: dict[str, str] = {}
+    ordered: list[str] = []
+
+    def add_ref(ref: str) -> None:
+        lp, _ = split_strength(ref)
+        key = str(Path(lp)).lower()
+        if key not in seen:
+            seen[key] = ref
+            ordered.append(ref)
+
+    for ref in loras or []:
+        add_ref(ref)
+        lp, strength = split_strength(ref)
+        p = Path(lp)
+        if not p.is_file():
+            continue
+        stem = p.stem
+        twin_stem = None
+        for pat, rep in (
+            (r"(^|[_-])hn($|[_-])", lambda m: f"{m[1]}{'LN' if 'HN' in m[0] else 'ln'}{m[2]}"),
+            (r"(^|[_-])ln($|[_-])", lambda m: f"{m[1]}{'HN' if 'LN' in m[0] else 'hn'}{m[2]}"),
+            (r"(^|[_-])h($|[_-])", lambda m: f"{m[1]}{'L' if 'H' in m[0] else 'l'}{m[2]}"),
+            (r"(^|[_-])l($|[_-])", lambda m: f"{m[1]}{'H' if 'L' in m[0] else 'h'}{m[2]}"),
+            (r"high([_-]?)noise", r"low\1noise"),
+            (r"low([_-]?)noise", r"high\1noise"),
+        ):
+            cand = re.sub(pat, rep, stem, flags=re.I)
+            if cand != stem:
+                twin_stem = cand
+                break
+        if twin_stem:
+            twin = p.with_name(f"{twin_stem}{p.suffix}")
+            if twin.is_file():
+                add_ref(f"{twin}@{strength}" if strength != 1.0 else str(twin))
+    return ordered
+
+
+def _lora_halves(path: str, pair: bool) -> list[bool]:
+    """Which halves of a big Wan model this LoRA is for (False: high noise, True: low noise), from its name."""
+    stem = Path(path).stem.lower()
+    if re.search(r"(?:^|[_-])(?:hn|h)(?:$|[_-])|high[_-]?noise", stem):
+        return [False]
+    if not pair:
+        return [False]
+    return [True] if re.search(r"(?:^|[_-])(?:ln|l)(?:$|[_-])|low[_-]?noise", stem) else [False, True]
+
+
+def _load_wan_half(path: str, channels: int, loras: list[str], device: str = "cuda") -> nn.Module:
+    """One FP8 or GGUF file of a big Wan 2.2 (10 to 14 GB). Its blocks are streamed; only the half that is computing holds memory."""
+    from accelerate import init_empty_weights
+    import diffusers
+    from diffusers.loaders.single_file_utils import convert_wan_transformer_to_diffusers as convert
+    from engine.backends import weight_stream as ws
+    from engine.backends.native_h3 import _check_filled, _fill
+
+    with init_empty_weights():
+        model = diffusers.WanTransformer3DModel(in_channels=channels, out_channels=16).eval().requires_grad_(False)
+    exact = set(model._keep_in_fp32_modules)
+    file = ws.WeightFile(path)
+    lead = "model.diffusion_model." if any(k.startswith("model.diffusion_model.") for k in file.header) else ""
+    extras = (*_SCALE_SUFFIXES, ".scale_input", ".input_scale", ".comfy_quant", "scaled_fp8")
+    ours = [k for k in file.header if k.startswith(lead) and not k.endswith(extras)]
+    names = convert({k: k for k in ours})  # model name -> name in the file
+    blocks = [{n: k for n, k in names.items() if n.startswith(f"blocks.{i}.")} for i in range(len(model.blocks))]
+    deltas: dict[str, torch.Tensor] = {}
+
+    def packing(key: str) -> str | None:
+        kind = file.header[key]["dtype"]
+        return _FP8.get(kind) or (kind if kind.startswith("gguf-") else None)
+
+    def read(f, wanted: dict[str, str], pack: bool) -> tuple[dict, dict]:
+        plain, packed = {}, {}
+        for name, key in wanted.items():
+            val, kind = f.read(key, device), packing(key)
+            if kind:
+                base = key.removesuffix(".weight")
+                scale = next((f.read(base + s, device).float() for s in _SCALE_SUFFIXES if base + s in f.header), torch.ones(1, device=device))
+                if pack and name not in deltas:
+                    packed[name] = (val.view(torch.uint8), kind, scale)
+                    continue
+                val = PackedLinear(val.view(torch.uint8), kind, scale).weight_float()
+            if name in deltas:
+                val = val.float() + deltas[name].reshape(val.shape)
+            if pack and kind:
+                packed[name] = _pack_fp8(val)
+            else:
+                plain[name] = val.to(torch.float32 if exact & set(name.split(".")) else torch.bfloat16)
+        return plain, packed
+
+    _fill(model, *read(file, {n: k for n, k in names.items() if not n.startswith("blocks.")}, False))
+    model.rope.to(device)
+    # Empty packed layers, so LoRAs can attach before the first run.
+    meta = lambda shape: torch.empty(shape, dtype=torch.uint8, device="meta")
+    for name, key in ((n, k) for b in blocks for n, k in b.items() if packing(k)):
+        info, layer = file.header[key], name.removesuffix(".weight")
+        if list(model.get_submodule(layer).weight.shape) != info["shape"]:
+            raise UnsupportedModelFile(f"{Path(path).name} does not hold a Wan 14B model.")
+        _place(model, layer, PackedLinear(meta(info.get("stored", info["shape"])), packing(key), meta([1]), meta([info["shape"][0]])))
+    file.close()
+    _check_filled(model, "blocks.")
+    if any(n not in b for i, b in enumerate(blocks) for n in (f"blocks.{i}.{p}" for p, _ in model.blocks[i].named_parameters())):
+        raise UnsupportedModelFile(f"{Path(path).name} does not hold a complete Wan 14B model.")
+    bases = [k.removeprefix(lead).rpartition(".")[0] for k in ours]
+    for ref in loras:
+        pairs, changes = read_lora(*split_strength(ref), bases, convert, device)
+        apply_lora(model, pairs, {k: v for k, v in changes.items() if not k.startswith("blocks.")})
+        for k, v in changes.items():
+            if k.startswith("blocks."):
+                deltas[k] = deltas[k] + v if k in deltas else v
+    feed = None
+
+    def load(i: int) -> None:
+        nonlocal feed
+        if feed not in ws._OPEN_STREAMS:
+            ws.close_streams()  # the other half
+            feed = ws.BlockStream(ws.WeightFile(path), [f"{lead}blocks.{n}." for n in range(len(blocks))], repeat=True)
+        feed.load(i)
+        plain, packed = read(feed.f, blocks[i], True)
+        _fill(model, plain, packed)
+        for name, (_, kind, _) in packed.items():
+            model.get_submodule(name.removesuffix(".weight")).kind = kind  # a full-weight LoRA repacks a layer as FP8
+
+    def drop(block, _args, _out) -> None:
+        for sub in block.modules():
+            if isinstance(sub, PackedLinear):
+                sub.raw = sub.scale = None
+            for name, p in sub._parameters.items():
+                if p is not None:
+                    sub._parameters[name] = nn.Parameter(torch.empty_like(p, device="meta"), requires_grad=False)
+        feed.done()
+
+    for i, block in enumerate(model.blocks):
+        block.register_forward_pre_hook(lambda *_, i=i: load(i))
+        block.register_forward_hook(drop)
+    return model
+
+
+def _load_big_wan(model_path: str, vae_path: str, loras: list[str] = (), device: str = "cuda"):
+    """Load a big Wan 2.2 (14B): a high and low noise pair, or one file that does both."""
+    import diffusers
+
+    high_path, low_path = wan_pair(model_path)
+    files = [p for p in (high_path, low_path) if p]
+    from_text = wan_kind(high_path) == "text"
+    refs = [r for r in _expand_wan_lora_pairs(loras) if Path(split_strength(r)[0]).is_file()]
+    halves = [
+        _load_wan_half(path, 16 if from_text else 36, [r for r in refs if bool(n) in _lora_halves(split_strength(r)[0], low_path is not None)], device)
+        for n, path in enumerate(files)
+    ]
+    scheduler = diffusers.FlowMatchEulerDiscreteScheduler(num_train_timesteps=1000, shift=5.0)
+    # Diffusers' own list applies the shift twice at the end, which wastes the last of 4 steps. These are the steps the fast models learned.
+    even = scheduler.set_timesteps
+    scheduler.set_timesteps = lambda count, device=None: even(sigmas=[1 - i / count for i in range(count)], device=device)
+    return (diffusers.WanPipeline if from_text else diffusers.WanImageToVideoPipeline)(
+        tokenizer=None,
+        text_encoder=None,
+        vae=_load_vae("wan", vae_path, device),
+        scheduler=scheduler,
+        transformer=halves[0],
+        transformer_2=halves[1] if low_path else None,
+        boundary_ratio=(0.875 if from_text else 0.9) if low_path else None,
+        expand_timesteps=False,
+    )
+
+
 def load_pipeline(arch: str, model_path: str, vae_path: str, loras: list[str] = (), device: str = "cuda"):
     """Build the pipeline without its text encoder; encode_prompts() supplies the embeddings."""
     import diffusers
     from diffusers.loaders import single_file_utils as sfu
+
+    if arch == "wan" and (model_path.lower().endswith(".gguf") or wan_kind(model_path)):
+        return _load_big_wan(model_path, vae_path, loras, device)
 
     if arch == "z-image":
         # The cap_embedder/x_embedder defaults in Diffusers already describe Z-Image Turbo.
@@ -497,6 +680,9 @@ def load_pipeline(arch: str, model_path: str, vae_path: str, loras: list[str] = 
     )
 
 
+_find_wan_pair = wan_pair  # older name, still used by tests
+
+
 _embeds: dict[tuple, dict] = {}  # ponytail: remembers the last prompt only; enough for seed batches
 
 
@@ -509,7 +695,10 @@ def encode_prompts(pipe, arch: str, text_encoder_path: str, prompt: str, negativ
         return _embeds[key]
     tokenizer = _tokenizer(arch, data_dir)
     if pipe is not None:
-        pipe.transformer.to("cpu")
+        if getattr(pipe, "transformer", None) is not None:
+            pipe.transformer.to("cpu")
+        if getattr(pipe, "transformer_2", None) is not None:
+            pipe.transformer_2.to("cpu")
         torch.cuda.empty_cache()
     encoder = _load_text_encoder(arch, text_encoder_path, torch.bfloat16, device)
     try:
@@ -532,7 +721,7 @@ def encode_prompts(pipe, arch: str, text_encoder_path: str, prompt: str, negativ
         del encoder
         gc.collect()
         torch.cuda.empty_cache()
-        if pipe is not None:
+        if pipe is not None and not hasattr(pipe, "_all_hooks") and getattr(pipe, "transformer", None) is not None:
             pipe.transformer.to(device)
     _embeds.clear()
     _embeds[key] = result

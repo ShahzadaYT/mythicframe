@@ -945,6 +945,11 @@ class StudioDB:
             row = self._conn.execute("SELECT id FROM takes WHERE media_path = ? ORDER BY created_at DESC", (media_path,)).fetchone()
         return row["id"] if row else None
 
+    def episode_of_project(self, project_id: str) -> dict:
+        with self._lock:
+            row = self._conn.execute("SELECT series_id, id AS episode_id FROM drama_episodes WHERE project_id = ?", (project_id,)).fetchone()
+        return dict(row) if row else {}
+
     def finished_episodes(self) -> list[dict]:
         with self._lock:
             rows = self._conn.execute(
@@ -1197,19 +1202,79 @@ class StudioDB:
         *,
         shot_id: str | None = None,
         job_id: str | None = None,
+        media_path: str | None = None,
     ) -> dict:
         did = _new_id("dst")
         ts = _now()
         with self._lock, self._conn:
             self._conn.execute(
                 """
-                INSERT INTO dataset_items (id, persona_id, shot_id, job_id, label, caption, kept, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+                INSERT INTO dataset_items (id, persona_id, shot_id, job_id, label, caption, media_path, kept, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
                 """,
-                (did, persona_id, shot_id, job_id, label.strip(), caption.strip(), ts),
+                (did, persona_id, shot_id, job_id, label.strip(), caption.strip(), media_path, ts),
             )
             row = self._conn.execute("SELECT * FROM dataset_items WHERE id = ?", (did,)).fetchone()
         return dict(row)
+
+    def merge_personas(self, target_id: str, source_ids: list[str]) -> dict | None:
+        """Link/merge source personas into target_id: preserve unique photos as dataset items, merge traits/wardrobe, and remove duplicates."""
+        target = self.get_persona(target_id)
+        if not target:
+            return None
+
+        def merge_text(existing: str, extra: str) -> str:
+            parts: list[str] = []
+            seen_parts: set[str] = set()
+            for chunk in re.split(r"[,;]+", f"{existing or ''},{extra or ''}"):
+                clean = chunk.strip()
+                key = clean.lower()
+                if clean and key not in seen_parts:
+                    seen_parts.add(key)
+                    parts.append(clean)
+            return ", ".join(parts)
+
+        seen_paths: set[str] = {
+            p for p in [
+                target.get("face_media"),
+                target.get("body_media"),
+                target.get("sheet_media"),
+                *(it.get("media_path") for it in target.get("items") or []),
+            ] if p
+        }
+        updates: dict[str, str] = {
+            "traits": target.get("traits") or "",
+            "marks": target.get("marks") or "",
+            "wardrobe": target.get("wardrobe") or "",
+        }
+        for slot in ("face_media", "body_media", "sheet_media"):
+            if target.get(slot):
+                updates[slot] = target[slot]
+
+        for sid in source_ids:
+            if not sid or sid == target_id:
+                continue
+            src = self.get_persona(sid)
+            if not src:
+                continue
+            with self._lock, self._conn:
+                self._conn.execute("UPDATE dataset_items SET persona_id = ? WHERE persona_id = ?", (target_id, sid))
+            for slot in ("face_media", "body_media", "sheet_media"):
+                path = src.get(slot)
+                if not path or path in seen_paths:
+                    continue
+                if not updates.get(slot):
+                    updates[slot] = path
+                else:
+                    self.add_dataset_item(target_id, {"face_media": "Face Close-up", "body_media": "Full Body", "sheet_media": "Character Sheet"}[slot], src.get("traits") or "", media_path=path)
+                seen_paths.add(path)
+            updates["traits"] = merge_text(updates["traits"], src.get("traits") or "")
+            updates["marks"] = merge_text(updates["marks"], src.get("marks") or "")
+            updates["wardrobe"] = merge_text(updates["wardrobe"], src.get("wardrobe") or "")
+            with self._lock, self._conn:
+                self._conn.execute("DELETE FROM personas WHERE id = ?", (sid,))
+
+        return self.update_persona(target_id, **updates)
 
     def list_dataset_items(self, persona_id: str) -> list[dict]:
         with self._lock:
@@ -1218,6 +1283,34 @@ class StudioDB:
                 (persona_id,),
             ).fetchall()
         return [dict(r) for r in rows]
+
+    def get_dataset_item(self, item_id: str) -> dict | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM dataset_items WHERE id = ?", (item_id,)).fetchone()
+        return dict(row) if row else None
+
+    def delete_dataset_item(self, item_id: str) -> bool:
+        with self._lock, self._conn:
+            return self._conn.execute("DELETE FROM dataset_items WHERE id = ?", (item_id,)).rowcount > 0
+
+    def update_dataset_item(self, item_id: str, *, label: str | None = None, caption: str | None = None) -> dict | None:
+        updates: list[str] = []
+        values: list[object] = []
+        if label is not None:
+            updates.append("label = ?")
+            values.append(label.strip())
+        if caption is not None:
+            updates.append("caption = ?")
+            values.append(caption.strip())
+        if not updates:
+            with self._lock:
+                row = self._conn.execute("SELECT * FROM dataset_items WHERE id = ?", (item_id,)).fetchone()
+            return dict(row) if row else None
+        values.append(item_id)
+        with self._lock, self._conn:
+            self._conn.execute(f"UPDATE dataset_items SET {', '.join(updates)} WHERE id = ?", values)
+            row = self._conn.execute("SELECT * FROM dataset_items WHERE id = ?", (item_id,)).fetchone()
+        return dict(row) if row else None
 
     def set_dataset_item_kept(self, item_id: str, kept: bool) -> dict | None:
         with self._lock, self._conn:
@@ -1929,6 +2022,19 @@ class StudioDB:
             ).fetchall()
         times = [round(r["render_ms"] / 1000) for r in rows]
         return [min(times), max(times)] if len(times) > 1 else None
+
+    def clip_times(self, model_path: str) -> list[dict[str, int]]:
+        """What this model's clips really took on this PC: the middle time per length and number of steps, shortest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT render_ms, duration_sec, json_extract(provenance_json, '$.steps') AS steps FROM takes WHERE media_path LIKE '%.mp4' AND render_ms > 0 AND duration_sec > 0"
+                " AND json_extract(provenance_json, '$.model_path') = ? ORDER BY created_at DESC LIMIT 40",
+                (model_path,),
+            ).fetchall()
+        groups: dict[tuple[int, int], list[float]] = {}
+        for r in rows:
+            groups.setdefault((max(1, round(r["duration_sec"])), int(r["steps"] or 0)), []).append(r["render_ms"] / 1000)
+        return [{"clip": c, "steps": n, "seconds": round(sorted(t)[len(t) // 2])} for (c, n), t in sorted(groups.items())]
 
     def get_setting(self, key: str) -> Any | None:
         with self._lock:

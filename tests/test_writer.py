@@ -7,12 +7,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from engine import writer
+from engine import watcher, writer
 from engine.config import EngineConfig
 from engine.server import MythicStudio
 
 
 class WriterRules(unittest.TestCase):
+    def setUp(self) -> None:  # these rules are about the models on this PC, also while the real Tandemind runs
+        off = mock.patch.object(writer, "tandemind_available", return_value=False)
+        off.start()
+        self.addCleanup(off.stop)
+
     def test_length_and_kind_come_from_the_words(self):
         for text, want in {"2 minute story": 120, "short movie, 90 seconds": 90, "one minute 30 seconds film": 90, "half a minute": 30, "she waits 5 minutes later": None, 'he says "give me 5 minutes"': None}.items():
             self.assertEqual(writer.read_length(text), want, text)
@@ -42,8 +47,35 @@ class WriterRules(unittest.TestCase):
         self.assertTrue(got["note"])
 
     def test_the_chosen_writer_is_used_while_ollama_has_it(self) -> None:
-        with mock.patch.object(writer, "installed", return_value=["dolphin3:8b", "hermes3:8b"]):
+        with mock.patch.object(watcher, "eye", return_value=None), mock.patch.object(writer, "installed", return_value=["dolphin3:8b", "hermes3:8b"]):
             self.assertEqual([writer.writer_model(x) for x in ("dolphin3:8b", "gone:1b", None, "")], ["dolphin3:8b", "hermes3:8b", "hermes3:8b", "hermes3:8b"])
+
+    def test_a_plan_starts_ollama_when_it_is_closed_but_looking_does_not(self) -> None:
+        with mock.patch.object(watcher, "eye", return_value=None), mock.patch.object(writer, "installed", side_effect=[[], [], [], ["hermes3:8b"]]), mock.patch.object(writer.time, "sleep"), \
+                mock.patch.object(writer.os.path, "isfile", return_value=True), mock.patch.object(writer.subprocess, "Popen") as started:
+            self.assertIsNone(writer.writer_model())
+            started.assert_not_called()
+            self.assertEqual(writer.writer_model(wake=True), "hermes3:8b")
+            started.assert_called_once()
+
+    def test_unsloth_writes_while_the_card_has_room_and_ollama_does_when_it_is_busy(self) -> None:
+        opened, ask = mock.MagicMock(), mock.Mock(return_value={"better": "x"})
+        opened.return_value.__enter__.return_value = ask
+        with mock.patch.object(watcher, "eye", return_value=("llama-server", Path("m.gguf"))) as eye, mock.patch.object(watcher, "_open_eye", opened), \
+                mock.patch.object(writer, "ollama_model", return_value="hermes3:8b"), mock.patch.object(writer.urllib.request, "urlopen", side_effect=OSError) as ollama:
+            self.assertEqual([writer.writer_model(x) for x in (None, writer.UNSLOTH, "hermes3:8b")], [writer.UNSLOTH, writer.UNSLOTH, "hermes3:8b"])
+            with writer.desk(writer.UNSLOTH):
+                for _ in range(2):
+                    self.assertEqual(writer._ask(writer.UNSLOTH, "s", "u", {}, 9), {"better": "x"})
+            opened.assert_called_once()  # one start for all questions, and closed after them
+            opened.return_value.__exit__.assert_called_once()
+            ollama.assert_not_called()
+            opened.return_value.__enter__.side_effect = RuntimeError  # it does not start
+            with writer.desk(writer.UNSLOTH), self.assertRaises(Exception):
+                writer._ask(writer.UNSLOTH, "s", "u", {}, 9)
+            ollama.assert_called()
+            eye.return_value = None
+            self.assertEqual(writer.writer_model(writer.UNSLOTH), "hermes3:8b")
 
     def test_improve_button_keeps_names_and_lines_and_a_photo_has_no_camera_move(self):
         def says(kind, idea, people, answer):
@@ -132,6 +164,94 @@ class DirectorPlans(unittest.TestCase):
         rows = [{"model_id": n, "name": n, "architecture": "minimax-h3", "kind": "video", "blocker": None} for n in ("A_PinkCherry_v1", "h3_fl2va")]
         with mock.patch.object(self.studio, "model_choices", return_value=rows):
             self.assertEqual({q["model_id"] for q in self.studio.quality_choices()["video"]}, {"h3_fl2va"})
+
+    def test_an_agent_that_names_only_a_model_gets_tested_settings_and_keeps_its_look(self):
+        rows = [
+            {"model_id": "m1", "name": "h3_fl2va", "architecture": "minimax-h3", "kind": "video", "blocker": None},
+            {"model_id": "m2", "name": "ltx-2.5", "architecture": "ltx", "kind": "video", "blocker": None},
+        ]
+        loras = {"look": "C:/l/film_look.safetensors", "speed": "C:/l/h3_fl2v_turbo_4step.safetensors"}
+        def make(**args):
+            res = self.studio.dispatch_tool("mf_create", {"prompt": "a dog runs on a beach", **args})
+            shot = self.studio.db.get_shot(res["shot"]["id"])
+            return shot, json.loads(shot["options_json"])
+        with mock.patch.object(self.studio, "model_choices", return_value=rows), mock.patch.object(self.studio._jobs, "put"), \
+             mock.patch.object(self.studio, "_check_loras", side_effect=lambda refs, model, task: (model, refs)), \
+             mock.patch.object(self.studio.db, "list_models", return_value=[{"id": "l", "path": loras["speed"], "name": "s", "architecture": "lora"}]):
+            shot, opts = make(model_name="h3_fl2va", lora_paths=[loras["look"]])
+            self.assertEqual((shot["model_name"], shot["steps"], shot["height"]), ("m1", 14, 576))
+            self.assertEqual((opts["accel_profile"], opts["lora_paths"]), ("quality", [loras["look"]]))
+            shot, opts = make(model_name="H3_FL2VA", quality="preview", lora_paths=[loras["look"], loras["speed"]])
+            self.assertEqual((shot["steps"], opts["lora_paths"]), (4, [loras["speed"], loras["look"]]))
+            shot, opts = make(model_name="ltx-2.5")
+            self.assertEqual((shot["model_name"], shot["height"], opts["accel_profile"]), ("m2", 576, "quality"))
+            shot, opts = make(model_name="ltx-2.5", steps=8, accel_profile="fast")  # what is asked for stays
+            self.assertEqual((shot["steps"], opts["accel_profile"]), (8, "fast"))
+            shot, _ = make(task="t2i")
+            self.assertEqual(shot["height"], 1080)
+
+    def test_practice_tries_every_model_once_and_goes_on_where_it_stopped(self):
+        rows = [
+            {"model_id": "v", "name": "ltx-2.5", "architecture": "ltx", "kind": "video", "blocker": None, "adult_only": False},
+            {"model_id": "p", "name": "z-image", "architecture": "z-image", "kind": "photo", "blocker": None, "adult_only": False},
+            {"model_id": "x", "name": "broken", "architecture": "wan", "kind": "video", "blocker": "file not found", "adult_only": False},
+            {"model_id": "a", "name": "PinkCherry", "architecture": "minimax-h3", "kind": "video", "blocker": None, "adult_only": True},
+        ]
+        loras = {"v": [{"path": "C:/l/film_look.safetensors", "name": "film_look", "purpose": "Look and style", "note": None, "adult_only": False}, {"path": "C:/l/x1.safetensors", "name": "x1", "purpose": "Other", "note": None, "adult_only": False}]}
+        ask = lambda **a: self.studio.dispatch_tool("mf_create", {"task": "practice", **a})  # noqa: E731
+        with mock.patch.object(self.studio, "model_choices", return_value=rows), mock.patch.object(self.studio, "lora_choices", return_value=loras), \
+             mock.patch.object(self.studio, "_check_loras", side_effect=lambda refs, model, task: (model, refs)), mock.patch.object(self.studio._jobs, "put"):
+            first = ask(count=3)
+            self.assertEqual([j["model_name"] for j in first["jobs"]], ["ltx-2.5", "z-image", "ltx-2.5"])
+            self.assertEqual((first["tried_before"], first["still_to_try"]), (0, 13))  # 7 small, 2 with the LoRA, 7 at full quality
+            self.studio.db.cancel_job(first["jobs"][0]["id"])  # stopped by the user, so it is not known yet
+            again = ask(count=8)
+            self.assertEqual((again["tried_before"], len(again["jobs"]), again["jobs"][0]["model_name"]), (2, 8, "ltx-2.5"))
+            self.assertIn({"quality": "preview", "duration_sec": 1, "lora_paths": ["C:/l/film_look.safetensors"]}, [j["settings"] for j in again["jobs"]])
+            chosen = ask(lora_paths=["C:/l/x1.safetensors"])
+            self.assertEqual(len(chosen["jobs"]), 2)
+            with self.assertRaises(ValueError):
+                ask(model_name="PinkCherry")
+
+    def test_a_long_request_becomes_one_job_that_ends_with_the_joined_video(self):
+        story = {"title": "Harbour", "people": [], "note": "", "shots": [{"what": f"scene {i}", "where": "a pier", "seconds": 5} for i in range(4)]}
+        with mock.patch.object(writer, "writer_model", return_value="m") as chosen, mock.patch.object(writer, "write_story", return_value=story), \
+             mock.patch.object(self.studio._jobs, "put"):
+            job = self.studio.dispatch_tool("mf_create", {"prompt": "A boat comes home.", "duration_sec": 60, "style": "", "quality": "fast"})["job"]["id"]
+            for _ in range(300):
+                film = self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": job})
+                if film.get("project_id") or film["state"] != "running":
+                    break
+                time.sleep(0.02)
+        self.assertEqual((film["state"], film["media_path"]), ("running", None))
+        self.assertEqual(chosen.call_args.args[0], writer.TANDEMIND_LOCAL)  # written on this PC
+        pid = film["project_id"]
+        self.assertEqual(self.studio.db.get_project(pid)["auto_join"], "join")
+        self.assertEqual({s["height"] for s in self.studio.db.get_project(pid)["shots"]}, {480})  # fast is 480p
+        jobs = [j["id"] for j in self.studio.db.last_jobs(pid).values()]
+        self.assertTrue(jobs)
+        for j in jobs:
+            self.studio.db.update_job(j, state="done")
+        cut = Path(self.tmp.name) / "film.mp4"
+        cut.write_bytes(b"x")
+        with mock.patch.object(self.studio.db, "list_cuts", return_value=[{"cut_path": str(cut)}]):
+            film = self.studio.dispatch_tool("mf_job", {"action": "wait", "job_id": job})
+        self.assertEqual((film["state"], film["media_path"]), ("done", str(cut.resolve())))
+        self.studio.db.update_job(jobs[0], state="queued")
+        self.assertEqual(self.studio.dispatch_tool("mf_job", {"action": "cancel", "job_id": job})["state"], "cancelled")
+        self.assertEqual(self.studio.db.get_job(jobs[0])["state"], "cancelled")
+        self.assertEqual(self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": "film_lost"})["state"], "failed")
+        with self.assertRaises(ValueError):
+            self.studio.dispatch_tool("mf_create", {"prompt": "x", "duration_sec": 60, "start_image": "x.png"})
+
+    def test_clip_times_are_the_middle_of_what_this_pc_needed(self):
+        project = self.studio.db.create_project("p", "")
+        shot = self.studio.db.add_shot(project["id"], "s", "x")
+        for ms in (30000, 90000, 40000):
+            self.studio.db._conn.execute(
+                "INSERT INTO takes (id, shot_id, project_id, backend, status, media_path, duration_sec, render_ms, seed, provenance_json, created_at) VALUES (?, ?, ?, 'x', 'done', 'a.mp4', 1.6, ?, 1, ?, ?)",
+                (str(ms), shot["id"], project["id"], ms, json.dumps({"model_path": "m", "steps": 4}), ms))
+        self.assertEqual(self.studio.db.clip_times("m"), [{"clip": 2, "steps": 4, "seconds": 40}])
 
     def test_a_new_plan_replaces_the_old_one_and_a_film_needs_shots(self):
         with mock.patch.object(writer, "writer_model", return_value=None):

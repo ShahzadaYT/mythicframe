@@ -358,6 +358,146 @@ def process_edit_room_clip(
     }
 
 
+ZERO_AI_OPERATIONS = frozenset({"trim", "speed", "reverse", "reframe", "mux_audio", "grab_frame"})
+
+
+def _atempo_chain(speed: float) -> str:
+    """Build valid FFmpeg atempo filter chain (each stage within [0.5, 2.0])."""
+    parts: list[str] = []
+    rem = speed
+    while rem > 2.0:
+        parts.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5:
+        parts.append("atempo=0.5")
+        rem /= 0.5
+    parts.append(f"atempo={rem:.4f}")
+    return ",".join(parts)
+
+
+def process_zero_ai_edit(
+    input_path: Path,
+    output_path: Path,
+    operation: str,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Run zero-AI FFmpeg editing tools (trim, speed, reverse, reframe, mux_audio, grab_frame) with 0 VRAM."""
+    if operation not in ZERO_AI_OPERATIONS:
+        raise ValueError(f"Unsupported zero-AI operation: {operation}")
+    src = Path(input_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Source clip not found: {src}")
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("ffmpeg is required for Editing Room processing")
+
+    p = params or {}
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+
+    if operation == "grab_frame":
+        at_sec = max(0.0, float(p.get("at_sec") or 0.0))
+        cmd = [ffmpeg, "-y", "-ss", f"{at_sec:.3f}", "-i", str(src), "-vframes", "1", str(out)]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=120)
+        if res.returncode != 0 or not out.is_file():
+            raise RuntimeError(f"Grab frame failed: {res.stderr[-400:]}")
+        return {
+            "operation": operation,
+            "label": "Grab Still Frame",
+            "input_path": str(src),
+            "output_path": str(out),
+            "render_ms": int((time.perf_counter() - t0) * 1000),
+            "bytes": out.stat().st_size,
+            "is_image": True,
+        }
+
+    if operation == "mux_audio":
+        audio_raw = str(p.get("audio_path") or "").strip()
+        audio = Path(audio_raw) if audio_raw else None
+        if not audio or not audio.is_file():
+            raise ValueError("Upload or choose an audio file first")
+        replace_audio = bool(p.get("replace_audio", True))
+        if replace_audio:
+            cmd = [ffmpeg, "-y", "-i", str(src), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)]
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=EDIT_TIMEOUT_SEC)
+        else:
+            cmd = [ffmpeg, "-y", "-i", str(src), "-i", str(audio), "-filter_complex", "[0:a][1:a]amix=inputs=2:duration=shortest[a]", "-map", "0:v:0", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)]
+            res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=EDIT_TIMEOUT_SEC)
+            if res.returncode != 0:
+                cmd = [ffmpeg, "-y", "-i", str(src), "-i", str(audio), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)]
+                res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=EDIT_TIMEOUT_SEC)
+        if res.returncode != 0 or not out.is_file():
+            raise RuntimeError(f"Audio mux failed: {res.stderr[-400:]}")
+        return {
+            "operation": operation,
+            "label": "Attach Audio",
+            "input_path": str(src),
+            "output_path": str(out),
+            "render_ms": int((time.perf_counter() - t0) * 1000),
+            "bytes": out.stat().st_size,
+        }
+
+    def _run_encode(vf: str | None, af: str | None, *, ss: float | None = None, to: float | None = None) -> subprocess.CompletedProcess:
+        cmd = [ffmpeg, "-y"]
+        if ss is not None and ss > 0:
+            cmd.extend(["-ss", f"{ss:.3f}"])
+        if to is not None and to > (ss or 0.0):
+            cmd.extend(["-to", f"{to:.3f}"])
+        cmd.extend(["-i", str(src)])
+        if vf:
+            cmd.extend(["-vf", vf])
+        if af:
+            cmd.extend(["-af", af, "-c:a", "aac", "-b:a", "128k"])
+        else:
+            cmd.extend(["-c:a", "copy"])
+        cmd.extend(["-c:v", "libx264", "-crf", "16", "-preset", "fast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out)])
+        return subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, timeout=EDIT_TIMEOUT_SEC)
+
+    vf: str | None = None
+    af: str | None = None
+    ss: float | None = None
+    to: float | None = None
+    label = operation
+
+    if operation == "trim":
+        ss = max(0.0, float(p.get("start_sec") or 0.0))
+        raw_end = p.get("end_sec")
+        to = float(raw_end) if raw_end not in (None, "") else None
+        if to is not None and to <= ss:
+            raise ValueError("End time must be greater than Start time")
+        label = "Trim Clip"
+    elif operation == "speed":
+        spd = max(0.25, min(4.0, float(p.get("speed") or 1.0)))
+        vf = f"setpts=PTS/{spd:.4f}"
+        af = _atempo_chain(spd)
+        label = f"Speed {spd:g}x"
+    elif operation == "reverse":
+        vf = "reverse"
+        af = "areverse"
+        label = "Reverse Clip"
+    elif operation == "reframe":
+        aspect = str(p.get("aspect") or "9:16")
+        w, h = {"9:16": (1080, 1920), "16:9": (1920, 1080), "1:1": (1080, 1080)}.get(aspect, (1080, 1920))
+        vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
+        label = f"Reframe {aspect}"
+
+    res = _run_encode(vf, af, ss=ss, to=to)
+    if res.returncode != 0 and af:
+        res = _run_encode(vf, None, ss=ss, to=to)
+    if res.returncode != 0 or not out.is_file():
+        raise RuntimeError(f"Zero-AI edit '{operation}' failed: {res.stderr[-400:]}")
+
+    return {
+        "operation": operation,
+        "label": label,
+        "input_path": str(src),
+        "output_path": str(out),
+        "render_ms": int((time.perf_counter() - t0) * 1000),
+        "bytes": out.stat().st_size,
+    }
+
+
 def process_edit_room_chain(
     input_path: Path,
     output_path: Path,

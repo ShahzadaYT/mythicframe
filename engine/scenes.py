@@ -42,8 +42,16 @@ def lettering(prompt: str) -> str:
     return " ".join(f"The {x} {'are' if x.endswith('s') else 'is'} plain and blank, in one colour, without a title or print." for x in things)
 
 
+_UNDRESSED = re.compile(
+    r"\b(naked|nude|nudity|topless|bottomless|bikini|lingerie|underwear|bra|panties|swimsuit|swimwear|undressed|unclothed|nsfw|boudoir|erotic|explicit|sex|intimate|intercourse|sensual|shirtless|bare\s+(?:chest|skin|body|back))\b",
+    re.I,
+)
+
+
 def dressed(prompt: str) -> str:
     """Words that keep people clothed. A coat with nothing named under it came back with nothing under it, so a top is named."""
+    if _UNDRESSED.search(prompt):
+        return ""
     under = "Under the outer layer is a plain white crew-neck T-shirt, clearly visible. " if _OUTER.search(prompt) and not _UNDER.search(prompt) else ""
     return f"{under}Everyone wears complete everyday clothes: chest and hips are covered by fabric."
 
@@ -91,13 +99,43 @@ def full_look(prompt: str) -> str:
     return re.sub(r"(Style(?:: | — (?:Look: )?))([^.\n]+)(?=\.|$)", lambda m: m[1] + _LOOKS.get(m[2].strip().lower(), m[2]), prompt)
 
 
-def scene_prompt(video_prompt: str, people: list[str], family: str = "") -> str:
+def scene_prompt(video_prompt: str, people: list[str], family: str = "", *, has_body_ref: bool = False, body_desc: str = "") -> str:
     """people: one name per character photo handed to the model, in the same order."""
+    cleaned = re.sub(r"^integrated_multimodal_description:\s*(?:\[Shot\s*\d+\]\s*)?", "", video_prompt.strip(), flags=re.I)
+    cleaned = re.sub(r"\n\s*overall_soundscape:.*$", "", cleaned, flags=re.I | re.S)
+    for n in people:
+        cleaned = re.sub(rf"@({re.escape(n)})(?!\w)", r"\1", cleaned, flags=re.I)
+    base = still_prompt(cleaned)
+    if people and family != "qwen-image" and not any(re.search(rf"(?<![\w@]){re.escape(n)}(?!\w)", base, re.I) for n in people):
+        base = f"{' and '.join(people)}, {base}"
     if people and family == "qwen-image":  # it also edits photos: with the person first it only changed their photo
-        who = f"the attached picture only to know what {people[0]} looks like" if len(people) == 1 else "the attached pictures only to know what people look like: " + ", ".join(f"picture {i} is {n}" for i, n in enumerate(people, 1))
-        return f"{still_prompt(video_prompt)} {lettering(still_prompt(video_prompt))} Use {who}. Keep the same face, hair and age. Do not copy the pose, clothes, background or light. {dressed(video_prompt)}"
+        clean_b = body_desc.strip().rstrip(".") if body_desc else ""
+        if clean_b and len(people) in (1, 2):
+            if re.search(rf"(?<![\w@]){re.escape(people[0])}(?!\w)", base, re.I):
+                base = re.sub(rf"(?<![\w@])({re.escape(people[0])})(?!\w)", rf"\1 ({clean_b})", base, count=1, flags=re.I)
+            else:
+                base = f"{base} {people[0]} ({clean_b}) is in it."
+        if len(people) == 1 and has_body_ref:
+            lock = (
+                f"Use picture 1 for {people[0]}'s exact full-body figure, bust, waist, and hip proportions, "
+                f"and picture 2 for {people[0]}'s exact face, eyes, hair, and age "
+                f"(match her body proportions from picture 1 faithfully — neither slimmer nor exaggerated)."
+            )
+        elif len(people) == 2 and has_body_ref:
+            lock = (
+                f"Use picture 1 for {people[0]}'s exact full-body figure, bust, waist, and hip proportions, "
+                f"picture 2 for {people[0]}'s exact face, eyes, and hair, and picture 3 for {people[1]}'s exact face, hair, and age "
+                f"(match {people[0]}'s body proportions from picture 1 faithfully — neither slimmer nor exaggerated)."
+            )
+        elif len(people) == 1:
+            lock = f"Use the attached picture only to know what {people[0]} looks like. Keep the same face, hair and age."
+        else:
+            who = ", ".join(f"picture {i} is {n}" for i, n in enumerate(people, 1))
+            lock = f"Use the attached pictures only to know what people look like: {who}. Keep the same face, hair and age."
+        cloth = dressed(cleaned)
+        return f"{base} {lettering(base)} {lock} Do not copy the pose, background or light.{' ' + cloth if cloth else ''}".strip()
     look = "One clear picture, drawn in exactly this style, not a photo." if _DRAWN.search(video_prompt) else "A sharp photo with natural skin texture."
-    scene = f"{still_prompt(video_prompt)} {look} {lettering(still_prompt(video_prompt))}"
+    scene = f"{base} {look} {lettering(base)}"
     if not people:
         return scene
     if len(people) == 1:

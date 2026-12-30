@@ -110,6 +110,9 @@ class TestWeightStream(unittest.TestCase):
     @unittest.skipUnless(torch and torch.cuda.is_available(), "needs an NVIDIA card")
     def test_streamed_blocks_and_prompt_cache(self) -> None:
         self.addCleanup(ws.RAM.release)
+        room = mock.patch.object(ws, "_available_ram", lambda: 12 * 2**30)  # whatever else is open on this PC
+        room.start()
+        self.addCleanup(room.stop)
         for _clip in range(2):  # the second one finds the blocks in memory
             f = ws.WeightFile(self.path)
             feed = ws.BlockStream(f, [f"b.{i}." for i in range(6)], repeat=True)
@@ -127,6 +130,18 @@ class TestWeightStream(unittest.TestCase):
         self.assertTrue(torch.equal(first["x"], again["x"]))
         ws.cached_prompt(self.dir / "p", ["another prompt", 1], make)
         self.assertEqual(len(calls), 2)
+
+    def test_lora_for_the_prompt_part_only_is_applied(self):
+        from engine.backends.native_h3 import UnsupportedModelFile, attach_lora
+
+        model = torch.nn.Module()
+        model.token_refiner, model.norm_out = torch.nn.Linear(4, 4, bias=False), torch.nn.Linear(4, 4, bias=False)
+        before = model.token_refiner.weight.detach().clone()
+        pair = (torch.ones(1, 4), torch.ones(4, 1))
+        attach_lora(model, {"token_refiner.weight": pair}, {})
+        self.assertTrue(torch.allclose(model.token_refiner.weight, before + 1))
+        with self.assertRaises(UnsupportedModelFile):
+            attach_lora(model, {"norm_out.weight": pair}, {})
 
 
 if __name__ == "__main__":

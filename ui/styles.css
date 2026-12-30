@@ -1965,6 +1965,21 @@ details.drama-step > summary { display: flex; align-items: baseline; gap: 10px; 
 .dr-kinds { flex-wrap: wrap; width: fit-content; max-width: 100%; }
 .dr-row { display: grid; grid-template-columns: repeat(2, minmax(0, 220px)); gap: 12px; }
 .dr-go { flex-wrap: wrap; align-items: center; }
+.dr-link { display: flex; flex: 1 1 320px; max-width: 460px; gap: 8px; }
+.dr-link input { flex: 1; min-width: 0; }
+.dr-link button { white-space: nowrap; }
+.dr-pics { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; margin-bottom: 8px; }
+.dr-pic { position: relative; min-width: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; background: none; cursor: pointer; aspect-ratio: 1; }
+.dr-pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.dr-pic:hover { border-color: var(--accent); }
+.dr-pic[aria-disabled="true"] { cursor: default; opacity: 0.5; }
+.dr-pic[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.ref-box { padding: 12px; border: 1px dashed var(--border); border-radius: var(--radius-md); }
+.ref-box > p { margin: 8px 0 0; }
+.ref-box .dr-keep { margin-bottom: 10px; }
+.dr-pic.busy { opacity: 1; border-color: var(--accent); }
+.dr-keep { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.dr-go #dr-video-status { flex-basis: 100%; }
 .dr-seen { display: flex; flex-direction: column; gap: 12px; margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-md); }
 .dr-seen h2, .dr-seen p { margin: 0; }
 .dr-seen textarea { min-height: 0; resize: vertical; }

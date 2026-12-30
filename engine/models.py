@@ -87,7 +87,7 @@ def _recommended_backends(fmt: str) -> list[str]:
     return ["torch_cuda", "sd_cpp"]
 
 
-_DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan", "sensenova", "qwen-image"})
+_DIFFUSION_ARCHS = frozenset({"ltx", "wan", "minimax-h3", "flux", "z-image", "sdxl", "hunyuan", "sensenova", "qwen-image", "moss-image"})
 
 _FOLDER_ROLE_MAP: dict[str, tuple[str, str | None]] = {
     "loras": ("lora", None),
@@ -316,7 +316,8 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
     """Heuristic architecture classification inspired by InvokeAI's model scanner."""
     lower_keys = [k.lower() for k in keys]
     lower_stem = stem.lower()
-    meta_text = " ".join(str(v).lower() for v in metadata.values() if isinstance(v, (str, int, float)))
+    # ComfyUI saves its whole workflow in the file; the other models named in there say nothing about this one.
+    meta_text = " ".join(str(v).lower() for k, v in metadata.items() if k not in ("workflow", "prompt") and isinstance(v, (str, int, float)))
 
     if any("lora_up" in k or "lora_down" in k or "lora_a." in k or "lora_b." in k for k in lower_keys):
         return "lora"
@@ -326,6 +327,12 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
         return "qwen-image"  # 2.1; the first Qwen-Image is built differently
     if any(k.endswith("cap_embedder.0.weight") for k in lower_keys) and any(k.endswith("x_pad_token") for k in lower_keys):
         return "z-image"  # also when somebody else's version has another name
+    if any(k.endswith("adaln_t_table") for k in lower_keys) and any(k.endswith("audio_patch_proj.weight") for k in lower_keys):
+        return "minimax-h3"
+    if "final_linear_video.weight" in lower_keys and any(k.endswith("layers.0.proj.qkv.weight") for k in lower_keys):
+        return "moss-image"
+    if all(any(k.endswith(part) for k in lower_keys) for part in ("patch_embedding.weight", "blocks.0.cross_attn.k.weight", "blocks.0.ffn.0.weight")):
+        return "wan"
     if "qwen" in lower_stem and "vae" in lower_stem:
         return "vae"
     if any(tok in lower_stem for tok in ("vocoder", "hifigan", "bigvgan")):
@@ -338,6 +345,8 @@ def _classify_tensor_keys(keys: list[str], metadata: dict, stem: str) -> str:
         return "text-encoder"
     if ("vae" in lower_stem) or lower_stem in ("ae", "vae") or lower_stem.endswith(("_ae", "-ae")):
         return "vae"
+    if "moss_image" in lower_stem or "moss-image" in lower_stem or "moss_image" in meta_text:
+        return "moss-image"
     if "ltx" in lower_stem or "ltx" in meta_text or any("transformer_blocks" in k and "audio" in k for k in lower_keys):
         return "ltx"
     if "minimax" in lower_stem or "h3" in lower_stem or "minimax" in meta_text:
@@ -447,6 +456,31 @@ def inspect_safetensors(path: Path) -> ModelInfo:
         role=role,
         component_type=comp_type,
     )
+
+
+def read_gguf_shapes(path: str) -> dict[str, dict[str, object]]:
+    """Tensor name -> {shape, dtype} of a GGUF file, in the same form and order as a .safetensors header."""
+    out: dict[str, dict[str, object]] = {}
+    try:
+        with open(path, "rb") as f:
+            head = f.read(24)
+            if head[:4] != b"GGUF":
+                raise ValueError(f"Invalid GGUF magic bytes: {path}")
+            tensors, notes = struct.unpack("<QQ", head[8:24])
+            for _ in range(notes):
+                _read_gguf_string(f)
+                _skip_or_read_gguf_value(f, struct.unpack("<I", f.read(4))[0])
+            for _ in range(tensors):
+                name = _read_gguf_string(f)
+                dims = struct.unpack("<I", f.read(4))[0]
+                if dims > 8:
+                    raise ValueError(f"Unreadable GGUF tensor list: {path}")
+                shape = struct.unpack(f"<{dims}Q", f.read(8 * dims))
+                kind = struct.unpack("<IQ", f.read(12))[0]
+                out[name] = {"shape": list(reversed(shape)), "dtype": f"gguf-{kind}"}
+    except struct.error as err:
+        raise ValueError(f"Cut-off GGUF file: {path}") from err
+    return out
 
 
 def inspect_gguf(path: Path) -> ModelInfo:

@@ -5,10 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
+import sys
 
+from engine import __version__
 from engine.config import EngineConfig
+from engine.home_network import HomeNetwork
 from engine.mcp_server import StdioBridge, run_stdio
 from engine.server import MythicStudio, create_http_server
+from engine.updater import Updater
 
 
 def main() -> None:
@@ -36,8 +41,6 @@ def main() -> None:
     args = parser.parse_args()
     cfg = EngineConfig()
     if getattr(args, "data_dir", None):
-        from pathlib import Path
-
         cfg.data_dir = Path(args.data_dir)
 
     server_file = cfg.data_dir / "server.json"  # how the stdio MCP finds the open app
@@ -66,6 +69,13 @@ def main() -> None:
             token = args.api_token or os.environ.get("MF_API_TOKEN") or None
             httpd = create_http_server(studio, host=args.host, port=args.port, api_token=token)
             actual_port = httpd.server_address[1]
+            studio.main_server = httpd
+            if args.host == "127.0.0.1":  # with another --host the user already chose who gets in
+                studio.home_network = HomeNetwork(studio.db, lambda ip: create_http_server(studio, host=ip, port=actual_port, api_token=token, home=True), actual_port)
+            if args.api_token:  # the restart gets it through the environment, never through a file
+                os.environ["MF_API_TOKEN"] = args.api_token
+            again = ["serve", "--host", args.host, "--port", str(actual_port), *(["--data-dir", str(cfg.data_dir.resolve())] if args.data_dir else [])]
+            studio.updater = Updater(Path(__file__).resolve().parents[1], cfg.data_dir, __version__, busy=studio.busy, stop_app=httpd.shutdown, serve_args=again, port=actual_port)
             local_host = "127.0.0.1" if args.host in ("0.0.0.0", "::", "localhost") else args.host
             server_file.write_text(json.dumps({"url": f"http://{local_host}:{actual_port}", "pid": os.getpid()}), encoding="utf-8")
             print(

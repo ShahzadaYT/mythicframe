@@ -76,14 +76,14 @@ Other graphics cards have not been tested.
 
 | For | Models |
 | :--- | :--- |
-| Video | MiniMax H3, LTX 2.5 (distilled), Wan 2.2 5B |
+| Video | MiniMax H3, LTX 2.5 (distilled), Wan 2.2 (5B and 14B) |
 | Photo | Z-Image Turbo, Qwen-Image 2.1, SenseNova-U1.6, SDXL |
 
 LoRAs are supported. Files larger than your video memory are streamed. Each model has its own licence; Qwen-Image 2.1 is for non-commercial use only.
 
 ## Works with AI agents
 
-MythicFrame has a built-in MCP server: 8 tools for small local models, 42 for full control, plus a live OpenAPI description at `/openapi.json`. Open **AI Agents** in the app to connect.
+MythicFrame has a built-in MCP server: 9 tools for small local models, 43 for full control, plus a live OpenAPI description at `/openapi.json`. Open **AI Agents** in the app to connect.
 
 <details>
 <summary><b>All features</b></summary>
@@ -92,11 +92,15 @@ MythicFrame has a built-in MCP server: 8 tools for small local models, 42 for fu
 - **Looks:** Real life, Cinema, Anime, 3D cartoon, Documentary and more.
 - **Start and end photos** for a clip, and up to 4 reference photos to keep a person or product the same (MiniMax H3).
 - **Film in four steps:** story bible and blueprints, shots and queue, review and approval, timeline with transitions, music, -14 LUFS audio, MP4 and FCPXML export.
-- **RTX upscaling** to 1080p or 4K (optional, under NVIDIA's own licence).
+- **Finished size:** 720p to 1440p for videos, up to 4K for photos, with RTX upscaling (optional, under NVIDIA's own licence).
+- **More detail, Enlarge cartoon, Repair blurry:** each needs an extra model file that MythicFrame does not download for you. Without it you get a normal enlargement, or a message.
+- **Photo models as `.gguf` files** need the free program [sd-cli](https://github.com/leejet/stable-diffusion.cpp/releases) (MIT) in `tools/sd-cpp`.
 - **Opens ComfyUI workflow files** and saves them as one-click presets.
 - **Shares the graphics card:** shows free memory, waits when the card is busy, releases models when idle.
 - **Script writer on your own PC** through [Ollama](https://ollama.com).
 - **Start from a video:** give the Director a video you like (up to 5 minutes). It writes down the people, places, story and mood, you correct that card, and you get a plan with new faces and a new story of the same kind. Needs `ollama pull huihui_ai/gemma-4-abliterated:E4b-qat` and 9 GB of free memory.
+- **Updates itself:** Settings → This app shows your version and installs the newest one from GitHub. Your models, videos and settings stay, and a version that does not start is undone.
+- **Use it from a phone or another PC at home** (off by default): a switch in Settings → This app. There is no PIN, so everyone on your Wi-Fi can use it.
 - **Security:** local-only by default, optional API token, cross-site request protection.
 - **Not supported yet:** INT8 LoRAs, LTX 2.3 and older single files, the LTX upscalers, H3 image models, NVFP4 H3 text encoder.
 

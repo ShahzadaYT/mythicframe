@@ -131,6 +131,11 @@ class TestNativeEngine(unittest.TestCase):
         path = str(self.root / "models" / "diffusion_models" / "Wan2_2-TI2V-5B_fp8.safetensors")
         self.assertIn("needs the Wan 2.2 VAE", run_blocker("wan", path, str(vae / "Wan2_1_VAE.safetensors"), {"umt5": "x"}))
 
+    def test_an_h3_folder_is_not_offered(self) -> None:
+        (self.root / "Spark-H3").mkdir(parents=True)
+        (self.root / "Spark-H3" / "model_index.json").write_text("{}")
+        self.assertIn("a folder", run_blocker("minimax-h3", str(self.root / "Spark-H3"), None, None))
+
     def test_wan_5b_starts_with_its_speed_up_lora(self) -> None:
         # Without it the Turbo button's 4 steps give a nearly black clip.
         files = ["diffusion_models/Wan2_2-TI2V-5B_fp8.safetensors", "diffusion_models/wan2.1_i2v_480p_14B_fp8.safetensors", "loras/Wan2_2_5B_FastWanFullAttn_lora.safetensors"]
@@ -316,13 +321,40 @@ class TestNativeEngine(unittest.TestCase):
         self._until(lambda: get(jobs[0])["admission"].get("status") == "waiting")
         self.assertEqual([get(j)["state"] for j in jobs], ["queued"] * 3)
         self.assertIn("3.3 GB of the graphics card is free", get(jobs[0])["admission"]["reasons"][0])
-        self.assertIn("3.3 GB", self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": jobs[0]})["waiting_for"])
+        self.assertRegex(self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": jobs[0]})["waiting_for"], "3.3 GB.*finish now")
         self.assertIsNone(self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": jobs[1]})["waiting_for"])
         self.studio.db.cancel_job(jobs[1])
         free[:] = [9000]
         self._until(lambda: get(jobs[2])["state"] == "done")
         self.assertEqual((rendered, get(jobs[0])["state"], get(jobs[1])["state"]), ([jobs[0], jobs[2]], "done", "cancelled"))
         self.assertNotEqual(get(jobs[0])["admission"].get("status"), "waiting")
+
+    def test_a_render_waits_for_a_chat_model_to_leave_even_with_room_beside_it(self) -> None:
+        from engine.backends.torch_cuda import _check_free_vram
+
+        self._scan()
+        card = {"vram_free_mib": 8000, "vram_total_mib": 16376, "chat_model": True}
+        rendered: list[str] = []
+
+        def generate(req, out_dir, progress_cb=None):
+            _check_free_vram()
+            rendered.append(req.job_id)
+            return GenerationResult("torch_cuda", self.root / "x.png", None, 1.0, 1, {})
+
+        self._busy_card(self.studio.registry._by_name["torch_cuda"], [8000], [])
+        with patch("engine.config._probe_nvidia_smi", lambda: dict(card)), patch.object(self.studio.registry._by_name["torch_cuda"], "generate", generate), patch.object(self.studio, "_yield_external_llm") as asked:
+            job = self.studio.quick_create("a car", task="t2v")["job"]["id"]
+            get = self.studio.db.get_job
+            self._until(lambda: get(job)["admission"].get("status") == "waiting")
+            time.sleep(0.2)
+            self.assertGreater(asked.call_count, 0)  # asks for the card again on every round, not only at the start
+            self.assertEqual((get(job)["state"], rendered), ("queued", []))
+            self.assertRegex(self.studio.dispatch_tool("mf_job", {"action": "get", "job_id": job})["waiting_for"], "chat model.*finish now")
+            card["chat_model"] = False
+            self._until(lambda: get(job)["state"] == "done")
+            self.assertEqual(rendered, [job])
+            card.update(chat_model=True, vram_free_mib=20000)  # a big card has room for both
+            _check_free_vram()
 
     def test_a_waiting_render_can_be_stopped_and_survives_closing(self) -> None:
         self._scan()
@@ -461,7 +493,7 @@ class TestNativeEngine(unittest.TestCase):
         from engine.backends.torch_cuda import VRAM_PROFILES, video_size_plan
 
         def size(profile, w, h, card="16gb-rtx4080", hires=False):
-            plan = video_size_plan(SimpleNamespace(width=w, height=h, task="t2v", hires_fix=hires), "ltx", profile, VRAM_PROFILES[card])
+            plan = video_size_plan(SimpleNamespace(width=w, height=h, task="t2v", hires_fix=hires, finish_size=None), "ltx", profile, VRAM_PROFILES[card])
             return plan["gen_width"], plan["gen_height"], plan["upscale_needed"]
 
         self.assertEqual(size("quality", 1280, 720), (1280, 704, True))
@@ -469,7 +501,7 @@ class TestNativeEngine(unittest.TestCase):
         self.assertEqual(size("quality", 720, 1280), (704, 1280, True))
         self.assertEqual(size("quality", 1920, 1080), (1280, 704, True))
         self.assertEqual(size("quality", 1280, 704), (1280, 704, False))
-        plan = video_size_plan(SimpleNamespace(width=1280, height=720, task="t2v", hires_fix=False), "ltx", "quality", VRAM_PROFILES["16gb-rtx4080"])
+        plan = video_size_plan(SimpleNamespace(width=1280, height=720, task="t2v", hires_fix=False, finish_size=None), "ltx", "quality", VRAM_PROFILES["16gb-rtx4080"])
         self.assertEqual((plan["target_width"], plan["target_height"]), (1280, 720))
         for profile in ("turbo", "fast", "balanced"):
             self.assertEqual(size(profile, 1280, 720), (704, 384, True))

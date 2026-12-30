@@ -67,7 +67,7 @@ class TestShortDramaStudio(unittest.TestCase):
                 studio.close()
 
     def test_rest_and_mcp_drama_e2e(self) -> None:
-        self.assertEqual(len(TOOLS), 42)
+        self.assertEqual(len(TOOLS), 43)
         names = {t["name"] for t in TOOLS}
         self.assertIn("create_drama_episode", names)
         self.assertIn("export_drama_episode", names)
