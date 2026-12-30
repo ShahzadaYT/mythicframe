@@ -184,6 +184,36 @@
     return row;
   };
 
+  // The model that writes: the same choice on every page.
+  Beta.writerName = (m) => ({ "Tandemind · Auto (Free Cloud)": "Free cloud models (through Tandemind)", "Tandemind · Qwen4 35B (Local)": "Qwen4 35B in Tandemind (this PC)" }[m] || `${m} (this PC)`);
+  Beta.writerPick = () => {
+    const { el, api, toast } = Beta;
+    const sel = el("select", { "aria-label": "Who writes the plan", style: "width:auto;max-width:100%;min-width:200px" }, new Option("Choose for me", ""));
+    const note = el("span", { className: "tiny muted", role: "status" });
+    let info = {};
+    const tell = () => {
+      const m = sel.value || info.model;
+      note.textContent = !m ? "No writer is running. Open Tandemind, or your own words are used."
+        : `${sel.value ? "" : `Now: ${Beta.writerName(m)}. `}${m.includes("Cloud") ? "Your words go to free cloud models. Private words stay on this PC." : "Your words stay on this PC."}${m.includes("Local") && info.asleep ? " Qwen is asleep, so the first plan takes about a minute." : ""}`;
+    };
+    // Asking takes seconds when no writer program runs, so the page does not wait for it.
+    const ready = api("/api/director/writer").then((got) => {
+      info = got;
+      sel.append(...(info.models || []).map((m) => new Option(Beta.writerName(m), m)));
+      sel.value = info.chosen || "";
+      if (sel.selectedIndex < 0) sel.value = "";  // it was chosen before and is not running now
+      tell();
+      return info;
+    }).catch(() => info);
+    const pick = { sel, note, ready, saved: Promise.resolve() };  // saved: a plan waits for it, or the old choice would write it
+    sel.onchange = () => {
+      tell();
+      pick.saved = api("/api/director/writer", { method: "POST", body: JSON.stringify({ model: sel.value }) })
+        .then((got) => { info.model = got.model; tell(); }, (e) => toast(e.message, "error"));
+    };
+    return pick;
+  };
+
   // Quality is the size it is drawn at; this is the size it is saved at (enlarged while saving).
   Beta.finishSelect = (kind, state) => {
     const sel = Beta.el("select", { "aria-label": "Finished size", style: "width:auto;min-width:150px" },
@@ -687,6 +717,7 @@
       if (target === "films") Beta.pendingFilmsTab = mapped[1];
       if (target === "cast") Beta.pendingCastTab = mapped[1];
     }
+    if (Beta.view !== target) window.scrollTo(0, 0);  // a new page starts at its top
     Beta.view = target;
     localStorage.setItem("mf-beta-view", target);
     Beta.$$(".b-nav").forEach((b) => b.classList.toggle("active", b.dataset.view === target));

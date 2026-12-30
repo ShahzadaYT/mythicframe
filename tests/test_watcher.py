@@ -85,7 +85,7 @@ class Reader(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     studio.reference_pictures(f"/media/swaps/uploads/{name}")
             with mock.patch.object(watcher, "eye", return_value=None), mock.patch.object(watcher, "ready"), mock.patch.object(watcher, "_sees"), \
-                    mock.patch.object(writer, "_ask", return_value={"place": "a red hall, warm light.", "look": "real life"}):
+                    mock.patch.object(writer, "tandemind_available", return_value=False), mock.patch.object(writer, "_ask", return_value={"place": "a red hall, warm light.", "look": "real life"}):
                 self.assertEqual(watcher.place_in(studio._reference_file(url).read_bytes()), {"place": "a red hall, warm light", "look": "real life"})
             studio.close()
 

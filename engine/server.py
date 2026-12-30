@@ -2438,7 +2438,7 @@ class MythicStudio:
                         plan = {"title": "", "people": [{"name": n, "look": ""} for n in who], "shots": shots, "note": note}
                     note = plan.pop("note")
             step("")
-            brief.update(kind=found, why=why, seconds=seconds, better=better, note=note, plan=plan, writer=model or "")
+            brief.update(kind=found, why=why, seconds=seconds, better=better, note=note, plan=plan, writer=writer.answered_by() if model else "", asked_writer=model or "")
             if then:
                 then(brief)
             brief["state"] = "done"
@@ -4704,8 +4704,10 @@ def create_http_server(
             if p == "/api/director/writer":
                 self._send_json(200, {
                     "model": writer.writer_model(studio.db.get_setting("writer_model")),
+                    "chosen": studio.db.get_setting("writer_model") or "",
                     "models": writer.writers(),
                     "tandemind_connected": writer.tandemind_available(),
+                    "asleep": (writer.tandemind_status().get("engine") or {}).get("status") == "idle",
                 })
                 return
             if p == "/api/director/sent":  # the last video or plan an agent made

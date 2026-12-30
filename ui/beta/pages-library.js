@@ -1129,22 +1129,9 @@
   }
 
   Beta.pages.models = async (main) => {
-    const writerSel = el("select", { style: "width:auto;min-width:200px" },
-      new Option("Auto (best installed)", "")
-    );
+    const { sel: writerSel, note: writerNote, ready: writerReady } = Beta.writerPick();
     const tandemBadge = el("span", { className: "b-badge b-badge-ok hidden", textContent: "Tandemind connected" });
-    // Asking takes seconds when no writer program runs, so the page does not wait for it.
-    api("/api/director/writer").then((info) => {
-      writerSel.append(...(info.models || []).map((m) => new Option(m, m)));
-      writerSel.value = info.model || "";
-      tandemBadge.classList.toggle("hidden", !info.tandemind_connected);
-    }).catch(() => {});
-    writerSel.onchange = async () => {
-      try {
-        await api("/api/director/writer", { method: "POST", body: JSON.stringify({ model: writerSel.value }) });
-        toast(`Writer set to ${writerSel.value || "Auto"}`, "ok");
-      } catch (e) { toast(e.message, "error"); }
-    };
+    writerReady.then((info) => tandemBadge.classList.toggle("hidden", !info.tandemind_connected));
 
     const scanBtn = el("button", {
       type: "button", className: "b-btn b-btn-primary b-btn-sm", textContent: "Scan Models Folder",
@@ -1196,7 +1183,8 @@
         tandemBadge,
         testWriterBtn
       ),
-      el("span", { className: "tiny muted", textContent: "Tandemind Free Cloud uses 0 GB VRAM. Local Qwen4 (7.1 GB) auto-unloads before MythicFrame renders. Unsloth / Ollama act as fallbacks." })
+      writerNote,
+      el("span", { className: "tiny muted", textContent: "Qwen leaves the graphics card by itself before MythicFrame makes something. If the model you chose is busy, the next one helps out." })
     );
 
     async function drawTab() {

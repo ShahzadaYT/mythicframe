@@ -330,6 +330,12 @@ def test_writer_extract_json_handles_fences_and_preamble():
 def test_writer_prefers_tandemind_when_available_and_falls_back(monkeypatch):
     monkeypatch.setattr(writer, "tandemind_available", lambda force=False: True)
     monkeypatch.setattr(writer, "installed", lambda: [])
+    monkeypatch.setattr(writer, "_lent", False)
+    monkeypatch.setattr(writer, "tandemind_status", lambda: {"installed_models": []})
+    assert writer.writer_model(None) == writer.TANDEMIND_CLOUD
+    monkeypatch.setattr(writer, "tandemind_status", lambda: {"installed_models": [{"id": writer.TANDEMIND_LOCAL_MODEL_ID}]})
+    assert writer.writer_model(None) == writer.TANDEMIND_LOCAL
+    monkeypatch.setattr(writer, "_lent", True)  # a render has the card
     assert writer.writer_model(None) == writer.TANDEMIND_CLOUD
     assert writer.writer_model(writer.TANDEMIND_LOCAL) == writer.TANDEMIND_LOCAL
     assert writer.writers()[:2] == [writer.TANDEMIND_CLOUD, writer.TANDEMIND_LOCAL]
@@ -452,6 +458,7 @@ def test_borrowing_the_card_works_with_new_and_older_tandemind(monkeypatch):
 
 def test_private_words_and_pictures_never_go_to_the_cloud(monkeypatch):
     asked: list[str] = []
+    monkeypatch.setattr(writer, "tandemind_status", lambda: {})
     monkeypatch.setattr(writer, "_lent", False)
     monkeypatch.setattr(writer, "_ask_tandemind", lambda model, *a, **k: asked.append(model) or {"ok": 1})
     monkeypatch.setattr(writer, "_ask_unsloth", lambda model, *a, **k: asked.append(model) or {"ok": 1})
@@ -461,6 +468,29 @@ def test_private_words_and_pictures_never_go_to_the_cloud(monkeypatch):
     monkeypatch.setattr(writer, "_lent", True)  # a render has the card: do not wait for the local model
     writer._ask(writer.TANDEMIND_CLOUD, "s", "Keep this private: my diary", {}, 10)
     assert asked == [writer.TANDEMIND_CLOUD, writer.TANDEMIND_LOCAL, writer.UNSLOTH, writer.UNSLOTH]
+
+
+def test_it_says_which_model_really_answered(monkeypatch):
+    monkeypatch.setattr(writer, "tandemind_status", lambda: {})
+    monkeypatch.setattr(writer, "_lent", False)
+    monkeypatch.setattr(writer, "_ask_tandemind", lambda *a, **k: {"ok": 1})
+    monkeypatch.setattr(writer, "_ask_unsloth", lambda *a, **k: {"ok": 1})
+    writer._ask(writer.TANDEMIND_LOCAL, "s", "A baker", {}, 10)
+    assert writer.answered_by() == writer.TANDEMIND_LOCAL
+
+    def busy(*a, **k):
+        raise RuntimeError("busy")
+
+    monkeypatch.setattr(writer, "_ask_tandemind", busy)
+    writer._ask(writer.TANDEMIND_LOCAL, "s", "A baker", {}, 10)
+    assert writer.answered_by() == writer.UNSLOTH
+
+    # Another program works on the card: Qwen would keep the question waiting, so it is not asked.
+    monkeypatch.setattr(writer, "_ask_tandemind", lambda *a, **k: pytest.fail("asked Qwen while the card is taken"))
+    monkeypatch.setattr(writer, "tandemind_status", lambda: {"engine": {"card": {"by": "Blender"}}})
+    writer._ask(writer.TANDEMIND_LOCAL, "s", "A baker", {}, 10)
+    assert writer.answered_by() == writer.UNSLOTH
+    assert writer.card_user() == "Blender"
 
 
 def test_status_answers_while_the_card_is_being_freed(tmp_path):

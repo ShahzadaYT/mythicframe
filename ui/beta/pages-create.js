@@ -265,7 +265,8 @@
     const peoplePick = peoplePicker(drState.people);
     const exactCheck = el("input", { type: "checkbox", checked: drState.exact, onchange: () => { drState.exact = exactCheck.checked; } });
     const planBtn = el("button", { type: "button", className: "b-btn b-btn-primary b-btn-lg", textContent: "Make a Plan" });
-    const planStatus = el("div", { className: "tiny muted" });
+    const planStatus = el("div", { className: "tiny muted", role: "status" });
+    const engine = Beta.writerPick();
 
     async function watchVideo(videoPath) {
       refStatus.textContent = "Reading reference video (extracting frames & mood)…";
@@ -337,6 +338,13 @@
       );
     }
 
+    // Says who really wrote it: a busy model is replaced by the next one.
+    const writtenBy = (b) => el("div", { className: "tiny muted", textContent: [
+      b.writer ? `Written by ${Beta.writerName(b.writer)}.` : "Your own words, split into shots.",
+      b.writer && b.asked_writer && b.writer !== b.asked_writer ? `${Beta.writerName(b.asked_writer)} did not answer.` : "",
+      b.note || "",
+    ].filter(Boolean).join(" ") });
+
     function renderPlan() {
       const b = drState.brief;
       planBox.classList.toggle("hidden", b?.state !== "done");
@@ -346,10 +354,17 @@
         const promptInp = el("textarea", { rows: 4, value: b.better || b.idea || "" });
         const makeBtn = el("button", {
           type: "button", className: "b-btn b-btn-primary", textContent: b.kind === "photo" ? "Open in Photo" : "Open in Video",
-          onclick: () => Beta.go(b.kind === "photo" ? "photo" : "video"),
+          onclick: () => {
+            const state = b.kind === "photo" ? phState : vdState;
+            state.aspect = drState.shape;
+            state.people = new Set(drState.people);
+            Beta.pendingWords = promptInp.value.trim();
+            Beta.go(b.kind === "photo" ? "photo" : "video");
+          },
         });
         planBox.replaceChildren(
-          el("h2", { textContent: `Plan: ${b.kind.toUpperCase()}` }),
+          el("h2", { textContent: b.kind === "photo" ? "The Plan · Photo" : "The Plan · Short clip" }),
+          writtenBy(b),
           promptInp,
           makeBtn
         );
@@ -369,6 +384,7 @@
             el("span", { className: `b-badge ${meta.badge}`, textContent: `${meta.short} · ${rec.reason}` })
           ),
           what,
+          s.place && s.place !== plan.shots[i - 1]?.place ? el("div", { className: "tiny muted", textContent: s.place }) : "",
           s.line ? el("div", { className: "tiny muted", textContent: `${s.speaker || "Voice"}: "${s.line}"` }) : ""
         );
       }));
@@ -403,6 +419,8 @@
 
       planBox.replaceChildren(
         el("div", { className: "b-between" }, el("h2", { textContent: `The Plan · ${plan.title || "Untitled"}` }), el("span", { className: "tiny muted", textContent: `${plan.shots?.length || 0} shots · Smart Mix ready` })),
+        writtenBy(b),
+        ...(plan.people || []).map((p) => el("div", { className: "tiny" }, el("strong", { textContent: p.name }), p.look ? `: ${p.look}` : "")),
         shotsList,
         buildBtn
       );
@@ -413,6 +431,7 @@
       planBtn.disabled = true;
       planStatus.textContent = "Planning…";
       try {
+        await engine.saved;
         const res = await api("/api/director/brief", {
           method: "POST",
           body: JSON.stringify({
@@ -485,6 +504,7 @@
             el("div", { className: "b-field" }, el("span", { className: "b-label", textContent: "Saved people in it" }), peoplePick)
           ),
           el("label", { className: "b-row tiny" }, exactCheck, "Keep my words exact (only split into shots)"),
+          el("div", { className: "b-field" }, el("span", { className: "b-label", textContent: "Who writes the plan" }), engine.sel, engine.note),
           el("div", { className: "b-row" }, planBtn, planStatus)
         ),
         planBox
@@ -508,7 +528,8 @@
       }
       Beta.pendingEditPhoto = null;
     }
-    const promptInp = el("textarea", { rows: 4, placeholder: "A baker holds a fresh loaf in a warm sunlit kitchen" });
+    const promptInp = el("textarea", { rows: 4, placeholder: "A baker holds a fresh loaf in a warm sunlit kitchen", value: Beta.pendingWords || "" });
+    Beta.pendingWords = "";
     const stylePills = lookPicker(["Photoreal", "Cinematic film still", "Editorial", "Product", "Anime drawing", "3D cartoon"], phState.style, (v) => { phState.style = v; }, "Old polaroid, faded colours, flash");
     const aspectPills = pillGroup(["1:1", "16:9", "9:16", "4:3"], phState.aspect, (v) => { phState.aspect = v; });
     const countPills = pillGroup(["1", "2", "3", "4"], phState.count, (v) => { phState.count = v; });
@@ -684,7 +705,8 @@
       vdState.arch = found?.architecture || "auto";
       Beta.pendingModel.video = "";
     }
-    const promptInp = el("textarea", { rows: 4, placeholder: "A woman walks into a quiet café, shakes rain off her coat and says \"You waited.\"" });
+    const promptInp = el("textarea", { rows: 4, placeholder: "A woman walks into a quiet café, shakes rain off her coat and says \"You waited.\"", value: Beta.pendingWords || "" });
+    Beta.pendingWords = "";
     const warnBox = el("div", { className: "tiny", style: "color:var(--warn)" });
     const startFile = el("input", { type: "file", accept: "image/*", className: "hidden" });
     const endFile = el("input", { type: "file", accept: "image/*", className: "hidden" });

@@ -139,6 +139,12 @@ def tandemind_status() -> dict:
     return _tandemind_mcp("local_model_status", {}, timeout=3.0) or {}
 
 
+def card_user(status: dict | None = None) -> str:
+    """The program Tandemind keeps the graphics card free for, or "". A question to Qwen would wait minutes for it."""
+    engine = (tandemind_status() if status is None else status).get("engine") or {}
+    return str((engine.get("card") or {}).get("by") or "")
+
+
 def tandemind_borrow(seconds: int = 120) -> str | None:
     """Borrow the graphics card from Tandemind's local model. Answers "lent" when Tandemind keeps count of it (call again to extend),
     the id of the model to load again for an older Tandemind, or None when there was nothing to move away."""
@@ -236,13 +242,15 @@ def _ask_tandemind(model_label: str, system: str, user: str, shape: dict, most: 
 
 
 def writer_model(chosen: str | None = None, wake: bool = False) -> str | None:
-    """The model the user chose, else Tandemind Free Cloud when running, else Unsloth's, else Ollama, or None."""
+    """The model the user chose, else Qwen in Tandemind, else its free cloud, else Unsloth's, else Ollama, or None."""
     from engine import watcher  # it imports this file
 
     if chosen in (TANDEMIND_CLOUD, TANDEMIND_LOCAL) and tandemind_available():
         return chosen
-    if chosen in (None, "") and tandemind_available():
-        return TANDEMIND_CLOUD
+    if chosen in (None, "") and tandemind_available():  # Qwen answers in seconds and on this PC; the cloud took 3 to 62 s
+        status = tandemind_status()
+        here = not _lent and not card_user(status) and any(m.get("id") == TANDEMIND_LOCAL_MODEL_ID for m in status.get("installed_models") or [])
+        return TANDEMIND_LOCAL if here else TANDEMIND_CLOUD
     if chosen in (None, "", UNSLOTH) and watcher.eye():
         return UNSLOTH
     return ollama_model(chosen, wake)
@@ -293,6 +301,16 @@ def ollama_model(chosen: str | None = None, wake: bool = False) -> str | None:
     return next((m for m in (chosen, *MODELS) if m in have), None)
 
 
+def answered_by() -> str:
+    """Which model really gave the last answer in this thread: a busy one is replaced by the next."""
+    return getattr(_desk, "who", "")
+
+
+def _from(model: str, answer: dict) -> dict:
+    _desk.who = model
+    return answer
+
+
 def _ask(model: str, system: str, user: str, shape: dict, most: int, seed: int = 3, files: list[bytes] | None = None, keep: str | int = "2m") -> dict:
     """files: pictures or wav sound, for a model that can see and hear."""
     if model in (TANDEMIND_CLOUD, TANDEMIND_LOCAL):
@@ -300,28 +318,28 @@ def _ask(model: str, system: str, user: str, shape: dict, most: int, seed: int =
             model = UNSLOTH
         elif model == TANDEMIND_CLOUD and not _PRIVATE.search(user):
             try:
-                return _ask_tandemind(model, system, user, shape, most, seed=seed)
+                return _from(model, _ask_tandemind(model, system, user, shape, most, seed=seed))
             except RuntimeError:
                 model = TANDEMIND_LOCAL
         else:
             model = TANDEMIND_LOCAL
     if model == TANDEMIND_LOCAL:
         try:
-            if not _lent:
-                return _ask_tandemind(model, system, user, shape, most, seed=seed)
+            if not _lent and not card_user():
+                return _from(model, _ask_tandemind(model, system, user, shape, most, seed=seed))
         except RuntimeError:
             pass
         model = UNSLOTH  # then Ollama on the processor, which also works while a render has the card
     if model == UNSLOTH:
         for more in (0, 1):
             try:
-                return _ask_unsloth(model, system, user, shape, most, seed=seed + more, files=files)
+                return _from(model, _ask_unsloth(model, system, user, shape, most, seed=seed + more, files=files))
             except ValueError:  # cut off before the end
                 continue
             except (OSError, RuntimeError, KeyError):  # the card filled up meanwhile
                 break
         if not (model := ollama_model(wake=True) or ""):
-            raise RuntimeError("The writer could not start: the graphics card is busy and Ollama is not on this PC. Try again when the card is free, or use your own words.")
+            raise RuntimeError(f"The writer could not start: the graphics card is busy{f' with {by}' if (by := card_user()) else ''} and Ollama is not on this PC. Try again when the card is free, or use your own words.")
     body = {
         "model": model, "stream": False, "think": False, "format": shape, "keep_alive": keep,
         "options": {"num_gpu": 0, "num_thread": 8, "temperature": 0.4, "seed": seed, "num_ctx": 4096, "num_predict": most},
@@ -331,7 +349,7 @@ def _ask(model: str, system: str, user: str, shape: dict, most: int, seed: int =
     for again in (False, True):
         try:
             with urllib.request.urlopen(req, timeout=240) as r:
-                return json.loads(json.load(r)["message"]["content"])
+                return _from(model, json.loads(json.load(r)["message"]["content"]))
         except ValueError:  # cut off before the end
             if again:
                 raise RuntimeError("The writer gave an answer that could not be read. Try again, or shorten the idea.") from None
