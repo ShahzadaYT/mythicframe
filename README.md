@@ -100,7 +100,7 @@ MythicFrame has a built-in MCP server: 9 tools for small local models, 43 for fu
 - **Script writer on your own PC** through [Ollama](https://ollama.com).
 - **Start from a video:** give the Director a video you like (up to 5 minutes). It writes down the people, places, story and mood, you correct that card, and you get a plan with new faces and a new story of the same kind. Needs `ollama pull huihui_ai/gemma-4-abliterated:E4b-qat` and 9 GB of free memory.
 - **Updates itself:** Settings → This app shows your version and installs the newest one from GitHub. Your models, videos and settings stay, and a version that does not start is undone.
-- **Use it from a phone or another PC at home** (off by default): a switch in Settings → This app. There is no PIN, so everyone on your Wi-Fi can use it.
+- **Work from any laptop, tablet or phone at home** (off by default): press "Use on another device", turn it on and open the address it shows in a browser. The PC does the work, and it keeps running when you close the window there. There is no password, so everyone on your Wi-Fi can use it; the internet cannot reach it.
 - **Security:** local-only by default, optional API token, cross-site request protection.
 - **Not supported yet:** INT8 LoRAs, LTX 2.3 and older single files, the LTX upscalers, H3 image models, NVFP4 H3 text encoder.
 

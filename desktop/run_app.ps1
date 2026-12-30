@@ -63,6 +63,8 @@ if ($Browser) {
 }
 
 if ($startedByUs) {
+    # Other devices at home may be working in it: closing the window here must not cut them off.
+    try { if ((Invoke-RestMethod -Uri "$Url/api/app" -TimeoutSec 3).home.on) { return } } catch { }
     try {
         Invoke-RestMethod -Method POST -Uri "$Url/api/shutdown" -Body "{}" -ContentType "application/json" -TimeoutSec 2 | Out-Null
     } catch {

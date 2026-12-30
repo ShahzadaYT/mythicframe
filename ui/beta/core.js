@@ -55,6 +55,16 @@
     return data;
   };
 
+  Beta.onThisPc = ["127.0.0.1", "localhost"].includes(location.hostname);
+
+  // navigator.clipboard only exists on https and on the PC itself, not on http://192.168...
+  Beta.copy = (text) => {
+    const box = Beta.el("textarea", { value: text, readOnly: true, style: "position:fixed;top:0;opacity:0" });
+    document.body.append(box);
+    box.select();
+    try { return document.execCommand("copy"); } finally { box.remove(); }
+  };
+
   Beta.toast = (msg, kind = "") => {
     const box = Beta.$("#b-toasts");
     const t = Beta.el("div", { className: `b-toast ${kind}`, textContent: msg });
@@ -689,7 +699,9 @@
     else main.replaceChildren(Beta.el("p", { className: "muted", textContent: "Unknown page" }));
   };
 
-  Beta.$$(".b-nav").forEach((b) => b.addEventListener("click", () => Beta.go(b.dataset.view)));
+  Beta.$$(".b-nav[data-view]").forEach((b) => b.addEventListener("click", () => Beta.go(b.dataset.view)));
+  Beta.$("#b-other-device").classList.toggle("hidden", !Beta.onThisPc);
+  Beta.$("#b-other-device").addEventListener("click", () => Beta.openAppSettings());
 
   window.addEventListener("DOMContentLoaded", async () => {
     await Beta.refreshState();

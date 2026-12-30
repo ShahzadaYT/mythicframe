@@ -999,7 +999,8 @@
   };
 
   // --- MODELS & CLOUD (5-tab hub inspired by simple-models.js) ---
-  const mdState = { tab: sessionStorage.getItem("mf-settings-tab") || "pc", modelId: "" }; // after an update: back to its result
+  const mdState = { tab: sessionStorage.getItem("mf-settings-tab") || "pc", modelId: "" };
+  Beta.openAppSettings = () => { mdState.tab = "app"; Beta.go("models"); }; // after an update: back to its result
   sessionStorage.removeItem("mf-settings-tab");
 
   // --- SETTINGS > THIS APP (update, home network, start with Windows) ---
@@ -1007,7 +1008,7 @@
     const updateBox = el("div", { className: "b-stack", ariaLive: "polite" });
     const homeBox = el("div", { className: "b-stack" });
     const card = (title, ...inside) => el("section", { className: "b-card" }, el("h2", { textContent: title }), ...inside);
-    area.replaceChildren(card("Version", updateBox), card("Use it from other devices at home", homeBox));
+    area.replaceChildren(card("Version", updateBox), card("Use on another device", homeBox));
     const line = (text, cls = "tiny muted") => el("p", { className: cls, style: "margin:0", textContent: text });
     const button = (text, kind, onclick) => el("button", { type: "button", className: `b-btn ${kind} b-btn-sm`, textContent: text, onclick });
 
@@ -1018,24 +1019,62 @@
         try { await send(box.checked); } catch (e) { box.checked = !box.checked; toast(e.message, "error"); }
         box.disabled = false;
       };
-      return el("label", { className: "b-row", style: "cursor:pointer;min-height:32px" }, box, el("span", { textContent: label }));
+      return el("label", { className: "b-row b-check" }, box, el("span", { textContent: label }));
+    }
+
+    const address = (url) => el("div", { className: "b-address" },
+      el("a", { href: url, target: "_blank", rel: "noopener", className: "mono", textContent: url }),
+      button("Copy", "b-btn-secondary", () => { Beta.copy(url) ? toast("Address copied", "ok") : toast("Select the address and copy it", "error"); }));
+
+    async function setHome(app, on) {
+      app.home = await api("/api/app/home", { method: "POST", body: JSON.stringify({ on }) });
+      // Without this the PC has to be opened by hand after every restart, which is what this saves.
+      if (on && app.starts_with_windows === false) {
+        try { app.starts_with_windows = (await api("/api/app/startup", { method: "POST", body: JSON.stringify({ on: true }) })).starts_with_windows; }
+        catch (e) { toast(e.message, "error"); }
+      }
+      drawHome(app);
+    }
+
+    async function checkFirewall(app, box) {
+      const fw = await api("/api/app/firewall").catch(() => null);
+      if (!box.isConnected || !fw || (fw.allowed && !fw.blocked && !fw.public)) return;
+      box.replaceChildren(el("div", { className: "b-notice", role: "alert" },
+        line(fw.public ? "Windows treats this network as public, so other devices cannot get in. If this is your home, open Windows Settings > Network & internet and choose Private network." : "Windows Firewall keeps other devices out.", ""),
+        fw.public ? "" : button("Let them in", "b-btn-primary", async (e) => {
+          e.target.disabled = true;
+          try { await setHome(app, true); } catch (err) { e.target.disabled = false; toast(err.message, "error"); }
+        })));
     }
 
     function drawHome(app) {
       const home = app.home;
       if (!home) return homeBox.replaceChildren(line("Not available for the way this copy was started."));
+      if (!app.this_pc) return homeBox.replaceChildren(line("You are connected to MythicFrame on your PC. Everything you make is made and saved there.", ""), line("Turn this on or off on the PC itself."));
+      const firewallBox = el("div");
+      if (!home.on) {
+        const go = button("Turn on", "b-btn-primary", async () => {
+          go.disabled = true;
+          go.textContent = "Turning on…";
+          try { await setHome(app, true); } catch (e) { go.disabled = false; go.textContent = "Turn on"; toast(e.message, "error"); }
+        });
+        return homeBox.replaceChildren(
+          line("Work in MythicFrame from any laptop, tablet or phone at home. This PC does the work; the other device only needs a browser.", ""),
+          line("There is no password: everyone on your Wi-Fi can use it, see your pictures and videos, and delete them. The internet cannot reach it. Windows may ask once for permission: press Yes."),
+          el("div", { className: "b-row" }, go));
+      }
       homeBox.replaceChildren(
-        line("Opens MythicFrame for phones, tablets and PCs on your home network. There is no PIN: everyone on your Wi-Fi can use it, see your pictures and videos, and delete them. The internet cannot reach it. Turn it off on a Wi-Fi you share with strangers."),
-        toggle("Open for my home network", home.on, async (on) => {
-          app.home = await api("/api/app/home", { method: "POST", body: JSON.stringify({ on }) });
-          drawHome(app);
-        }),
-        home.url ? el("p", { style: "margin:0" }, "Open this on the other device: ", el("a", { href: home.url, target: "_blank", rel: "noopener", className: "mono", textContent: home.url })) : "",
-        home.on && home.url ? line("Windows may ask once if Python may use the network. Choose private networks.") : "",
+        home.url ? line("Open this address in the browser of the other device, and save it as a bookmark:", "") : "",
+        home.url ? address(home.url) : "",
+        home.name_url ? el("details", {}, el("summary", { className: "tiny", textContent: "Address changed or not working?" }), line("Your router can give this PC a new number. This name stays the same, but some devices cannot find it:"), address(home.name_url)) : "",
+        firewallBox,
         home.note ? line(home.note, "tiny") : "",
         app.starts_with_windows === null ? "" : toggle("Start when I sign in to this PC (no window)", app.starts_with_windows, (on) => api("/api/app/startup", { method: "POST", body: JSON.stringify({ on }) })),
-        app.starts_with_windows === null ? "" : line("Without this, other devices can only use it while the MythicFrame window is open here.")
+        line("You can close the MythicFrame window here: it keeps running for your other devices. The PC must be on and not asleep."),
+        line("Everyone on your Wi-Fi can use it, see your pictures and videos, and delete them."),
+        el("div", { className: "b-row" }, button("Turn off", "b-btn-secondary", () => setHome(app, false).catch((e) => toast(e.message, "error"))))
       );
+      checkFirewall(app, firewallBox);
     }
 
     async function follow(from) {
@@ -1175,7 +1214,7 @@
             drawTab();
           },
         });
-        const pickFolderBtn = el("button", {
+        const pickFolderBtn = !Beta.onThisPc ? "" : el("button", {
           type: "button", className: "b-btn b-btn-secondary b-btn-sm", textContent: "Choose a folder",
           onclick: async () => {
             const picked = await api("/api/dialog/pick-folder", { method: "POST", body: "{}" }).catch((e) => { toast(e.message, "error"); return null; });

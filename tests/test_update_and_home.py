@@ -15,7 +15,7 @@ import unittest
 from unittest import mock
 import zipfile
 
-from engine import home_network as hn, updater as up
+from engine import firewall, home_network as hn, updater as up
 from engine.config import EngineConfig
 from engine.server import HomeHTTPServer, MythicStudio, create_http_server
 
@@ -231,12 +231,38 @@ class GitCopy(unittest.TestCase):
         self.assertEqual((self.root / "a.txt").read_text(), "changed by me")
 
 
+REAL_LET_IN = firewall.let_in
+
+
 class HomeNetworkTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(tmp.cleanup)
         self.studio = MythicStudio(EngineConfig(data_dir=Path(tmp.name)))
         self.addCleanup(self.studio.close)
+        asked = mock.patch.object(firewall, "let_in")  # a test never asks Windows for anything
+        self.let_in = asked.start()
+        self.addCleanup(asked.stop)
+
+    def test_the_firewall_comes_first(self):
+        opened = []
+        self.let_in.side_effect = ValueError("no permission")
+        home = hn.HomeNetwork(self.studio.db, opened.append, 4200, address=lambda: "192.168.1.5", every=999)
+        self.addCleanup(home.close)
+        with self.assertRaises(ValueError):
+            home.turn(True)
+        self.assertEqual((home.on, opened), (False, []))
+
+    def test_firewall_rule_is_narrow(self):
+        script = firewall.allow_script("C:/it's/python.exe", 4200)
+        for part in ("-LocalPort 4200", "-Profile Private", "-RemoteAddress LocalSubnet", "'C:/it''s/python.exe'"):
+            self.assertIn(part, script)
+
+    def test_firewall_asks_only_when_needed(self):
+        for now, asks in (((True, False), 0), ((True, True), 1), ((False, False), 1)):
+            with mock.patch.object(firewall, "state", return_value={"allowed": now[0], "blocked": now[1], "public": False}), mock.patch.object(firewall, "_powershell") as run:
+                REAL_LET_IN(4200)
+                self.assertEqual(run.call_count, asks, now)
 
     def test_only_home_addresses(self):
         for ip in ("192.168.50.7", "10.1.2.3", "172.16.0.1", "172.31.255.1"):
@@ -281,6 +307,9 @@ class HomeNetworkTests(unittest.TestCase):
             own = f"127.0.0.1:{ports[0]}"
             self.assertEqual(get("/api/app"), 200)
             self.assertEqual(get("/api/app", Host="evil.com"), 403)
+            with mock.patch.object(self.studio, "pick_folder_dialog") as window:
+                self.assertEqual(get("/api/dialog/pick-folder", "POST"), 400)
+                window.assert_not_called()
             self.assertEqual(get("/media/x.png", **{"X-Forwarded-For": "1.2.3.4"}), 403)
             self.assertEqual(get("/api/settings/gate-mode", "POST", Origin="http://evil.com"), 403)
             self.assertNotEqual(get("/api/settings/gate-mode", "POST", Origin=f"http://{own}"), 403)

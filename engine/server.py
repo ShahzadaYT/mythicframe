@@ -50,6 +50,7 @@ from engine.compiler import compile_comfy_workflow
 from engine import config as engine_config, finder, watcher, writer
 from engine.config import EngineConfig, probe_hardware
 from engine.db import StudioDB
+from engine import firewall
 from engine.home_network import is_home_address, start_with_windows, starts_with_windows, why_refused
 from engine.mcp_server import McpDispatcher, build_openapi_schema
 from engine.library import find_model_folders, is_inside, library_target, place_in_library, same_file_keys, throw_away
@@ -4619,7 +4620,10 @@ def create_http_server(
                 self._send_json(200, build_openapi_schema(base))
                 return
             if p == "/api/app":
-                self._send_json(200, studio.app_settings())
+                self._send_json(200, {**studio.app_settings(), "this_pc": not home})
+                return
+            if p == "/api/app/firewall" and studio.home_network:  # apart, because Windows takes a second to answer
+                self._send_json(200, firewall.state(studio.home_network.port))
                 return
             if p == "/api/update":
                 if studio.updater is None:
@@ -4973,6 +4977,8 @@ def create_http_server(
                 if p == "/api/app/home" and studio.home_network:
                     if not isinstance(body.get("on"), bool):
                         raise ValueError("Say on: true or false")
+                    if home and body["on"]:
+                        raise ValueError("It is on already: this device is using it")
                     self._send_json(200, studio.home_network.turn(body["on"]))
                     return
 
@@ -5063,6 +5069,8 @@ def create_http_server(
                     return
 
                 if p == "/api/dialog/pick-folder":
+                    if home:  # the window would open on the PC, where nobody sees it
+                        raise ValueError("Choosing works only on the PC itself. Type the folder as the PC knows it, for example D:\\Models")
                     res = studio.pick_folder_dialog()
                     self._send_json(200, res)
                     return

@@ -14,6 +14,8 @@ import subprocess
 import threading
 from typing import Any, Callable
 
+from engine import firewall
+
 _HOME = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 _PASSED_ON = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-IP", "Via")
 SETTING = "home_network"
@@ -95,6 +97,8 @@ class HomeNetwork:
             threading.Thread(target=self._server.serve_forever, daemon=True, name="home-server").start()
 
     def turn(self, on: bool) -> dict[str, Any]:
+        if on:  # before the door opens, or Windows asks by itself, on a screen nobody may be looking at
+            firewall.let_in(self.port)
         self._db.set_setting(SETTING, bool(on))
         if on:
             self.follow()
@@ -106,7 +110,9 @@ class HomeNetwork:
         on, live = self.on, self._server is not None
         ip = self._ip if live else None
         note = self._error or ("No home network found. It opens by itself when there is one." if on and not live else "")
-        return {"on": on, "url": f"http://{ip}:{self.port}" if on and ip else None, "note": note}
+        # The name stays the same when the router hands out a new number, but not every device can find it.
+        name = f"http://{socket.gethostname().lower()}.local:{self.port}"
+        return {"on": on, "url": f"http://{ip}:{self.port}" if on and ip else None, "name_url": name if on and ip else None, "note": note}
 
     def close(self) -> None:
         self._stop.set()
